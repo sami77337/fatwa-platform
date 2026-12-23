@@ -24,6 +24,17 @@ class HighlightTests(SimpleTestCase):
         )
         self.assertEqual(self.marked("أ\u0654ثَرٌ", "اثر"), ["أ\u0654ثَرٌ"])
 
+    def test_diacritic_after_whitespace_retains_word_match_and_original_source(self):
+        for separator in (" ", "\u00a0", "\r\n", "  "):
+            with self.subTest(separator=repr(separator)):
+                title = "\u0628\u0627\u0628" + separator + "\u0650\u0627\u0644\u0635\u0644\u0627\u0629"
+                query = "\u0627\u0644\u0635\u0644\u0627\u0629"
+                result = highlight(title, query, "words")
+                self.assertFalse(result.limited)
+                self.assertEqual(result.count, 1)
+                self.assertEqual([part.text for part in result.segments if part.matched], [query])
+                self.assertEqual("".join(part.text for part in result.segments), title)
+
     def test_nfkc_ligature_casefold_and_combining_cluster_offsets(self):
         self.assertEqual(self.marked("ﻻ ملاحظة", "لا"), ["ﻻ", "لا"])
         self.assertEqual(self.marked("e\u0301 ثم إِجَابَةٌ", "é اجابة"), ["e\u0301", "إِجَابَةٌ"])
@@ -128,6 +139,20 @@ class HighlightViewTests(SimpleTestCase):
         self.assertContains(response, "&#13;")
         self.assertNotContains(response, "<script>")
         self.assertContains(response, "<mark>&lt;script&gt;</mark>")
+
+    def test_ocr_mark_after_space_still_renders_original_match_location(self):
+        catalog = build_queue_catalog()
+        row = catalog.rows[0]
+        query = "\u0627\u0644\u0635\u0644\u0627\u0629"
+        original = "\u0628\u0627\u0628 \u0650" + query
+        catalog = replace(catalog, rows=(replace(row, case=replace(row.case, question=original)),))
+        with patch("apps.editorial_search.views.build_queue_catalog", return_value=catalog):
+            response = self.get({"q": query, "source": "question"})
+        self.assertEqual(response.status_code, 200)
+        markup = HighlightMarkup(response.content.decode())
+        self.assertEqual(markup.code_texts, [original])
+        self.assertEqual(markup.marked, [query])
+        self.assertTrue(response.context["rows"][0]["matched_fields"])
 
     def test_matched_field_links_have_unique_real_targets(self):
         response = self.get(
