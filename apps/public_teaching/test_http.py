@@ -201,6 +201,14 @@ class TeachingHTTPTests(TeachingFixture, TransactionTestCase):
         self.assertContains(page, "الفتاوى المنسوبة")
         self.assertContains(page, "الدروس المنسوبة")
         self.assertContains(page, "اختيار بشري صريح لا تطابق أسماء")
+        knowledge_url = reverse("public_knowledge:scholar", args=[profile.series_id])
+        teaching_url = reverse("teaching_scholar", args=[profile.series_id])
+        metadata = public.get(knowledge_url)
+        self.assertContains(metadata, f'href="{teaching_url}#scholar-general-materials"')
+        with override_settings(FATWA_PUBLIC_TEACHING_ENABLED=False):
+            metadata = public.get(knowledge_url)
+            self.assertEqual(metadata.status_code, 200)
+            self.assertNotContains(metadata, "#scholar-general-materials")
         with services.public_projection() as current:
             descriptor = current.scholar(profile.series_id)["materials"][0]["material"]
         linked = public.get(descriptor["url"])
