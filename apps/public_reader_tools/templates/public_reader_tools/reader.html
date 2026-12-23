@@ -17,5 +17,5 @@
 <p><a href="{% url 'public_reader_saved' %}">المراجع المحفوظة على هذا الجهاز</a> · <a href="{{ descriptor.url }}">العودة إلى صفحة الفتوى</a></p>
 <noscript><p>الحفظ المحلي ونسخ الرابط يحتاجان إلى JavaScript. تظل روابط الطباعة والتنزيل المصرح بها متاحة.</p></noscript>
 </section>
-{% if publication.references %}<section><h2>الإحالات المصرح بعرضها</h2>{% for source in publication.references %}<p>{{ source.heading_title }} · {{ source.work_title }}</p>{% endfor %}</section>{% endif %}
+{% include "public_reader_tools/references.html" with references=publication.references only %}
 {% endblock %}
