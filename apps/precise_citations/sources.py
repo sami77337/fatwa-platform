@@ -261,11 +261,16 @@ def read(guard, pin, *, owner_case_id, usage="READ"):
         location = f"{start / 1000:g}–{end / 1000:g} ثانية"
     else:
         location = result["source_description"] or "مرجع وصفي دون موضع رقمي"
+    limitation = at["limitation"]
+    if pin["kind"] == "EXTERNAL" and pin["external"]["limitation"] != limitation:
+        # Both documented limitations belong to the already-pinned citation.
+        # Native composition usually supplies the same value; do not repeat it.
+        limitation = pin["external"]["limitation"] + "\n" + limitation
     result.update(
         locator=at,
         location=location,
         reference=f"{result['title']} — {result['version']} — {location}",
-        limitation=at["limitation"],
+        limitation=limitation,
         kind=pin["kind"],
         digest=pin["digest"],
     )

@@ -382,7 +382,13 @@ def _compare(
                     related,
                 )
             )
-        if _ENDINGS.findall(left) != _ENDINGS.findall(right):
+        # CRLF is one boundary even when its two characters are outside the
+        # edit span. Inspect one adjacent code point on each side so inserting
+        # or removing ordinary text between CR and LF detects a split or join.
+        # Keep diagnostic locations tied to the original exact edit spans.
+        old_context = old.text[max(0, i - 1) : j + 1]
+        new_context = new.text[max(0, k - 1) : end + 1]
+        if _ENDINGS.findall(old_context) != _ENDINGS.findall(new_context):
             found.append(
                 Diagnostic(
                     "line_ending_change",
