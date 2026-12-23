@@ -156,7 +156,9 @@ def page(
         for entry in state["entries"]:
             services.anchor(text, **entry)
             live = sources.read(guard, entry["source"], owner_case_id=case.pk)
-            pending.append({**entry, "reference": live["reference"]})
+            pending.append(
+                {**entry, "reference": live["reference"], "limitation": live["limitation"]}
+            )
         if preview is not None:
             preview = sources.read(guard, preview, owner_case_id=case.pk)
         history = []

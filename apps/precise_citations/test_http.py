@@ -44,7 +44,7 @@ class CitationHTTPTests(CitationFixture, TransactionTestCase):
             "/casework/staff/", urlencode(payload), content_type="application/x-www-form-urlencoded"
         )
 
-    def add(self, client, page):
+    def add(self, client, page, *, limitation=""):
         found = self.action(
             client,
             page,
@@ -66,9 +66,26 @@ class CitationHTTPTests(CitationFixture, TransactionTestCase):
             mode="TEXT",
             start="0",
             end="12",
+            limitation=limitation,
         )
         self.assertEqual(added.status_code, 200, added.content)
         return added
+
+    def test_pending_limitation_survives_leaving_the_preview(self):
+        client, home = self.login()
+        page = self.action(client, home, "precise_open")
+        limitation = "Synthetic limitation from a selected source"
+        added = self.add(client, page, limitation=limitation)
+        found_again = self.action(
+            client,
+            added,
+            state=hidden(added, "state"),
+            text=self.answer_text,
+            command="find",
+            phrase="",
+        )
+        self.assertContains(found_again, limitation)
+        self.assertContains(found_again, '<ol start="0">')
 
     def test_native_find_add_save_independent_review_print_export_and_revocation(self):
         client, home = self.login()
