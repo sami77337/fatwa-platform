@@ -5,7 +5,9 @@ from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
 
-from django.test import Client, TransactionTestCase, override_settings
+from django import urls
+from django.template.loader import render_to_string
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from apps.experimental_publication import services as publication
@@ -15,6 +17,59 @@ from apps.public_answer_media.boundaries import core_state
 
 from . import services, views
 from .test_support import FEATURES, FixtureAuthority, ReaderFixture
+from .urls import urlpatterns as reader_patterns
+
+# Narrow template-only URL assembly uses actual existing route names, without
+# importing unrelated campaign machinery on the platform running pure tests.
+urlpatterns = [
+    urls.path("library-preview/", urls.include("apps.library_preview.routes")),
+    *reader_patterns,
+]
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class ReaderReferencePresentationTests(SimpleTestCase):
+    """Render already-projected synthetic display metadata without service or DB access."""
+
+    def rendered_pages(self, references):
+        publication_id = uuid.UUID("00000000-0000-0000-0000-000000000001")
+        context = {
+            "publication": {
+                "title": "Fabricated answer",
+                "category": "Synthetic category",
+                "number": 1,
+                "body": "Fabricated answer text",
+                "references": references,
+            },
+            "descriptor": {
+                "publication_id": publication_id,
+                "url": f"/library-preview/editions/{publication_id}/",
+                "reader_url": f"/library-preview/reading/{publication_id}/",
+                "content_sha256": "a" * 64,
+            },
+            "actions": [],
+        }
+        for name in ("reader", "print"):
+            yield name, render_to_string(f"public_reader_tools/{name}.html", context)
+
+    def test_reader_and_print_keep_edition_and_printed_location(self):
+        reference = {
+            "heading_title": "Synthetic chapter",
+            "work_title": "Synthetic work",
+            "edition_title": "Synthetic edition 2026",
+            "printed_part": "Volume fixture 7",
+            "printed_page": 834,
+        }
+        for name, html in self.rendered_pages([reference]):
+            with self.subTest(template=name):
+                for value in reference.values():
+                    self.assertIn(str(value), html)
+
+    def test_sparse_metadata_does_not_invent_printed_location(self):
+        reference = {"heading_title": "Synthetic chapter", "work_title": "Synthetic work"}
+        for name, html in self.rendered_pages([reference]):
+            with self.subTest(template=name):
+                self.assertIn("<p>Synthetic chapter \u00b7 Synthetic work</p>", html)
 
 
 @override_settings(**FEATURES)
