@@ -1,4 +1,6 @@
 """Render the collection comparison card with explicit synthetic transcript segments."""
+import re
+from html import unescape
 from pathlib import Path
 from unittest import TestCase
 
@@ -35,3 +37,44 @@ class CollectionTranscriptPresentationTests(TestCase):
         self.assertIn("17\u20131017", html)
         self.assertNotIn("1017\u20132019", html)
         self.assertNotIn("Answer", html)
+
+
+class CollectionNotePresentationTests(TestCase):
+    def render_saved_note(self, note):
+        app_templates = Path(__file__).resolve().parent / "templates"
+        base_templates = Path(__file__).resolve().parents[2] / "templates"
+        template = Engine(dirs=[app_templates, base_templates]).get_template(
+            "research_workspace/collections.html"
+        )
+        result = {
+            "id": "collection", "public_ref": "synthetic-case",
+            "title": "My collection", "collection_revision": 1, "state": "test-collection",
+            "items": [{
+                "id": "synthetic-item", "ordinal": 1, "available": True,
+                "title": "Synthetic item", "note": note, "state": "test-item",
+            }],
+        }
+        html = template.render(Context(
+            {"result": result, "csrf_token": "synthetic-token"},
+            use_l10n=False, use_tz=False,
+        ))
+        found = re.search(r'<textarea id="note-synthetic-item"[^>]*>(.*?)</textarea>',
+                          html, re.DOTALL)
+        self.assertIsNotNone(found)
+        return found.group(1)
+
+    def test_saved_note_keeps_its_leading_newlines_in_native_control(self):
+        # HTML ignores a single LF immediately after a textarea start tag.
+        # Django's own Textarea renders a sentinel LF so a real leading LF
+        # in the saved value survives browser parsing.
+        note = "\n\nFirst < line & text\nLast line"
+        raw = self.render_saved_note(note)
+        self.assertIn("&lt;", raw)
+        self.assertIn("&amp;", raw)
+        self.assertEqual(unescape(raw).removeprefix("\n"), note)
+
+    def test_plain_and_empty_notes_do_not_gain_a_line_in_the_control(self):
+        for note in ("Ordinary note", ""):
+            with self.subTest(note=note):
+                # The single sentinel is discarded by the browser.
+                self.assertEqual(unescape(self.render_saved_note(note)).removeprefix("\n"), note)
