@@ -1,9 +1,10 @@
 import uuid
+from copy import deepcopy
 from dataclasses import replace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.db import IntegrityError, transaction
-from django.test import TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
 from apps.casework import services as cases
 from apps.casework.models import AnswerRevision
@@ -14,6 +15,50 @@ from . import integration, services, sources
 from .boundary import scope
 from .models import CitationAnchor, CitationReview, CitationSet
 from .test_support import FEATURES, CitationFixture
+
+
+class ExternalReferencePresentationTests(SimpleTestCase):
+    """Only project already-authorized fabricated metadata; no database or rights test."""
+
+    def test_distinct_source_and_locator_limitations_are_both_preserved(self):
+        case_id = "synthetic-presentation"
+        descriptor = dict(
+            title="Fabricated source",
+            edition="Fixture edition",
+            location="Fixture chapter",
+            url="https://example.invalid/reference",
+            limitation="  Source limitation: only recorded metadata  ",
+        )
+        location = sources.locator("METADATA", limitation="Locator limitation: page unknown")
+        guard = Mock(spec=["permit"])
+        pin, data = sources.select(
+            guard,
+            "EXTERNAL",
+            owner_case_id=case_id,
+            location=location,
+            descriptor=descriptor,
+        )
+        expected = descriptor["limitation"] + "\n" + location["limitation"]
+        original_pin = deepcopy(pin)
+        self.assertEqual(data["limitation"], expected)
+        self.assertEqual(sources.read(guard, pin, owner_case_id=case_id)["limitation"], expected)
+        self.assertEqual(pin, original_pin)
+        self.assertEqual(data["raw"], b"")
+        self.assertEqual(data["text"], "")
+
+    def test_identical_limitations_are_not_duplicated(self):
+        text = "Fabricated metadata-only limitation"
+        guard = Mock(spec=["permit"])
+        _, data = sources.select(
+            guard,
+            "EXTERNAL",
+            owner_case_id="synthetic-presentation",
+            location=sources.locator("METADATA", limitation=text),
+            descriptor=dict(
+                title="Fake source", edition="", location="Fixture label", limitation=text
+            ),
+        )
+        self.assertEqual(data["limitation"], text)
 
 
 @override_settings(**FEATURES)
@@ -89,6 +134,9 @@ class CitationTests(CitationFixture, TransactionTestCase):
         row = self.save_citations(selections=[entry])
         self.assertEqual(data["raw"], b"")
         self.assertEqual(data["text"], "")
+        expected_limitation = pin["external"]["limitation"] + "\n" + pin["locator"]["limitation"]
+        self.assertEqual(data["limitation"], expected_limitation)
+        self.assertEqual(row["entries"][0]["limitation"], expected_limitation)
         self.assertIn("باب وصفي", row["entries"][0]["reference"])
         self.assertNotIn("example.invalid", row["entries"][0]["reference"])
 
