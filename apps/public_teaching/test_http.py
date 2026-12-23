@@ -1,12 +1,16 @@
 """Real native forms, anonymous navigation, bytes and whole-response revocation."""
 
 import uuid
+from contextlib import nullcontext
 from dataclasses import replace
+from datetime import timedelta
 from unittest.mock import patch
 
-from django.test import Client, TransactionTestCase, override_settings
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
+from apps.library_preview.policy import PreviewPolicy
 from apps.public_answer_media.test_support import audio
 from apps.public_knowledge.models import PublicRevision
 from tests.casework.test_http import post
@@ -299,3 +303,98 @@ class TeachingHTTPTests(TeachingFixture, TransactionTestCase):
         self.assertEqual(page.status_code, 200, page.content)
         self.assertNotContains(page, services.selection(first))
         self.assertNotContains(page, "PRIVATE series title")
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+    FATWA_PUBLIC_TEACHING_ENABLED=True,
+    FATWA_PUBLIC_TEACHING_PUBLIC_ENABLED=True,
+)
+class TeachingCatalogSearchTests(SimpleTestCase):
+    """Exercise the public GET shell with a fabricated already-projected catalog."""
+
+    def setUp(self):
+        super().setUp()
+        policy = override_settings(
+            FATWA_LIBRARY_PREVIEW_POLICY=PreviewPolicy(
+                (), (), timezone.now() + timedelta(minutes=30), True
+            )
+        )
+        policy.enable()
+        self.addCleanup(policy.disable)
+        self.client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        self.url = reverse("teaching_catalog")
+        self.lesson_url = reverse("teaching_lesson", args=[uuid.uuid4()])
+        self.series_url = reverse("teaching_series", args=[uuid.uuid4()])
+        scholar_id = str(uuid.uuid4())
+        self.scholar_url = reverse("teaching_scholar", args=[scholar_id])
+        self.dto = {
+            "lessons": [
+                {"title": "أَحكامُ الصَّلاة", "summary": "شروط الصلاة", "url": self.lesson_url},
+                {"title": "درس الصيام", "summary": "آداب الصوم", "url": reverse("teaching_lesson", args=[uuid.uuid4()])},
+            ],
+            "series": [
+                {"title": "سلسلة العبادات", "topic": "أحكام الصلاة", "summary": "مباحث فقهية", "url": self.series_url},
+                {"title": "سلسلة المعاملات", "topic": "البيع", "summary": "فقه المعاملات", "url": reverse("teaching_series", args=[uuid.uuid4()])},
+            ],
+            "scholars": [{"id": scholar_id, "name": "أحمد المدرس"}],
+        }
+
+    def catalog_page(self, query=None):
+        class CatalogProjection:
+            def catalog(inner):
+                return self.dto
+
+        # Only the existing storage-backed DTO is substituted; exercise real HTTP,
+        # URL resolution, preview boundary, input handling and template rendering.
+        with patch.object(services, "public_projection", return_value=nullcontext(CatalogProjection())):
+            return self.client.get(self.url, {} if query is None else {"q": query})
+
+    def test_default_and_blank_show_original_catalog_and_links(self):
+        for query in (None, ""):
+            with self.subTest(query=query):
+                page = self.catalog_page(query)
+                self.assertContains(page, 'name="q"')
+                for title in ("أَحكامُ الصَّلاة", "درس الصيام", "سلسلة العبادات", "سلسلة المعاملات", "أحمد المدرس"):
+                    self.assertContains(page, title)
+                self.assertContains(page, f'href="{self.lesson_url}"')
+                self.assertContains(page, f'href="{self.series_url}"')
+                self.assertContains(page, f'href="{self.scholar_url}"')
+
+    def test_arabic_query_matches_title_and_series_topic_without_rewriting_links(self):
+        page = self.catalog_page("احكام الصلاة")
+        self.assertContains(page, 'value="احكام الصلاة"')
+        self.assertContains(page, "أَحكامُ الصَّلاة")
+        self.assertContains(page, "سلسلة العبادات")
+        self.assertContains(page, f'href="{self.lesson_url}"')
+        self.assertContains(page, f'href="{self.series_url}"')
+        self.assertNotContains(page, "درس الصيام")
+        self.assertNotContains(page, "سلسلة المعاملات")
+        self.assertNotContains(page, "أحمد المدرس")
+        self.assertContains(page, f'href="{self.url}"')
+
+    def test_summary_and_scholar_name_are_searchable(self):
+        summary = self.catalog_page("آداب الصوم")
+        self.assertContains(summary, "درس الصيام")
+        self.assertNotContains(summary, "أَحكامُ الصَّلاة")
+        scholar = self.catalog_page("احمد المدرس")
+        self.assertContains(scholar, "أحمد المدرس")
+        self.assertContains(scholar, f'href="{self.scholar_url}"')
+        self.assertNotContains(scholar, "درس الصيام")
+
+    def test_no_match_shows_query_empty_state_and_clear_link(self):
+        page = self.catalog_page("موضوع غير موجود")
+        self.assertContains(page, "لا توجد مواد مطابقة لهذا البحث")
+        self.assertContains(page, f'href="{self.url}"')
+        self.assertNotContains(page, "أَحكامُ الصَّلاة")
+        self.assertNotContains(page, "سلسلة المعاملات")
+        self.assertNotContains(page, "أحمد المدرس")
+
+    def test_catalog_query_does_not_change_other_query_contracts(self):
+        for query in ("?page=2", "?q=one&q=two", "?q=" + "a" * 81):
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get(self.url + query).status_code, 400)
+        self.assertEqual(self.client.get(self.lesson_url + "?q=one").status_code, 400)
