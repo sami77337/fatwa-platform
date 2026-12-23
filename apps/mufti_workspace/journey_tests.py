@@ -60,6 +60,8 @@ class ConnectedJourneyTests(TransactionTestCase):
         self.assertEqual([a["id"] for a in rows[2]["attachments"]], [audio["id"]])
         self.assertContains(page, 'id="mufti-evidence-history"')
         self.assertContains(page, 'data-evidence-version="3"')
+        self.assertContains(page, 'href="#mufti-evidence-2"')
+        self.assertContains(page, 'id="mufti-evidence-2"')
         self.assertContains(page, "أُضيفت بعد أساس أحدث جواب")
         self.assertEqual(CaseEvent.objects.count(), before)
         self.assertEqual(Case.objects.count(), 1)
