@@ -4,6 +4,7 @@ from dataclasses import replace
 from unittest.mock import Mock, patch
 
 from django.db import IntegrityError, transaction
+from django.template.loader import render_to_string
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
 from apps.casework import services as cases
@@ -15,6 +16,38 @@ from . import integration, services, sources
 from .boundary import scope
 from .models import CitationAnchor, CitationReview, CitationSet
 from .test_support import FEATURES, CitationFixture
+
+
+class PendingCitationPresentationTests(SimpleTestCase):
+    def test_pending_repeated_phrases_have_distinct_offsets_and_live_limitations(self):
+        pending = [
+            dict(
+                phrase="fabricated phrase",
+                reference="Fixture citation",
+                start=7,
+                end=24,
+                limitation="First source limitation",
+            ),
+            dict(
+                phrase="fabricated phrase",
+                reference="Fixture citation",
+                start=31,
+                end=48,
+                limitation="Second source limitation",
+            ),
+        ]
+        html = render_to_string("precise_citations/editor.html", {"pending": pending})
+        self.assertIn("7\u201324", html)
+        self.assertIn("31\u201348", html)
+        self.assertIn("First source limitation", html)
+        self.assertIn("Second source limitation", html)
+
+    def test_pending_list_numbering_matches_zero_based_edit_control(self):
+        html = render_to_string(
+            "precise_citations/editor.html",
+            {"pending": [dict(phrase="fixture", reference="fixture reference", start=0, end=7)]},
+        )
+        self.assertIn('<ol start="0">', html)
 
 
 class ExternalReferencePresentationTests(SimpleTestCase):

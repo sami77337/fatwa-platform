@@ -88,6 +88,42 @@ class WorkbenchHTTPTests(SimpleTestCase):
         self.assertIn("no-store", exported["Cache-Control"])
         self.assertEqual(exported["X-Content-Type-Options"], "nosniff")
 
+    def test_selected_and_pairing_text_keep_initial_newlines_in_pre(self):
+        rows = segments()
+        rows[0]["text"] = "\n\nFabricated question <example>"
+        rows[1]["text"] = "\nFabricated answer"
+        page = self.upload(rows)
+        self.assertEqual(page.status_code, 200)
+
+        def displayed_pre(response):
+            # HTML discards the first LF immediately after a pre start tag.
+            return [
+                unescape(x.removeprefix("\n"))
+                for x in re.findall(r"<pre>(.*?)</pre>", response.content.decode(), re.DOTALL)
+            ]
+
+        self.assertIn(rows[0]["text"], displayed_pre(page))
+        answer = self.submit(page, "select", index=1)
+        self.assertIn(rows[1]["text"], displayed_pre(answer))
+        self.assertIn(rows[0]["text"], displayed_pre(answer))
+        changed = self.submit(answer, "revise", index=1, start_ms=1020, end_ms=2019, text="")
+        self.assertEqual(changed.status_code, 200)
+        self.assertGreaterEqual(displayed_pre(changed).count(rows[1]["text"]), 3)
+
+    def test_source_only_timeline_warning_names_its_source(self):
+        rows = segments()
+        for row in rows:
+            row["source_id"] = "out-of-order-source"
+        other = [dict(row, source_id="ordered-source") for row in rows]
+        page = self.upload(list(reversed(rows)) + other)
+        self.assertEqual(page.status_code, 200)
+        findings = re.findall(r'<li class="finding">(.*?)</li>', page.content.decode(), re.DOTALL)
+        # This warning has no row number, so the source must be identified.
+        from apps.fast8_transcript_queue.workbench.views import FINDING_LABELS
+
+        warning = next(x for x in findings if FINDING_LABELS["input_order"] in x)
+        self.assertIn("<bdi>out-of-order-source</bdi>", warning)
+
     def test_overlap_can_be_fixed_in_browser_and_export_is_blocked_until_then(self):
         rows = segments()
         rows[1]["start_ms"] = 1000

@@ -42,7 +42,12 @@ def _normalized_map(text: str) -> tuple[str, list[tuple[int, int]]]:
         ):
             end += 1
         unit = text[start:end]
-        normalized = " " if unit.isspace() else normalize_title(unit)
+        normalized = normalize_title(unit)
+        # A stray combining mark after a space belongs to this cluster, but
+        # normalizing the cluster alone strips its leading/trailing whitespace.
+        # Retain that separator when normalization removed the entire cluster.
+        if not normalized and unit[0].isspace():
+            normalized = " "
         for char in normalized:
             if char == " " and chars and chars[-1] == " ":
                 positions[-1] = (positions[-1][0], end)

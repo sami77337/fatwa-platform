@@ -83,22 +83,29 @@
     try { rows = stored(); }
     catch (_) { say("تعذر قراءة المراجع المحلية؛ لا توجد نسخة محفوظة على الخادم."); return; }
     if (!rows.length) { say("لم تحفظ مراجع على هذا الجهاز بعد."); return; }
-    for (const saved of rows) {
+    // Build every removal control before the first network request.
+    const pending = rows.map(saved => {
       const article = document.createElement("article");
       article.dataset.publicationId = saved.publication_id;
       const label = document.createElement("p");
+      label.textContent = "جارٍ التحقق من المرجع…";
+      let removed = false;
+      const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "حذف هذا المرجع من الجهاز";
+      remove.addEventListener("click", () => {
+        try { write(stored().filter(row => row.publication_id !== saved.publication_id)); removed = true; article.remove(); say("حُذف المرجع المحلي."); }
+        catch (_) { say("تعذر حذف المرجع من التخزين المحلي."); }
+      });
+      article.append(label, remove); list.append(article);
+      return {saved, label, wasRemoved: () => removed};
+    });
+    for (const {saved, label, wasRemoved} of pending) {
+      if (wasRemoved()) continue;
       try {
         const item = await current(`/library-preview/reading/${saved.publication_id}/save-reference/`);
         if (item.content_sha256 !== saved.content_sha256 || item.version !== saved.version) throw Error("reference_version_changed");
         const link = document.createElement("a"); link.href = item.reader_url; link.textContent = item.title;
-        label.append(link, document.createTextNode(` · النسخة ${item.version}`));
+        label.textContent = ""; label.append(link, document.createTextNode(` · النسخة ${item.version}`));
       } catch (_) { label.textContent = "مرجع محفوظ لم يعد متاحًا الآن؛ لا يُعرض عنوانه أو نصه القديم."; }
-      const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "حذف هذا المرجع من الجهاز";
-      remove.addEventListener("click", () => {
-        try { write(stored().filter(row => row.publication_id !== saved.publication_id)); article.remove(); say("حُذف المرجع المحلي."); }
-        catch (_) { say("تعذر حذف المرجع من التخزين المحلي."); }
-      });
-      article.append(label, remove); list.append(article);
     }
   })();
 })();
