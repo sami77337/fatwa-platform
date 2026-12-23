@@ -8,8 +8,9 @@ from time import perf_counter
 from unittest.mock import patch
 
 from django.db import connection
-from django.test import Client, TransactionTestCase, override_settings
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from django.utils import timezone
 
 from apps.casework import services as cases
@@ -374,3 +375,81 @@ class PreviewTests(PreviewFixture, TransactionTestCase):
             f"LIBRARY_PREVIEW_READ publications=1 relations=2 queries={len(queries)} seconds={elapsed:.4f}"
         )
         self.assertLess(len(queries), 100)
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+)
+class AnswerMatchNavigationTests(SimpleTestCase):
+    """Real public HTTP templates with fabricated already-readable source DTOs."""
+
+    def setUp(self):
+        super().setUp()
+        policy = override_settings(
+            FATWA_LIBRARY_PREVIEW_POLICY=PreviewPolicy(
+                (), (), timezone.now() + timedelta(minutes=30), True
+            )
+        )
+        policy.enable()
+        self.addCleanup(policy.disable)
+        self.client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        self.publication_id = str(uuid.uuid4())
+        self.detail_url = reverse("library_preview:detail", args=[self.publication_id])
+        self.list_url = reverse("library_preview:index")
+        self.body = "أحكام منفردة ثم الصلاة. بداية <عبارة>\nأَحكامُ\r\nالصَّلاة ثم نهاية"
+
+    def edition(self, body=None):
+        return {
+            "id": self.publication_id,
+            "title": "جواب اصطناعي",
+            "category": "عبادات",
+            "number": 1,
+            "body": self.body if body is None else body,
+            "references": [],
+            "relations": {"references": [], "private_related": False},
+            "history": [],
+        }
+
+    def detail_page(self, query, body=None):
+        with patch.object(services, "read", return_value=self.edition(body)):
+            return self.client.get(self.detail_url, {"q": query})
+
+    def test_search_result_detail_jump_and_return_keep_exact_normalized_phrase(self):
+        item = self.edition()
+        item.pop("body")
+        item["match_reasons"] = ["body"]
+        with patch.object(services, "browse", return_value={
+            "items": [item], "categories": ["عبادات"], "total": 1,
+            "has_previous": False, "has_next": False,
+        }):
+            result = self.client.get(self.list_url, {"q": "احكام الصلاة", "category": "عبادات"})
+        self.assertContains(result, "تطابق في النص")
+        self.assertNotContains(result, "بداية")
+        with patch.object(services, "read", return_value=self.edition()):
+            page = self.client.get(result.context["items"][0]["url"])
+        self.assertContains(page, 'href="#answer-match"')
+        self.assertContains(page, '<mark id="answer-match" tabindex="-1">أَحكامُ<br>الصَّلاة</mark>')
+        self.assertContains(page, 'أحكام منفردة ثم الصلاة. بداية &lt;عبارة&gt;<br>')
+        self.assertContains(page, " ثم نهاية")
+        self.assertContains(page, "العودة إلى نتائج البحث والتصفية")
+        self.assertEqual(page.context["return_url"], result.context["items"][0]["url"].replace(self.detail_url, self.list_url, 1))
+
+    def test_blank_or_unmatched_query_keeps_plain_complete_original_body(self):
+        for query in ("", "غير موجود", "\u064e"):
+            with self.subTest(query=query):
+                page = self.detail_page(query)
+                self.assertNotContains(page, 'id="answer-match"')
+                self.assertNotContains(page, 'href="#answer-match"')
+                self.assertContains(page, 'أحكام منفردة ثم الصلاة. بداية &lt;عبارة&gt;<br>أَحكامُ<br>الصَّلاة ثم نهاية')
+
+    def test_overlong_answer_keeps_original_body_without_guessed_target(self):
+        from apps.editorial_search.highlights import MAX_TEXT_LENGTH
+
+        body = "ك" * (MAX_TEXT_LENGTH + 1) + " نهاية"
+        page = self.detail_page("نهاية", body)
+        self.assertNotContains(page, 'id="answer-match"')
+        self.assertNotContains(page, 'href="#answer-match"')
+        self.assertContains(page, body)

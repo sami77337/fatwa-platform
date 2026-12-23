@@ -9,6 +9,7 @@ from django.http import HttpResponse
 from django.shortcuts import render
 from django.urls import reverse
 
+from apps.editorial_search.highlights import first_literal_phrase
 from apps.public_answer_media.navigation import publication_recordings_url
 from apps.public_reader_tools.navigation import publication_tools_url
 
@@ -106,6 +107,7 @@ def _detail(request, publication_id, chosen, *, edition, fatwa_reference=""):
         "library_preview/detail.html",
         {
             "edition": edition,
+            "answer_match": first_literal_phrase(edition["body"], chosen["query"]),
             "fatwa_reference": fatwa_reference,
             "knowledge_url": _knowledge_url(publication_id),
             "recordings_url": publication_recordings_url(publication_id),
