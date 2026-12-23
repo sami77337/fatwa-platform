@@ -1,9 +1,11 @@
 """Receipt rejection probes; temporary verifier inputs are not execution evidence."""
 
 import copy
+import importlib.util
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 import unittest
@@ -23,7 +25,10 @@ class ContinuationReceiptTests(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="receipt-rejection-")))
         plan = json.loads((REPOSITORY / receipts.PLAN).read_text())
+        verifier_source = Path("infra/dev/functional_continuation_receipt.py")
         paths = {
+            verifier_source,
+            Path("apps/upload_security/acceptance.py"),
             receipts.PLAN,
             Path(plan["source_inventory"]["path"]),
             Path(plan["source_inventory"]["specification_path"]),
@@ -41,6 +46,17 @@ class ContinuationReceiptTests(unittest.TestCase):
             (folder / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPOSITORY / path, folder / path)
         self.enterContext(chdir(folder))
+        # Execute the unmodified verifier from its isolated fixture tree.
+        # The real checkout guard remains active; these inputs are unit-test
+        # fixtures, never a hosted scanner or acceptance receipt.
+        self.enterContext(patch.object(sys, "path", list(sys.path)))
+        spec = importlib.util.spec_from_file_location(
+            "functional_continuation_receipt_fixture", folder / verifier_source
+        )
+        if spec is None or spec.loader is None:
+            self.fail("Could not load the copied receipt verifier")
+        self.fixture_receipts = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.fixture_receipts)
         self.enterContext(
             patch.dict(
                 os.environ,
@@ -230,7 +246,7 @@ class ContinuationReceiptTests(unittest.TestCase):
         self.log("browser", "\n".join(lines) + f"\nRan {len(identities)} tests in 0.001s\n\nOK\n")
 
     def receipt(self):
-        return receipts.write_continuation_receipt(
+        return self.fixture_receipts.write_continuation_receipt(
             self.execution, self.log_root, labels=LABELS, browser_labels=BROWSER_LABELS
         )
 
@@ -254,10 +270,14 @@ class ContinuationReceiptTests(unittest.TestCase):
         self.assertEqual(result["completed_additional_original_owner_points"], 107)
         self.assertEqual(result["actual_upload_engine_proof"]["tested_sha"], HEAD)
 
+    def test_verifier_rejects_an_unrelated_working_directory(self):
+        with self.assertRaisesRegex(RuntimeError, "outside the checked-out project"):
+            receipts.actual_upload_engine_proof(HEAD)
+
     def test_synthetic_missing_stale_or_incomplete_engine_cannot_certify_uploads(self):
         self.engine_path.unlink()
         with self.assertRaisesRegex(RuntimeError, "Actual upload engine evidence is absent"):
-            receipts.actual_upload_engine_proof(HEAD)
+            self.fixture_receipts.actual_upload_engine_proof(HEAD)
         for changes, message in (
             ({"status": "UNAVAILABLE"}, "did not pass"),
             ({"real_engine_verified": False}, "did not pass"),
@@ -270,14 +290,14 @@ class ContinuationReceiptTests(unittest.TestCase):
         ):
             self.json(self.engine_path, {**self.engine, **changes})
             with self.subTest(changes=changes), self.assertRaisesRegex(RuntimeError, message):
-                receipts.actual_upload_engine_proof(HEAD)
+                self.fixture_receipts.actual_upload_engine_proof(HEAD)
         invalid = copy.deepcopy(self.engine)
         invalid["samples"][1]["status"] = "CLEAN"
         self.json(self.engine_path, invalid)
         with self.assertRaisesRegex(RuntimeError, "benign and EICAR"):
-            receipts.actual_upload_engine_proof(HEAD)
+            self.fixture_receipts.actual_upload_engine_proof(HEAD)
         self.json(self.engine_path, self.engine)
-        receipts.actual_upload_engine_proof(HEAD)
+        self.fixture_receipts.actual_upload_engine_proof(HEAD)
 
     def test_missing_or_replaced_journey_cannot_pass_despite_all_json_proofs(self):
         identities = [
