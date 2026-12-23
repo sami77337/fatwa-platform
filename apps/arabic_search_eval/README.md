@@ -155,6 +155,27 @@ rejected before retrieval. They do not rerun unrelated V6–V12 suites.
 .venv/bin/ruff check apps/arabic_search_eval
 ```
 
+## Offline regression comparison (synthetic title benchmark only)
+
+Compare two independently saved `evaluation` JSON reports without modifying either:
+
+```sh
+python -B -m apps.arabic_search_eval.regression apps/arabic_search_eval/metrics.json apps/arabic_search_eval/metrics_v14.json
+# For a new ranking experiment, capture `python -B -m apps.arabic_search_eval.evaluation`
+# into a separate file, then compare that file with the chosen historical report.
+```
+
+Both reports must match the current fixed synthetic fixture digest and its exact
+query and expected-result identity roster. The tool compares each report's
+`improved` ordered window, recomputes the existing top-five metrics rather than
+trusting saved aggregates, and reports added/removed results, ordering and error
+changes, positive-query averages, judged-query hit coverage, exact orders and
+negative controls. Recall for queries without relevant expected results remains
+undefined. `COMPARISON_ONLY_NOT_ACCEPTANCE` is not a decision, run attestation,
+embedding benchmark, real corpus evidence, or a release threshold. Historical
+reports remain unchanged. This is additional diagnostic tooling for owner point
+246, not whole-point acceptance or a replacement for independent review.
+
 ## Pending human review
 
 ```bash
