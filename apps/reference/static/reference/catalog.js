@@ -401,7 +401,7 @@ export function mount(adapter, doc = document, { initialNode = null, onCatalog =
     if (!success || state.disposed || version !== state.navigationVersion) return false;
     if (navigate) remember("push", null);
     get("basic-link")?.setAttribute("href", href(null, true));
-    if (focus) get("books").querySelector("a")?.focus();
+    if (focus) (get("books").querySelector("a") ?? get("introductions").querySelector("a"))?.focus();
     return true;
   }
   const homeClick = event => {

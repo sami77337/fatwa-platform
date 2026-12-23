@@ -502,6 +502,28 @@ test("E4 current Home succeeds and retains keyboard focus and native fallback", 
   } finally { app.destroy(); }
 });
 
+test("E4 Home focuses the first introduction when no book roots exist", async () => {
+  const { adapter } = fixture();
+  const normalCatalog = await adapter.catalog();
+  adapter.catalog = async () => ({ ...normalCatalog, books: [], totals: { nodes: 1 } });
+  const doc = documentHarness();
+  const app = mount(adapter, doc);
+  await app.ready;
+  try {
+    assert.equal(get(doc, "books").querySelector("a"), null);
+    const introduction = get(doc, "introductions").querySelector("a");
+    assert.ok(introduction);
+    get(doc, "catalog-home").focus();
+    get(doc, "catalog-home").click(); await settle();
+    assert.equal(doc.defaultView.location.pathname, "/fiqh");
+    assert.equal(item(doc, "90").getAttribute("aria-selected"), "true");
+    assert.equal(doc.activeElement === introduction, true, "Home should focus the selected introduction link");
+    assert.equal(get(doc, "basic-link").getAttribute("href"), "/fiqh?edition=7&basic=1");
+    assert.equal(get(doc, "tree-region").getAttribute("aria-busy"), "false");
+    assert.equal(get(doc, "error").textContent, "");
+  } finally { app.destroy(); }
+});
+
 test("E4 current Home failure remains retryable without claiming successful navigation", async () => {
   const { doc, adapter, app } = await setup();
   try {

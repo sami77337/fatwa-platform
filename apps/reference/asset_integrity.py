@@ -9,7 +9,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 PINNED_PUBLIC_ASSET_MANIFEST = MappingProxyType({
-    "reference/catalog.js": (29665, "d78cff1450d64547a1cd04dcbc48a7df57dd1125d39808e3f90f8dd5c6bd6566"),
+    "reference/catalog.js": (29710, "a9dbc5ea41ba927a1cf693fa03e54bf5326bbe5a49826d32243aa08b0aaab00b"),
     "reference/django-api.mjs": (9615, "6df97f43e7558e20f839c0a9370694273f5ace532fe532a667b3a2f79c57a915"),
     "reference/tree.js": (1066, "9463a1cb27e922d7e54941aeec090a843d2f3dff3f62915e8398331a2fe4f173"),
     "reference/catalog.css": (6616, "bc26502e83911a7b198b4d68183db3d78c44816f8f665d1302f950daef74f46c"),
