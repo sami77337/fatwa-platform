@@ -23,7 +23,7 @@
 {% elif opened_kind == "TRANSCRIPT" %}
 <h3>نص التفريغ المحفوظ</h3><p>مصدر الدرس: <bdi>{{ opened.source_id }}</bdi> · الموضع {{ opened.question.start_ms }}–{{ opened.question.end_ms }} مللي ثانية.</p>
 <h4>السؤال الأصلي</h4><pre>{{ opened.question.text }}</pre>
-{% if opened.answer %}<h4>جواب المصدر المحفوظ</h4><p>نقل من المصدر، وليس اعتمادًا لجواب القضية.</p><pre>{{ opened.answer.text }}</pre>{% endif %}
+{% if opened.answer %}<h4>جواب المصدر المحفوظ</h4><p>الموضع {{ opened.answer.start_ms }}–{{ opened.answer.end_ms }} مللي ثانية.</p><p>نقل من المصدر، وليس اعتمادًا لجواب القضية.</p><pre>{{ opened.answer.text }}</pre>{% endif %}
 <p>بصمة المصدر: <bdi>{{ opened.source_sha256 }}</bdi></p><p>لا يتوافر ربط مثبت لملف تشغيل هذا الدرس هنا؛ لا يُنشأ رابط وسائط تخميني.</p>
 {% if reports_enabled %}<form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="report_prepare"><input type="hidden" name="case_ref" value="{{ result.public_ref }}"><input type="hidden" name="target_kind" value="TRANSCRIPT"><input type="hidden" name="target_id" value="{{ opened_resource_id }}"><button>الإبلاغ عن مشكلة في هذا التفريغ</button></form>{% endif %}
 {% elif opened_kind == "KNOWLEDGE" %}
