@@ -148,7 +148,9 @@ def read_numbered_source(text: bytes, metadata: bytes, pin: SourcePin) -> Number
         for verse in range(1, ayahs + 1):
             prefix = f"{chapter}|{verse}|".encode("ascii")
             line = lines[len(verses)]
-            if not line.startswith(prefix) or not line[len(prefix) :].strip():
+            literal = line[len(prefix) :]
+            # Validate nonemptiness as Unicode while retaining exact original bytes.
+            if not line.startswith(prefix) or not literal.decode("utf-8").strip():
                 raise ValueError("numbered_coordinate_or_text_mismatch")
-            verses.append(NumberedVerse(chapter, verse, line[len(prefix) :]))
+            verses.append(NumberedVerse(chapter, verse, literal))
     return NumberedSource(pin, text, metadata, notice, tuple(verses))

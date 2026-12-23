@@ -92,6 +92,19 @@ class NumberedVerseTests(unittest.TestCase):
             with self.subTest(), self.assertRaises(ValueError):
                 read_numbered_source(body + NOTICE, METADATA, pin(body + NOTICE))
 
+    def test_whitespace_only_unicode_row_is_not_literal_content(self):
+        for space in ("\u00a0", "\u2003", "\u202f"):
+            body = BODY.replace(b"placeholder A  ", space.encode("utf-8"))
+            with self.subTest(space=space), self.assertRaises(ValueError):
+                read_numbered_source(body + NOTICE, METADATA, pin(body + NOTICE))
+
+    def test_unicode_edge_space_is_preserved_when_literal_content_exists(self):
+        literal = "\u00a0fabricated placeholder\u2003".encode("utf-8")
+        body = BODY.replace(b"placeholder A  ", literal)
+        corpus = read_numbered_source(body + NOTICE, METADATA, pin(body + NOTICE))
+        self.assertEqual(corpus.range(1, 1, 1).verses[0].text_bytes, literal)
+        self.assertEqual(corpus.raw_text, body + NOTICE)
+
     def test_even_repinned_incomplete_or_mismatching_metadata_rejected(self):
         for metadata in (
             METADATA.replace(b'index="2"', b'index="1"'),
