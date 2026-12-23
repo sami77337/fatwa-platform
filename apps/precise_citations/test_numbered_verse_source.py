@@ -52,6 +52,32 @@ class NumberedVerseTests(unittest.TestCase):
             with self.subTest(), self.assertRaises(ValueError):
                 read_numbered_source(text, metadata, source)
 
+    def test_repinning_complete_text_does_not_repin_altered_notice(self):
+        altered = BODY + NOTICE.replace(b"fabricated notice", b"changed notice")
+        original_pin = pin()
+        changed_text_pin = replace(original_pin, text_sha256=sha256(altered).hexdigest())
+        self.assertEqual(changed_text_pin.notice_sha256, original_pin.notice_sha256)
+        with self.assertRaisesRegex(ValueError, "^invalid_pinned_notice$"):
+            read_numbered_source(altered, METADATA, changed_text_pin)
+
+    def test_explicit_source_pin_and_metadata_identity_remain_independent(self):
+        with self.assertRaisesRegex(ValueError, "^explicit_source_pin_required$"):
+            read_numbered_source(BODY + NOTICE, METADATA, None)
+        altered_metadata = METADATA.replace(b'version="test"', b'version="different"')
+        with self.assertRaisesRegex(ValueError, "^metadata_identity_mismatch$"):
+            read_numbered_source(BODY + NOTICE, altered_metadata, pin(metadata=altered_metadata))
+        for changes, reason in (
+            ({"source_id": ""}, "invalid_source_identity"),
+            ({"metadata_version": " "}, "invalid_source_identity"),
+            ({"metadata_sha256": "not-a-digest"}, "invalid_source_digest"),
+            ({"chapter_counts": (True, 1)}, "invalid_expected_chapter_counts"),
+        ):
+            with (
+                self.subTest(changes=changes),
+                self.assertRaisesRegex(ValueError, "^" + reason + "$"),
+            ):
+                replace(pin(), **changes)
+
     def test_even_repinned_malformed_coordinates_or_encoding_are_rejected(self):
         for body in (
             BODY.replace(b"1|2|", b"1|1|"),
