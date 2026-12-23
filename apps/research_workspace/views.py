@@ -53,6 +53,7 @@ COLLECTION_ACTIONS = {
     "research_collect",
     "research_save_search",
     "research_collection_add",
+    "research_collection_add_fatwa",
     "research_collection_save_search",
     "research_collection_note",
     "research_collection_remove",
