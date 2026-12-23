@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
-from .owner_r1 import FIQH_BOOK_IDS, INTRODUCTION_IDS
+from tools.fiqh_import.owner_r1 import FIQH_BOOK_IDS, INTRODUCTION_IDS
 
 UPSTREAM_DB_SHA256 = "67a2eaf08503814df654459a734fca7df3901d8e0f050259e8828df0cb5ba1ec"
 UPSTREAM_TITLE_SHA256 = "0e40043a8981cfca1c733e6cf6a5f6e9d9bc0e40912f931218a6577dd3d04096"

@@ -4,7 +4,7 @@ import json
 import unittest
 from hashlib import sha256
 
-from tools.fiqh_import.book622_candidate import (
+from tools.dev.book622_candidate import (
     UPSTREAM_DB_SHA256,
     UPSTREAM_TITLE_SHA256,
     CandidateError,
