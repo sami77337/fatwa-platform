@@ -262,6 +262,30 @@ class ComparisonQualityTests(unittest.TestCase):
         self.assertTrue(findings(report, "line_ending_change"))
         self.assert_exact_locations(report)
 
+    def test_substantive_edit_between_cr_and_lf_changes_line_boundary(self):
+        combined = "a\r\nb"
+        separated = "a\rX\nb"
+        for before, after, old_span, new_span in (
+            (combined, separated, "", "X"),
+            (separated, combined, "X", ""),
+        ):
+            with self.subTest(before=repr(before), after=repr(after)):
+                report = compare(before, after)
+                changes = findings(report, "line_ending_change")
+                self.assertEqual(len(changes), 1)
+                self.assertEqual(changes[0].location.original, old_span)
+                self.assertEqual(changes[0].related_location.original, new_span)
+                self.assertEqual(changes[0].location.start, 2)
+                self.assertEqual(changes[0].related_location.start, 2)
+                self.assertFalse(findings(report, "whitespace_change"))
+                self.assert_exact_locations(report)
+                self.assertEqual(tuple(s.text for s in report.sources), (before, after))
+
+    def test_substantive_edit_next_to_complete_crlf_keeps_line_boundary(self):
+        for after in ("aX\r\nb", "a\r\nXb"):
+            with self.subTest(after=repr(after)):
+                self.assertFalse(findings(compare("a\r\nb", after), "line_ending_change"))
+
     def test_normalization_only_change_and_sources_remain_distinct(self):
         before, after = "\u0627\u0654", "\u0623"
         report = compare(before, after)
