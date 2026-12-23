@@ -113,7 +113,9 @@ def index(request):
 @safe_read
 def scholar(request, series_id):
     _query(request)
-    with public.projection() as snapshot:
+    from apps.public_teaching.navigation import knowledge_projection, scholar_materials_url
+
+    with knowledge_projection() as (snapshot, teaching):
         _decorate(snapshot)
         row = snapshot.scholar(series_id)
         _cards(row["publications"])
@@ -126,6 +128,7 @@ def scholar(request, series_id):
             path=_url("scholar", series_id),
             crumbs=[{"title": row["name"], "url": row["url"]}],
             scholar=row,
+            materials_url=scholar_materials_url(teaching, series_id),
         )
 
 

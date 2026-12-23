@@ -2,6 +2,8 @@
 
 from contextlib import ExitStack, contextmanager
 
+from django.urls import reverse
+
 from apps.library_preview import services as preview
 from apps.library_preview.navigation import teaching_catalog_url
 
@@ -41,3 +43,9 @@ def lesson_links(snapshot, current, series_id):
         for row, dto in current.rows.values()
         if row.item.kind == "LESSON" and str(row.lesson_metadata_id) in identifiers
     ]
+
+
+def scholar_materials_url(current, series_id):
+    if current is None or not current.scholar(series_id)["materials"]:
+        return ""
+    return reverse("teaching_scholar", args=[series_id]) + "#scholar-general-materials"

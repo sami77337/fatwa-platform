@@ -16,3 +16,15 @@ def teaching_catalog_url():
         return reverse("teaching_catalog")
     except NoReverseMatch:
         return ""
+
+
+def collections_catalog_url():
+    if (
+        not apps.is_installed("apps.public_collections")
+        or getattr(settings, "FATWA_PUBLIC_COLLECTIONS_ENABLED", False) is not True
+    ):
+        return ""
+    try:
+        return reverse("public_collections:index")
+    except NoReverseMatch:
+        return ""
