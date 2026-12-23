@@ -31,6 +31,7 @@ class BrowseReasonTests(SimpleTestCase):
                 self.assertNotIn(row["body"], str(item))
                 self.assertEqual(item["title"], row["title"])
                 self.assertEqual(item["references"], row["references"])
+
     def test_reference_cross_field_phrase_is_neutral(self):
         reference = {key: "" for key in services.SOURCE_FIELDS}
         reference["work_title"] = "Alpha"
@@ -38,3 +39,21 @@ class BrowseReasonTests(SimpleTestCase):
         row = {"title": "Synthetic", "category": "General", "body": "Text", "references": [reference]}
         result = services._listing_item(row, "alpha beta")
         self.assertEqual(result["match_reasons"], ["indexed"])
+
+    def test_simultaneous_matches_have_unique_labels_without_extra_text(self):
+        reference_one = {key: "" for key in services.SOURCE_FIELDS}
+        reference_one["work_title"] = "Alpha first reference"
+        reference_one["heading_title"] = "Alpha heading"
+        reference_two = {**reference_one, "work_title": "Alpha second reference"}
+        row = {
+            "id": "synthetic",
+            "title": "Alpha title",
+            "category": "Alpha category",
+            "body": "Synthetic unrelated body sentence",
+            "references": [reference_one, reference_two],
+        }
+        result = services._listing_item(row, "alpha")
+        self.assertEqual(result["match_reasons"], ["title", "category", "reference"])
+        expected = {key: value for key, value in row.items() if key != "body"}
+        self.assertEqual(result, {**expected, "match_reasons": ["title", "category", "reference"]})
+        self.assertNotIn(row["body"], str(result))
