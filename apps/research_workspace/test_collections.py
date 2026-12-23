@@ -1,7 +1,7 @@
 """PostgreSQL and native HTTP evidence for private research collections."""
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import asdict, replace
 from threading import Barrier
 from unittest.mock import patch
 
@@ -108,6 +108,18 @@ class CollectionTests(CollectionFixture, TransactionTestCase):
         item = self.read(collection)["items"][0]
         self.assertTrue(item["available"])
         self.assertEqual(item["kind"], "APPROVED_FATWA")
+        saved = ResearchItem.objects.get(pk=item["id"])
+        self.assertEqual(saved.resource, asdict(resource))
+        self.assertEqual(saved.resource_sha256, services._digest(asdict(resource)))
+        self.assertEqual(saved.collection.case_id, Case.objects.get(pk=self.receipt["case_id"]).pk)
+        self.assertNotIn("PRIVATE ANSWER", str(saved.resource))
+        opened = collections.open_items(
+            **self.common, collection_id=collection["id"],
+            expected_revision=collection["collection_revision"], item_ids=[item["id"]],
+        )["opened"][0]
+        self.assertEqual(opened["resource"], asdict(resource))
+        self.assertEqual(opened["opened"]["text"], "PRIVATE ANSWER")
+        self.assertEqual(opened["note"], "PRIVATE APPROVED ANSWER QUOTATION")
         with self.assertRaises(cases.CaseConflict):
             self.change(
                 collection, "ADD", resource=replace(resource, sha256="0" * 64)
