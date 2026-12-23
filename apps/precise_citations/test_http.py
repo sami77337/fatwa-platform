@@ -1,6 +1,7 @@
 """Actual campaign dispatcher, signed composer, browser auth and final rendering."""
 
 import json
+import re
 from hashlib import sha256
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -84,8 +85,10 @@ class CitationHTTPTests(CitationFixture, TransactionTestCase):
             command="find",
             phrase="",
         )
-        self.assertContains(found_again, limitation)
-        self.assertContains(found_again, '<ol start="0">')
+        self.assertEqual(found_again.status_code, 200)
+        pending = re.search(r'<ol start="0">(.*?)</ol>', found_again.content.decode(), re.DOTALL)
+        self.assertIsNotNone(pending)
+        self.assertIn(limitation, pending.group(1))
 
     def test_native_find_add_save_independent_review_print_export_and_revocation(self):
         client, home = self.login()
