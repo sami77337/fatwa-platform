@@ -45,7 +45,7 @@
   {% if row.available %}
     <form method="post" action="/casework/staff/">{% include "research_workspace/collection_fields.html" with action="research_collection_view" form_state=row.state %}<button>فتح المادة المحفوظة</button></form>
     {% if not result.archived %}<form method="post" action="/casework/staff/">{% include "research_workspace/collection_fields.html" with action="research_collection_note" form_state=row.state %}<label for="note-{{ row.id }}">ملاحظتي الخاصة عن هذه المادة</label><textarea id="note-{{ row.id }}" name="note" maxlength="2000">
-{{ row.note }}</textarea><button>حفظ الملاحظة</button></form>{% else %}{% if row.note %}<p class="original">{{ row.note }}</p>{% endif %}{% endif %}
+{{ row.note }}</textarea><button>حفظ الملاحظة</button></form>{% else %}{% if row.note %}<aside><h5>ملاحظتي الخاصة لا نص المصدر</h5><p class="original">{{ row.note }}</p></aside>{% endif %}{% endif %}
   {% else %}<p>تعذر التحقق من النسخة أو حق الوصول. لا يُعرض نص المادة أو الملاحظة المرتبطة بها.</p>{% endif %}
   {% if not result.archived %}
     {% if not forloop.first %}<form method="post" action="/casework/staff/">{% include "research_workspace/collection_fields.html" with action="research_collection_move" form_state=row.state %}<input type="hidden" name="direction" value="up"><button>نقل إلى أعلى</button></form>{% endif %}
@@ -59,7 +59,15 @@
 <h3>عمليات البحث المحفوظة</h3>
 <p>إعادة البحث تستخدم الحقوق والمواد الحالية. النتائج الجديدة لا تدخل المجموعة تلقائيًا.</p>
 {% for row in result.searches %}<article data-saved-search="{{ row.id }}">
-  <h4>{{ row.title }}</h4><p class="original">{{ row.filters.query }}</p>
+  <h4>{{ row.title }}</h4>
+  <dl>
+    <dt>عبارة البحث المحفوظة</dt><dd class="original">{% if row.filters.query %}{{ row.filters.query }}{% else %}بلا عبارة{% endif %}</dd>
+    <dt>نوع المادة</dt><dd>{% if row.filters.kind == 'REFERENCE' %}فهارس الكتب{% elif row.filters.kind == 'TRANSCRIPT' %}الدروس والتفريغات المرتبطة{% elif row.filters.kind == 'KNOWLEDGE' %}العلاقات المعتمدة{% elif row.filters.kind == 'MEDIA' %}وسائط القضية{% else %}المواد المصرح بها{% endif %}</dd>
+    {% if row.filters.edition_id %}<dt>معرّف الطبعة في الاستعلام المحفوظ</dt><dd>{{ row.filters.edition_id }}</dd>{% endif %}
+    {% if row.filters.printed_part %}<dt>الجزء المطبوع</dt><dd>{{ row.filters.printed_part }}</dd>{% endif %}
+    {% if row.filters.printed_page %}<dt>الصفحة المطبوعة</dt><dd>{{ row.filters.printed_page }}</dd>{% endif %}
+    {% if row.filters.ranking == 'evaluated_titles' %}<dt>طريقة البحث</dt><dd>تجربة بحث العناوين بالكلمات الكاملة</dd>{% endif %}
+  </dl>
   <form method="post" action="/casework/staff/">{% include "research_workspace/collection_fields.html" with action="research_collection_run_search" form_state=row.state %}<button>إعادة البحث الآن</button></form>
   {% if not result.archived %}<form method="post" action="/casework/staff/">{% include "research_workspace/collection_fields.html" with action="research_collection_remove_search" form_state=row.state %}<button>إزالة البحث المحفوظ</button></form>{% endif %}
 </article>{% empty %}<p>لم تحفظ بحثًا بعد. افتح نتائج البحث واختر حفظ البحث الحالي.</p>{% endfor %}
