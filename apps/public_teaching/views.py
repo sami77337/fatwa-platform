@@ -187,10 +187,9 @@ def _catalog_query(request):
 
 
 def _catalog_search(rows, query):
-    active = bool(query.strip())
-    if not active:
-        return {**rows, "query": query, "search_active": False}
     needle = normalize_editorial_search(query)
+    if not needle:
+        return {**rows, "query": query, "search_active": False}
     fields = {
         "lessons": ("title", "summary"),
         "series": ("title", "topic", "summary"),
@@ -199,7 +198,7 @@ def _catalog_search(rows, query):
     matching = {
         kind: [
             row for row in rows[kind]
-            if needle and any(needle in normalize_editorial_search(row[key]) for key in keys)
+            if any(needle in normalize_editorial_search(row[key]) for key in keys)
         ]
         for kind, keys in fields.items()
     }

@@ -398,3 +398,15 @@ class TeachingCatalogSearchTests(SimpleTestCase):
             with self.subTest(query=query):
                 self.assertEqual(self.client.get(self.url + query).status_code, 400)
         self.assertEqual(self.client.get(self.lesson_url + "?q=one").status_code, 400)
+
+    def test_normalized_empty_queries_are_unfiltered(self):
+        for query in ("\u064e", "\u0640", " \u064e "):
+            with self.subTest(query=query):
+                page = self.catalog_page(query)
+                self.assertContains(page, f'value="{query}"')
+                self.assertContains(page, "أَحكامُ الصَّلاة")
+                self.assertContains(page, "درس الصيام")
+                self.assertContains(page, "سلسلة العبادات")
+                self.assertContains(page, "سلسلة المعاملات")
+                self.assertContains(page, "أحمد المدرس")
+                self.assertNotContains(page, "لا توجد مواد مطابقة لهذا البحث")
