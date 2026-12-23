@@ -177,6 +177,18 @@ class PreviewTests(PreviewFixture, TransactionTestCase):
             self.assertEqual(services.browse(query=query)["total"], 0)
         self.assertEqual(services.browse()["categories"], ["تصنيف تجريبي"])
 
+    def test_catalog_displays_projected_match_reasons_without_body_or_link_changes(self):
+        query = "عنوان"
+        item = services.browse(query=query)["items"][0]
+        self.assertEqual(item["match_reasons"], ["title"])
+        self.assertNotIn("body", item)
+        page = self.client.get("/library-preview/", {"q": query})
+        self.assertContains(page, "تطابق في العنوان")
+        self.assertContains(page, self.detail_url)
+        self.assertNotContains(page, "نص محرر مسموح")
+        page = self.client.get("/library-preview/")
+        self.assertNotContains(page, 'class="match-reason"')
+
     def test_withdrawal_and_new_facts_close_listing_details_and_source(self):
         self.withdraw()
         self.assertEqual(services.browse()["categories"], [])

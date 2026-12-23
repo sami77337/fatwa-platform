@@ -367,6 +367,27 @@ def _media_boundary():
         _RETURN_DEADLINES.reset(token)
 
 
+def _listing_item(row, needle):
+    """Describe an existing match without copying any additional source text."""
+    item = {key: value for key, value in row.items() if key != "body"}
+    reasons = []
+    if needle:
+        reasons.extend(
+            key for key in ("title", "category", "body")
+            if needle in normalize_editorial_search(row[key])
+        )
+        if any(
+            needle in normalize_editorial_search(str(source[key]))
+            for source in row["references"]
+            for key in SOURCE_FIELDS
+        ):
+            reasons.append("reference")
+        # A phrase may cross field boundaries in the original combined haystack.
+        if not reasons:
+            reasons.append("indexed")
+    return {**item, "match_reasons": reasons}
+
+
 @mutation_service
 @_media_boundary()
 def browse(*, query: str = "", category: str = "", material: str = "", page: int = 1) -> dict:
@@ -427,7 +448,7 @@ def browse(*, query: str = "", category: str = "", material: str = "", page: int
                 and (material != "reference" or row["references"])
             ):
                 # Listing does not duplicate the publication body.
-                matched.append({key: value for key, value in row.items() if key != "body"})
+                matched.append(_listing_item(row, needle))
         start = (page - 1) * PAGE_SIZE
         result = {
             "items": matched[start : start + PAGE_SIZE],
