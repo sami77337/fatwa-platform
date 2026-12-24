@@ -228,10 +228,22 @@ class PublicTeachingBrowserTests(TeachingFixture, LiveServerTestCase):
                     self.assertEqual(reader.goto(origin + "/library-preview/").status, 200)
                     self.click(reader, reader.locator('a[href="/library-preview/teaching/"]'))
                     self.capture(reader, "public-teaching-catalogue", proof)
-                    self.click(
-                        reader,
-                        reader.get_by_role("link", name="سلسلة دروس بترتيب موثق", exact=True),
+                    series_title = "سلسلة دروس بترتيب موثق"
+                    series_link = reader.locator("#teaching-series").get_by_role(
+                        "link", name=series_title, exact=True
                     )
+                    self.assertEqual(series_link.count(), 1)
+                    original_series_href = series_link.get_attribute("href")
+                    self.assertTrue(original_series_href)
+                    query = "دُرُوس"
+                    reader.locator("#teaching-q").fill(query)
+                    self.click(reader, reader.locator('form[role="search"] button[type="submit"]'))
+                    self.assertTrue(urlsplit(reader.url).query)
+                    self.assertEqual(reader.locator("#teaching-q").input_value(), query)
+                    self.assertEqual(series_link.count(), 1)
+                    self.assertEqual(series_link.get_attribute("href"), original_series_href)
+                    self.click(reader, series_link)
+                    proof["normalized_teaching_query_to_series"] = True
                     self.assertEqual(
                         reader.locator("#series-lessons li").evaluate_all(
                             "rows => rows.map(row => row.dataset.lessonId)"
@@ -250,6 +262,11 @@ class PublicTeachingBrowserTests(TeachingFixture, LiveServerTestCase):
                     state = self.media_state(reader)
                     self.assertTrue(state["paused"])
                     player = reader.locator("audio[controls]")
+                    self.assertEqual(
+                        player.get_attribute("aria-label"),
+                        "الدرس العام الأول",
+                    )
+                    proof["audio_accessible_label"] = True
                     self.assertIsNone(player.get_attribute("autoplay"))
                     proof["native_controls_geometry"] = []
                     for width in (320, 1280):
