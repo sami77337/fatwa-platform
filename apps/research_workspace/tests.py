@@ -472,3 +472,36 @@ class ResearchDeskTranscriptPresentationTests(TestCase):
         self.assertNotIn("520\u20131143", html)
         self.assertEqual(html.count("\u0645\u0644\u0644\u064a \u062b\u0627\u0646\u064a\u0629"), 1)
         self.assertNotIn("Original answer", html)
+
+
+class ResearchCollectionComparisonPresentationTests(TestCase):
+    def render_collection(self, availability):
+        from django.test import RequestFactory
+
+        from .collection_views import _page
+
+        items = [
+            {"id": str(i), "ordinal": i, "available": available,
+             "title": f"Synthetic item {i}", "note": "", "state": "synthetic-item"}
+            for i, available in enumerate(availability, start=1)
+        ]
+        response = _page(RequestFactory().get("/casework/staff/"), result={
+            "id": "synthetic-collection", "public_ref": "synthetic-case",
+            "title": "Synthetic collection", "collection_revision": 1,
+            "state": "synthetic-collection", "items": items, "searches": [],
+        })
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_compare_requires_two_available_materials(self):
+        for availability in ([], [False], [True], [True, False], [False, False]):
+            with self.subTest(availability=availability):
+                html = self.render_collection(availability)
+                self.assertNotIn('id="collection-compare-form"', html)
+                self.assertIn('name="action" value="research_open"', html)
+
+    def test_two_available_materials_keep_native_comparison(self):
+        html = self.render_collection([True, False, True])
+        self.assertIn('id="collection-compare-form"', html)
+        self.assertIn('name="first_id"', html)
+        self.assertIn('name="second_id"', html)

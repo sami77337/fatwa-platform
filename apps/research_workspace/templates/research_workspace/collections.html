@@ -30,7 +30,7 @@
 {% endif %}
 <section aria-label="عناصر المجموعة">
 <h3>العناصر المختارة</h3>
-{% if result.items %}
+{% if compare_available %}
 <form method="post" action="/casework/staff/" id="collection-compare-form">
   {% include "research_workspace/collection_fields.html" with action="research_collection_compare" %}
   <label for="compare-first">المادة الأولى</label><select id="compare-first" name="first_id" required><option value="">اختر مادة</option>{% for row in result.items %}{% if row.available %}<option value="{{ row.id }}">{{ row.ordinal }}. {{ row.title }}</option>{% endif %}{% endfor %}</select>
@@ -38,6 +38,7 @@
   <label for="compare-third">مادة ثالثة اختيارية</label><select id="compare-third" name="third_id"><option value="">بدون مادة ثالثة</option>{% for row in result.items %}{% if row.available %}<option value="{{ row.id }}">{{ row.ordinal }}. {{ row.title }}</option>{% endif %}{% endfor %}</select>
   <button>عرض المواد للمقارنة</button>
 </form>
+{% else %}<p>تحتاج المقارنة إلى مادتين متاحتين مختلفتين على الأقل.</p>
 {% endif %}
 {% for row in result.items %}
 <article data-saved-item="{{ row.id }}">
