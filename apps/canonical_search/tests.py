@@ -461,3 +461,95 @@ class CanonicalSearchTests(SearchFixture, TransactionTestCase):
                 self.search(value, mode=mode)
         self.assertEqual(self.search("' OR 1=1 --", mode="LITERAL")["results"], [])
         self.assertEqual(self.search("المعاملات | nonexistent", mode="FTS")["results"], [])
+
+
+@override_settings(**FEATURES)
+class CanonicalFtsNeutralHoldoutTests(SearchFixture, TransactionTestCase):
+    """Synthetic development evidence only; not a specialist benchmark or acceptance."""
+
+    def setUp(self):
+        import base64
+        import json
+        from hashlib import sha256
+        from pathlib import Path
+
+        # Base64 preserves the exact frozen JSON bytes across Git newline conversion.
+        encoded = Path(__file__).with_name("neutral_semantic_holdout.json.b64").read_bytes()
+        raw = base64.b64decode(encoded.strip(), validate=True)
+        self.assertEqual(
+            sha256(raw).hexdigest(),
+            "52cd16ddacd197125ae546d16741316ba9683e02eae8c8a1a9c0a2a9c12718fa",
+        )
+        self.holdout = json.loads(raw)
+        self.assertIs(self.holdout["synthetic_only"], True)
+        self.assertEqual(len(self.holdout["docs"]), 20)
+        self.assertEqual(len(self.holdout["queries"]), 12)
+        self.assertEqual(len(set(self.holdout["docs"].values())), 20)
+        super().setUp()
+
+    def new_case(self, text):
+        # Only substitute the synthetic question in this test's standard fixture.
+        # All other fixture setup and ordinary case/search services remain identical.
+        return super().new_case(self.holdout["docs"]["H01"])
+
+    def test_frozen_neutral_holdout_actual_fts_comparison(self):
+        import json
+
+        docs = self.holdout["docs"]
+        ids_by_text = {text: key for key, text in docs.items()}
+        for key, text in docs.items():
+            if key == "H01":
+                continue
+            case = Case.objects.get(pk=self.common["case_id"])
+            cases.add_followup(
+                token=self.receipt["token"],
+                text=text,
+                expected_revision=case.revision,
+                synthetic_fixtures_only=True,
+            )
+        generation = self.build()
+        indexed = list(
+            SearchDocument.objects.filter(generation_id=generation["generation_id"]).values_list(
+                "original_text", flat=True
+            )
+        )
+        # Abort rather than report numbers if the ordinary index does not hold
+        # exactly one identifiable document per frozen text.
+        self.assertCountEqual(indexed, list(docs.values()))
+        eligible_ids = {"h01", "h03", "h04", "h05", "h08", "h09", "h10", "h12"}
+        excluded = {"h02": 9, "h06": 11, "h07": 9, "h11": 11}
+        self.assertEqual({q["id"] for q in self.holdout["queries"]}, eligible_ids | set(excluded))
+        rows = []
+        for query in self.holdout["queries"]:
+            if query["id"] not in eligible_ids:
+                continue  # eight-term bound; no truncation or rewritten queries
+            found = self.search(query["text"], mode="FTS")
+            ranked = []
+            for row in found["results"]:
+                opened = services.open_source(
+                    **self.common,
+                    generation_id=row["generation_id"],
+                    document_id=row["document_id"],
+                )
+                self.assertIn(opened["text"], ids_by_text)
+                ranked.append(ids_by_text[opened["text"]])
+            self.assertEqual(len(ranked), len(set(ranked)))
+            self.assertEqual(found["total"], len(ranked))  # complete window: 20-doc corpus
+            rows.append({"id": query["id"], "ranked": ranked})
+        self.assertEqual({row["id"] for row in rows}, eligible_ids)
+        # Actual ordered document IDs, not synthetic judgments or a PASS claim.
+        # Analyze these receipts against the exact same eight-query E5 subset.
+        print(
+            "CANONICAL_FTS_NEUTRAL_HOLDOUT "
+            + json.dumps(
+                {
+                    "synthetic_only": True,
+                    "fixture_sha256": "52cd16ddacd197125ae546d16741316ba9683e02eae8c8a1a9c0a2a9c12718fa",
+                    "document_count": len(indexed),
+                    "excluded_distinct_terms": excluded,
+                    "results": rows,
+                },
+                sort_keys=True,
+            ),
+            flush=True,
+        )
