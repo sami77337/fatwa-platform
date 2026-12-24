@@ -781,3 +781,58 @@ class ExportControlContextTests(SimpleTestCase):
         page = RenderedPage(html).root
         self.assertEqual(page.find("form", id="export-selection-form"), [])
         self.assertEqual(page.find("button", type="reset"), [])
+
+class ExportFormatRoundtripTests(SimpleTestCase):
+    def test_all_formats_preserve_exact_nested_neutral_records(self):
+        from .serialization import data_file
+
+        rows = [
+            dict(
+                ordinal=i,
+                kind="REFERENCE",
+                identifier=f"synthetic-{i}",
+                version_sha256="a" * 64,
+                metadata={
+                    "title": "\u0639\u064e\u0631\u064e\u0628\u0650\u064a\u064c",
+                    "lines": "\r\n\r\n  text\rnext\nlast\u2028tail",
+                    "empty": "",
+                },
+                content={"values": [None, True, False, 0, -42, [], {}, ["x", ""]]},
+                relationships=[{"link": "synthetic"}],
+                files=[],
+            )
+            for i in range(2)
+        ]
+
+        def strict_json(value):
+            return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+        for format_name in ("JSON", "JSONL", "CSV"):
+            with self.subTest(format=format_name):
+                name, raw = data_file(format_name, rows)
+                self.assertEqual((name, raw), data_file(format_name, rows))
+                if format_name == "JSON":
+                    payload = json.loads(raw)
+                    self.assertEqual(payload["schema"], "selected-export-records.v1")
+                    decoded = payload["records"]
+                elif format_name == "JSONL":
+                    lines = raw.split(b"\n")
+                    self.assertEqual(lines[-1], b"")
+                    self.assertEqual(len(lines), len(rows) + 1)
+                    decoded = [json.loads(line) for line in lines[:-1]]
+                else:
+                    previous_limit = csv.field_size_limit(2 * 1024 * 1024)
+                    try:
+                        decoded = [
+                            {key: json.loads(value) for key, value in record.items()}
+                            for record in csv.DictReader(io.StringIO(raw.decode("utf-8"), newline=""))
+                        ]
+                    finally:
+                        csv.field_size_limit(previous_limit)
+                self.assertEqual(strict_json(decoded), strict_json(rows))
+                for record in decoded:
+                    values = record["content"]["values"]
+                    self.assertIs(type(values[1]), bool)
+                    self.assertIs(type(values[2]), bool)
+                    self.assertIs(type(values[3]), int)
+                    self.assertIs(type(values[4]), int)
