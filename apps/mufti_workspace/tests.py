@@ -5,7 +5,14 @@ from dataclasses import replace
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from django.test import Client, RequestFactory, TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import (
+    Client,
+    RequestFactory,
+    SimpleTestCase,
+    TransactionTestCase,
+    override_settings,
+)
 
 from apps.casework import services as cases
 from apps.casework.models import Case, CaseEvent
@@ -322,3 +329,42 @@ class MuftiWorkspaceTests(TransactionTestCase):
             result = context.case_workspace(self.request())["mufti_workspace"]
         self.assertEqual(result["source_label"], "الموقع")
         self.assertFalse(result["source_label_is_origin"])
+
+
+class AnswerRevisionNavigationTests(SimpleTestCase):
+    def render_overview(self, answers):
+        from .journey import evidence_history
+
+        snapshot = {
+            "public_ref": "SYNTHETIC",
+            "original_question": "Original question",
+            "followups": [],
+            "answers": answers,
+            "latest_answer": answers[-1] if answers else None,
+            "evidence_version": 1,
+            "can_review": False,
+        }
+        return render_to_string("mufti_workspace/overview.html", {
+            "mufti_workspace": {
+                "case": snapshot,
+                "evidence_history": evidence_history(snapshot, [], []),
+            },
+            "attempted_text": None,
+            "csrf_token": "synthetic",
+        })
+
+    def test_saved_revisions_have_an_exact_navigation_target_and_count(self):
+        page = self.render_overview([
+            {"id": "one", "revision": 1, "evidence_version": 1, "text": "First answer"},
+            {"id": "two", "revision": 2, "evidence_version": 1, "text": "Second answer"},
+        ])
+        self.assertEqual(page.count('href="#mufti-saved-revisions"'), 1)
+        self.assertEqual(page.count('id="mufti-saved-revisions"'), 1)
+        self.assertRegex(page, r'<a href="#mufti-saved-revisions">[^<]+\(2\)</a>')
+        self.assertRegex(page, r'<summary id="mufti-saved-revisions">[^<]+\(2\)</summary>')
+        self.assertIn("First answer", page)
+        self.assertIn("Second answer", page)
+
+    def test_no_revision_navigation_when_there_are_no_saved_answers(self):
+        page = self.render_overview([])
+        self.assertNotIn('href="#mufti-saved-revisions"', page)
