@@ -133,3 +133,94 @@ added to the app. No dataset, packet text, model artifacts, or vectors were
 committed, and no FTS behavior changed. The next evidence step is a larger,
 independently judged, lawful corpus and integrated comparison against canonical
 FTS, with independently frozen no-answer evaluation.
+
+## Expanded synthetic evaluation (128 queries, two disjoint intent-family splits)
+
+A separate author froze 40 neutral intent families, 80 documents and 128 queries
+before model inference. Each split has 20 families, 40 documents and 64 queries:
+20 direct, 20 paraphrase, 20 same-topic no-answer and four out-of-domain controls.
+Methodology was independently critiqued; individual relevance labels were not
+independently adjudicated by a specialist. Queries in each family are correlated.
+The manifest SHA256 is `531ea0374f2132d3a153ef36bdc41bea1e02df9ab4934f4f26a89cd301f7c36e`;
+calibration SHA256 `85694ec3d4e068068ce537df0722675aa7cb5aed353f09282dcf3a58cf53fdd8`;
+holdout SHA256 `ea2eec756fbe755e1e8868bd9e25d438bd4ed63b173addce116f6a4eca64bd30`.
+The external isolated adapter raised the query bound from 32 to 64 and permitted
+explicit no-answer distractor IDs; pinned model artifacts, inference, scoring,
+and original fixture bytes were unchanged. No threshold was tuned on these splits.
+
+| Split / model | Positive H@1 /40 | H@3 /40 | R@5 /40 | MRR@5 | nDCG@5 | Hard-negative order /40 | Paraphrase H@1 /20 / R@5 /20 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Calibration / Small | 31 | 40 | 40 | .8875 | .9170 | 31 | 16 / 20 |
+| Calibration / Base | 34 | 40 | 40 | .9250 | .9446 | 34 | 18 / 20 |
+| Calibration / token overlap | 23 | 32 | 33 | .6854 | .7212 | 26 | 8 / 13 |
+| Holdout / Small | 33 | 37 | 38 | .8729 | .8923 | 33 | 15 / 18 |
+| Holdout / Base | 32 | 38 | 39 | .8800 | .9043 | 32 | 14 / 19 |
+| Holdout / token overlap | 25 | 30 | 33 | .6954 | .7274 | 28 | 8 / 13 |
+
+Direct holdout H@1 was 18/20 for both dense models and 17/20 for token overlap;
+all three reached 20/20 direct R@5. Both positive queries per holdout family hit
+top-1 in 14/20 families with Small, 13/20 Base, 7/20 token overlap. This is a
+simple exact-token comparator, **not canonical PostgreSQL FTS**. Warm embedding
+median/p95 on holdout was 8.60/10.48 ms for Small, 27.22/32.68 ms for Base;
+peak process working set ~1.185 GB and ~2.209 GB respectively. These timings
+exclude cosine scoring/sorting, database and browser latency. Both dense models
+returned candidates for all 24 no-answer controls per split; holdout same-topic
+negative median/max top scores were .8535/.8919 (Small), .8442/.8810 (Base),
+versus OOD .7822/.8024 and .7553/.7626. No calibrated abstention claim follows.
+
+### Paired blind selection on the expanded holdout only
+
+Both paid models received exactly the top-five Small candidates sorted by ID,
+with labels, ranks, scores and no-answer flags withheld. Candidate coverage was
+38/40: two paraphrase gold documents were absent (`QF26P`, `QF31P`), never added
+back. Each model returned 64/64 valid selections; independent scoring verified
+packet and receipt hashes and found **identical choices on all 64 queries**.
+
+| Method | Positive correct /40 | Reachable correct /38 | Positive rejects | No-answer NONE /24 | False accepts /24 | Overall correct /64 |
+|---|---:|---:|---:|---:|---:|---:|
+| Small direct top-one | 33 | 33 | 0 | 0 | 24 | 33 |
+| Sonnet 5.5 blind selection | 38 | 38 | 2 | 24 | 0 | 62 |
+| Opus 5.5 blind selection | 38 | 38 | 2 | 24 | 0 | 62 |
+
+Both chat models corrected the same five reachable positive mistakes. The two
+positive NONE responses had missing gold in the retrieved candidate pool, not
+reranker misselection. Each abstained on 20/20 same-topic and 4/4 OOD controls;
+Small direct had no abstention policy by construction. This is positive evidence
+on a synthetic selection task, not a calibrated or production guarantee. Reported
+launcher list estimates (actual dashboard billing unverified) were $0.5277151
+Sonnet versus $1.161523 Opus; median per-call wall/API 7.872/5.866 s versus
+7.147/5.191 s. On this paired fixture there was no quality advantage for Opus.
+
+### Exploratory candidate generation, after prior holdout observation
+
+Fixed methods compared the exact existing rankings, without creating data or
+calling models. Unweighted RRF used k=60 over full available Small/Base/token
+lists (missing contributes zero; ties by identifier). Candidate unions preserve
+all top-five members; no gold added. Positive reachability and candidate slots:
+
+| Method | Calibration /40 | Holdout /40 | Holdout candidate slots /64 queries |
+|---|---:|---:|---:|
+| Small top 5 | 40 | 38 | 320 |
+| Base top 5 (reference) | 40 | 39 | 320 |
+| Union Small+Base top 5 each | 40 | 39 | 431 |
+| Union Small+token top 5 each | 40 | 38 | 407 |
+| RRF all three top 5 | 37 | 37 | 320 |
+| RRF all three top 10 | 39 | 39 | 640 |
+
+Base and the dense union recover QF26P only; QF31P remains missing. The dense
+union adds 34.7% candidate slots versus Small and reaches no more gold than Base
+alone on this fixture. All methods return candidates for all 24 no-answer cases.
+No reranker was evaluated on these expanded pools. This is exploratory on an
+already-seen synthetic holdout, not an independent method choice or production
+improvement claim.
+
+External evidence SHA256: stratified local inference
+`e380937f8ba8a953eb366f5ffdf8687d300bac9f28c092f31010f2c54e4f9bbb`;
+independent paired blind scoring
+`c63125d8bc22a9a7ea34284dc66afbb5a2af4f183d35fc004c29ba0e18db6176`;
+exploratory candidate coverage
+`46d3742204a6010d6e899eea206dda7213ba46eb80a7ace1a0a253023eea65aa`.
+No actual corpus, raw data, weights, credentials or vectors are committed. No
+production retrieval/approval/source permissions changed. Owner 227 and 243
+whole-point acceptance remain open pending lawful specialist data, canonical FTS
+comparison, independent calibration and integrated acceptance evidence.
