@@ -73,3 +73,14 @@ class SemanticEvalTests(unittest.TestCase):
         self.assertEqual(result["means"]["recall_at_5"], 0)
         self.assertEqual(result["means"]["reciprocal_rank_at_5"], 0)
         self.assertIsNone(result["no_answer"][0]["top"])
+
+    def test_hard_negative_denominator_excludes_undesigned_controls(self):
+        data = fixture()
+        data["queries"].append(
+            {"id": "q3", "text": "leaf", "gold": ["c"], "hard_negative": [], "kind": "lexical"}
+        )
+        result = score_rankings(data, {"q1": [("a", 1), ("b", 0)], "q2": [], "q3": [("c", 1)]})
+        self.assertEqual(result["positive_count"], 2)
+        self.assertEqual(result["hard_negative_eligible_count"], 1)
+        self.assertEqual(result["hard_negative_pass_count"], 1)
+        self.assertIsNone(result["per_query"][1]["hard_negatives_below_gold"])

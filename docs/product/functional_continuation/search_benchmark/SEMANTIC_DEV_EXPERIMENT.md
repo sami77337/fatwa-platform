@@ -39,7 +39,10 @@ python -m unittest tests.dev.test_semantic_eval
 query:/passage: prefixes, attention-mask mean pooling and L2 normalization; compare
 cosine ranking to a simple positive normalized-token overlap baseline (not real
 PostgreSQL FTS). Fixed P@5 and returned-count P@5 are both present; Recall@5,
-MRR@5, nDCG@5, top-1/top-3 and hard-negative order are reported over positives.
+MRR@5, nDCG@5 and top-1/top-3 are reported over positives. Hard-negative passes
+use only positives with designated hard negatives; the eligible denominator is explicit.
+Query embedding latency measures tokenization and encoder/pooling/normalization only,
+not cosine scoring/sorting, end-to-end FTS, or browser latency.
 No-answer controls retain top candidates/scores separately, **not** as proven
 abstention. The output retains complete ranks, runtime measurements and fixture
 hash, refuses overwrite, and never selects a model or changes application behavior.
@@ -60,7 +63,7 @@ generalizable acceptance results.
 | Recall@5 | .70 | 1.00 | 1.00 |
 | MRR@5 | .65 | .95 | .90 |
 | Hard negatives below gold | not compared here | 10/10 | 9/10 |
-| Warm CPU query median | not measured | ~9 ms | ~29 ms |
+| Warm CPU query embedding median | not measured | ~9 ms | ~29 ms |
 | Peak working set | not measured | ~1.18 GB | ~2.21 GB |
 
 Base won the earlier six-document smoke (4/4 versus 2/4 top-1), demonstrating why

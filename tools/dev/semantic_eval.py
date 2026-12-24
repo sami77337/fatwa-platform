@@ -172,8 +172,14 @@ def score_rankings(fixture, rankings):
                 "ndcg_at_5": 1 / math.log2(rank + 1) if hit else 0,
                 "hit_at_1": int(rank == 1),
                 "hit_at_3": int(rank is not None and rank <= 3),
-                "hard_negatives_below_gold": rank is not None
-                and all(neg not in ids or ids.index(neg) + 1 > rank for neg in q["hard_negative"]),
+                "hard_negatives_below_gold": (
+                    rank is not None
+                    and all(
+                        neg not in ids or ids.index(neg) + 1 > rank for neg in q["hard_negative"]
+                    )
+                    if q["hard_negative"]
+                    else None
+                ),
             }
         )
     metrics = (
@@ -189,7 +195,10 @@ def score_rankings(fixture, rankings):
         "positive_count": len(positive),
         "per_query": positive,
         "means": {k: statistics.mean(r[k] for r in positive) for k in metrics},
-        "hard_negative_pass_count": sum(r["hard_negatives_below_gold"] for r in positive),
+        "hard_negative_eligible_count": sum(
+            r["hard_negatives_below_gold"] is not None for r in positive
+        ),
+        "hard_negative_pass_count": sum(r["hard_negatives_below_gold"] is True for r in positive),
         "no_answer": no_answer,
         "abstention_proven": False,
     }
@@ -294,8 +303,8 @@ def dense_rankings(fixture, model, artifacts):
         "dimension": int(passages.shape[1]),
         "load_ms": load_ms,
         "passage_batch_index_ms": index_ms,
-        "query_median_ms": statistics.median(times),
-        "query_p95_ms": float(np.percentile(times, 95)),
+        "query_embedding_median_ms": statistics.median(times),
+        "query_embedding_p95_ms": float(np.percentile(times, 95)),
         "peak_working_set_bytes": _peak_ram(),
         "prefixes": ["query: ", "passage: "],
         "pooling": "masked attention mean+L2",
