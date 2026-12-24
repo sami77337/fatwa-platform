@@ -261,8 +261,8 @@ All direct strata had 14/14 H@1, 14/14 R@5 and MRR@5 1.0. Both models returned
 all 28 candidates for every negative (14/14 per split; not abstention).
 CPU query embedding median across batches was 7.75–8.52 ms Small and
 22.44–24.99 ms Base; peak process memory ~1.185 GB and ~2.209 GB respectively.
-These are local embedding measurements, not end-to-end search times. The new
-balanced *hosted* FTS benchmark has no verified result here.
+These are local embedding measurements, not end-to-end search times. See the
+exact hosted balanced comparator below.
 
 A separate preregistered **calibration-only** bare PostgreSQL 17.12 constants
 experiment (no app tables) compared AND with one-or-more/two-or-more distinct
@@ -310,5 +310,45 @@ External SHA256 evidence (frozen local receipts, no raw material committed):
 
 No product behavior, rights, source or index changes; no real/specialist data,
 new owner acceptance, paid calls or new inference for this documentation.
-The next evidence gate is an exact comparable hosted balanced receipt, then
-lawful independent specialist data and a genuinely unseen validation split.
+The exact comparable hosted balanced receipt is documented below; lawful
+independent specialist data and a genuinely unseen validation split remain open.
+
+### Exact hosted balanced holdout comparison
+
+At head `0be9c3f81f5c63ca167c9c21e164ae8bd607585d`, functional run
+51596352234, PostgreSQL 17 job 159475101115 and PostgreSQL 18 job
+159475101025 emitted identical `CANONICAL_FTS_BALANCED_HOLDOUT` markers
+followed by test `ok`. Both used the same 28 documents and 42 eligible
+queries as E5, verified against the frozen holdout SHA256
+`1b92c642c588c8f96a748ad265b8e734763dc7a5be57f2f5b2fedaf50529a49a`.
+Every eligible query returned an empty ranking. The separate known-positive
+control returned only its expected document and is excluded from scoring;
+the 14 over-limit positives (SHA256
+`117c913d307b889c42fd8577c0e3171cef724936c247546d0149468911f432b2`)
+had zero runtime invocations, so their support is static-only.
+
+| Same eligible holdout | Positive H@1 /28 | H@3 /28 | R@5 /28 | MRR@5 | Direct H@1/R@5 /14 | Paraphrase H@1/R@5 /14 | Negative returned-any /14 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Native ordinary FTS (PG17 or PG18) | 0 | 0 | 0 | 0 | 0/0 | 0/0 | 0 |
+| Local Small | 27 | 28 | 28 | .9762 | 14/14 | 13/14 | 14 |
+| Local Base | 26 | 27 | 27 | .9464 | 14/14 | 12/13 | 14 |
+
+Local E5 ranking receipts are the same independent scoring artifact above;
+no inference was repeated. FTS returned zero candidates for all negatives;
+E5 returned 28 each. This is candidate presence, not calibrated abstention
+accuracy. These results support a narrow synthetic finding, not general
+FTS failure, model selection or deployment readiness. The known-positive
+control demonstrates that the ordinary native path can return a result.
+
+Both hosted browser groups passed 55/55 tests. Each functional suite ran
+1,619 tests. PG17 retained one historical migration error and no assertion
+failures; PG18 retained the same historical migration error plus one existing
+upload scan ledger timing-related assertion failure. Both functional suites
+therefore failed; neither the new diagnostic's passing receipt nor the
+browser groups establish whole-suite or owner acceptance. No diagnosis or
+transience claim is made for the additional assertion.
+
+No changes to the product, permissions, query bounds, source access or
+deployment follow from these synthetic diagnostics. Next evidence is a
+lawful independent specialist corpus and a genuinely unseen validation
+split with predefined comparison endpoints; no new official owner credit.
