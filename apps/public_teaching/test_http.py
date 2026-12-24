@@ -470,3 +470,34 @@ class TeachingCatalogSearchTests(SimpleTestCase):
             self.assertIn(f'href="{url}"', html)
         self.assertIn("Synthetic recording", html)
         self.assertNotIn(unrelated_url, html)
+
+
+class TeachingSectionNavigationTests(SimpleTestCase):
+    def test_catalog_and_scholar_named_sections_have_keyboard_jump_targets(self):
+        from django.template.loader import render_to_string
+        from django.urls import include, path
+        from types import ModuleType
+
+        isolated = ModuleType("teaching_section_navigation_urls")
+        isolated.urlpatterns = [
+            path("library-preview/", include("apps.library_preview.routes")),
+            path("", include("apps.public_teaching.urls")),
+        ]
+        self.enterContext(override_settings(ROOT_URLCONF=isolated))
+
+        cases = (
+            ("public_teaching/catalog.html", {}, "الانتقال بين أقسام الدليل",
+             ("teaching-series", "teaching-lessons", "teaching-scholars")),
+            ("public_teaching/catalog.html", {"search_active": True, "query": "synthetic"}, "الانتقال بين أقسام الدليل",
+             ("teaching-series", "teaching-lessons", "teaching-scholars")),
+            ("public_teaching/scholar.html", {"scholar": {"name": "Synthetic scholar"}}, "الانتقال بين مواد العالم",
+             ("scholar-publications", "scholar-lessons", "scholar-general-materials")),
+        )
+        for template, context, name, sections in cases:
+            with self.subTest(template=template):
+                html = render_to_string(template, context)
+                self.assertIn(f'<nav aria-label="{name}">', html)
+                for section in sections:
+                    self.assertIn(f'href="#{section}"', html)
+                    self.assertIn(f'id="{section}" aria-labelledby="{section}-heading" tabindex="-1"', html)
+                    self.assertIn(f'<h2 id="{section}-heading">', html)
