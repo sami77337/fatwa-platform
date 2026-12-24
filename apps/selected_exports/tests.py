@@ -709,3 +709,32 @@ class ExportControlContextTests(SimpleTestCase):
         self.assertEqual(len(action_names), 11)
         ids = [node.attrs["id"] for node in page.find() if "id" in node.attrs]
         self.assertEqual(len(ids), len(set(ids)))
+
+    def test_selected_job_displays_its_own_format_and_requested_files_mode(self):
+        for format_name in ("JSON", "CSV", "JSONL"):
+            for requested_files in (True, False):
+                with self.subTest(format_name=format_name, requested_files=requested_files):
+                    job = {
+                        "id": "synthetic-selected-job",
+                        "format": format_name,
+                        "include_files": requested_files,
+                    }
+                    html = render_to_string(
+                        "selected_exports/desk.html",
+                        {"case_ref": "synthetic-case", "selected_job": job},
+                    )
+                    (section,) = RenderedPage(html).root.find("section", id="selected-export-job")
+                    format_nodes = section.find("p", id="export-selected-format")
+                    self.assertEqual(len(format_nodes), 1)
+                    format_node = format_nodes[0]
+                    (format_value,) = format_node.find("bdi")
+                    self.assertEqual(format_value.text, format_name)
+                    files_nodes = section.find("p", id="export-selected-files")
+                    self.assertEqual(len(files_nodes), 1)
+                    files_node = files_nodes[0]
+                    expected = (
+                        "طُلب تضمين الملفات المرتبطة؛ لا يعني ذلك أنها أدرجت فعلًا."
+                        if requested_files
+                        else "لم يُطلب تضمين الملفات المرتبطة."
+                    )
+                    self.assertEqual(expected, files_node.text)
