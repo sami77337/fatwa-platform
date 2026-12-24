@@ -535,3 +535,31 @@ class AnswerMatchNavigationTests(SimpleTestCase):
         self.assertNotContains(page, "التصنيف المختار غير متاح حاليًا")
         self.assertNotContains(page, '<option value="عبادات" selected>عبادات</option>', html=True)
         self.assertContains(page, f'<a href="{self.list_url}">مسح البحث والتصفية</a>', html=True)
+
+    def test_equal_normalized_category_variants_keep_stable_choices_and_exact_preference(self):
+        variants = ["عبادات", "عِبادات"]
+        for projected in (variants, list(reversed(variants))):
+            for category, expected in (("عَبَادات", variants[0]), (variants[1], variants[1])):
+                with self.subTest(projected=projected, category=category):
+                    with patch.object(
+                        services,
+                        "browse",
+                        return_value={
+                            "items": [],
+                            "categories": projected,
+                            "total": 0,
+                            "has_previous": False,
+                            "has_next": False,
+                        },
+                    ) as browse:
+                        page = self.client.get(self.list_url, {"category": category})
+                    browse.assert_called_once_with(query="", category=category, material="", page=1)
+                    self.assertEqual(page.context["categories"], variants)
+                    self.assertEqual(page.context["selected_category"], expected)
+                    self.assertContains(
+                        page, f'<option value="{expected}" selected>{expected}</option>', html=True
+                    )
+                    other = next(value for value in variants if value != expected)
+                    self.assertNotContains(
+                        page, f'<option value="{other}" selected>{other}</option>', html=True
+                    )

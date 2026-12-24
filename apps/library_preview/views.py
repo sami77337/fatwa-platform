@@ -84,6 +84,9 @@ def index(request):
     # The service compares normalized category keys. Keep the native select in
     # agreement with that predicate, using only the already-projected categories.
     category = chosen["category"]
+    result["categories"] = sorted(
+        result["categories"], key=lambda value: (normalize_editorial_search(value), value)
+    )
     category_key = normalize_editorial_search(category)
     selected = ""
     if category_key:
