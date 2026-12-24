@@ -738,3 +738,46 @@ class ExportControlContextTests(SimpleTestCase):
                         else "لم يُطلب تضمين الملفات المرتبطة."
                     )
                     self.assertEqual(expected, files_node.text)
+
+
+    def test_native_reset_keeps_tentative_selection_defaults_and_original_form_context(self):
+        html = render_to_string(
+            "selected_exports/desk.html",
+            {
+                "case_ref": "synthetic-case", "state": "opaque-synthetic-state",
+                "csrf_token": "synthetic-csrf", "query": "original search",
+                "rows": [{"title": "Same title", "kind": "REFERENCE"},
+                         {"title": "Same title", "kind": "REFERENCE"}],
+            },
+        )
+        page = RenderedPage(html).root
+        (form,) = page.find("form", id="export-selection-form")
+        self.assertEqual(form.attrs, {"method": "post", "action": "/casework/staff/", "id": "export-selection-form"})
+        self.assertEqual(len(form.find("button", type="reset")), 1)
+        (reset,) = form.find("button", type="reset")
+        self.assertEqual(reset.text.strip(), "إعادة ضبط اختيار المواد والصيغة والملفات")
+        self.assertEqual(reset.attrs, {"type": "reset"})
+        self.assertEqual(len(form.find("button", type="submit")), 1)
+        hidden_fields = {node.attrs["name"]: node.attrs["value"] for node in form.find("input", type="hidden")}
+        self.assertEqual(hidden_fields, {"csrfmiddlewaretoken": "synthetic-csrf", "action": "exports_prepare",
+                                        "case_ref": "synthetic-case", "state": "opaque-synthetic-state"})
+        selections = form.find("input", type="checkbox")
+        self.assertEqual([node.attrs for node in selections], [
+            {"type": "checkbox", "name": "selection", "value": "0"},
+            {"type": "checkbox", "name": "selection", "value": "1"},
+        ])
+        (formats,) = form.find("select", id="export-format")
+        (files,) = form.find("select", id="export-files")
+        self.assertEqual([node.attrs["value"] for node in formats.find("option")], ["JSON", "CSV", "JSONL"])
+        self.assertEqual([node.attrs["value"] for node in files.find("option")], ["no", "yes"])
+        self.assertTrue(all("selected" not in node.attrs for node in formats.find("option") + files.find("option")))
+        self.assertEqual(len(page.find("button", type="reset")), 1)
+        (query,) = page.find("input", id="export-query")
+        self.assertEqual(query.attrs["value"], "original search")
+        self.assertNotIn(query, form.find("input"))
+
+    def test_no_tentative_rows_has_no_reset_control(self):
+        html = render_to_string("selected_exports/desk.html", {"case_ref": "synthetic-case", "rows": []})
+        page = RenderedPage(html).root
+        self.assertEqual(page.find("form", id="export-selection-form"), [])
+        self.assertEqual(page.find("button", type="reset"), [])
