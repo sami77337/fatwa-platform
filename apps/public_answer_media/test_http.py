@@ -3,19 +3,24 @@
 import re
 import tempfile
 import uuid
+from contextlib import nullcontext
 from dataclasses import replace
+from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
-from django.test import Client, TransactionTestCase, override_settings
+from django import urls
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
+from django.utils import timezone
 
 from apps.experimental_publication import services as publication
 from apps.experimental_publication.models import PublicationAction
+from apps.library_preview.policy import PreviewPolicy
 from apps.private_media.filesystem import FileSystemStorage
 from tests.casework.test_http import post
 
-from . import services, views
+from . import public, services, views
 from .boundaries import assert_projection_state, assert_snapshot
 from .models import PublicMediaAction, RecordingTranscript, TranscriptAction
 from .test_support import CREDENTIALS, FEATURES, TEXT, MediaFixture, audio
@@ -437,3 +442,43 @@ class MediaHTTPTests(MediaFixture, TransactionTestCase):
             response = self.desk()
         self.assertEqual(response.status_code, 409, response.content)
         self.assertFalse(TranscriptAction.objects.filter(action="WITHDRAW").exists())
+
+
+# Original public routes only, with synthetic existing projected text/media.
+urlpatterns = [
+    urls.path("library-preview/", urls.include("apps.library_preview.routes")),
+    urls.path("", urls.include("apps.public_answer_media.urls")),
+]
+
+
+@override_settings(**{**FEATURES, "ROOT_URLCONF": __name__})
+class PublicRecordingReturnNavigationTests(SimpleTestCase):
+    def pages(self, *, include_id=True):
+        publication_id = uuid.UUID("00000000-0000-0000-0000-000000000001")
+        media_id = uuid.UUID("00000000-0000-0000-0000-000000000002")
+        publication_row = {
+            "title": "Fabricated public answer", "number": 1, "body": "Fabricated text",
+        }
+        if include_id:
+            publication_row["id"] = str(publication_id)
+        row = {"publication": publication_row, "recordings": []}
+        segment = {"text": "Fabricated segment", "seconds_label": "1", "start_ms": 0,
+                   "end_ms": 1000, "audio_url": f"/library-preview/recordings/{media_id}/audio/"}
+        recording = {"publication": publication_row, "recording": {"segments": [segment]}}
+        policy = PreviewPolicy((), (), timezone.now() + timedelta(minutes=30), True)
+        client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        with override_settings(FATWA_LIBRARY_PREVIEW_POLICY=policy):
+            with patch.object(public, "publication_projection", return_value=nullcontext(row)):
+                yield client.get(f"/library-preview/publications/{publication_id}/recordings/"), publication_id
+            with patch.object(public, "recording_projection", return_value=nullcontext(recording)):
+                yield client.get(f"/library-preview/recordings/{media_id}/segments/0/"), publication_id
+
+    def test_recording_and_segment_return_to_exact_projected_answer(self):
+        for response, publication_id in self.pages():
+            self.assertContains(response, f'href="/library-preview/editions/{publication_id}/"', count=1)
+            self.assertContains(response, "Fabricated text")
+
+    def test_missing_projected_id_does_not_invent_return_destination(self):
+        for response, _ in self.pages(include_id=False):
+            self.assertContains(response, "Fabricated text")
+            self.assertNotContains(response, 'href="/library-preview/editions/')
