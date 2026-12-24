@@ -553,3 +553,138 @@ class CanonicalFtsNeutralHoldoutTests(SearchFixture, TransactionTestCase):
             ),
             flush=True,
         )
+
+
+@override_settings(**FEATURES)
+class CanonicalFtsBalancedHoldoutTests(SearchFixture, TransactionTestCase):
+    """Frozen fabricated balanced Arabic comparison; development evidence only."""
+
+    ELIGIBLE_SHA = "1b92c642c588c8f96a748ad265b8e734763dc7a5be57f2f5b2fedaf50529a49a"
+    LONG_SHA = "117c913d307b889c42fd8577c0e3171cef724936c247546d0149468911f432b2"
+
+    def frozen_fixture(self, filename, expected_sha):
+        import base64
+        import json
+        from hashlib import sha256
+        from pathlib import Path
+
+        encoded = Path(__file__).with_name(filename).read_bytes()
+        raw = base64.b64decode(encoded.strip(), validate=True)
+        self.assertEqual(sha256(raw).hexdigest(), expected_sha)
+        fixture = json.loads(raw)
+        self.assertIs(fixture["synthetic_only"], True)
+        return fixture
+
+    def setUp(self):
+        self.holdout = self.frozen_fixture(
+            "balanced_semantic_holdout_eligible.json.b64", self.ELIGIBLE_SHA
+        )
+        self.long_holdout = self.frozen_fixture(
+            "balanced_semantic_holdout_long.json.b64", self.LONG_SHA
+        )
+        self.assertEqual(len(self.holdout["docs"]), 28)
+        self.assertEqual(len(set(self.holdout["docs"].values())), 28)
+        self.assertEqual(self.holdout["docs"], self.long_holdout["docs"])
+        self.assertEqual(len(self.holdout["queries"]), 42)
+        self.assertEqual(len(self.long_holdout["queries"]), 14)
+        super().setUp()
+
+    def new_case(self, text):
+        # Substitute only the initial fabricated text; reuse the ordinary fixture.
+        return super().new_case(self.holdout["docs"]["N15A"])
+
+    def test_frozen_balanced_holdout_actual_fts_comparison(self):
+        import json
+        import re
+        from collections import Counter
+
+        def term_count(text):
+            return len(set(re.findall(r"[^\W_]+", normalize(text), re.UNICODE)))
+
+        short_terms = {query["id"]: term_count(query["text"]) for query in self.holdout["queries"]}
+        long_terms = {
+            query["id"]: term_count(query["text"]) for query in self.long_holdout["queries"]
+        }
+        self.assertEqual(len(short_terms), 42)
+        self.assertEqual(len(long_terms), 14)
+        self.assertTrue(short_terms.keys().isdisjoint(long_terms))
+        self.assertTrue(all(1 <= count <= 8 for count in short_terms.values()))
+        self.assertTrue(all(count > 8 for count in long_terms.values()))
+        self.assertTrue(
+            all(
+                1 <= len(row["text"]) <= 120
+                for row in self.holdout["queries"] + self.long_holdout["queries"]
+            )
+        )
+        self.assertEqual(
+            Counter(row["kind"] for row in self.holdout["queries"]),
+            {"lexical": 14, "paraphrase": 14, "no_answer": 14},
+        )
+        docs = self.holdout["docs"]
+        ids_by_text = {text: key for key, text in docs.items()}
+        for key, text in docs.items():
+            if key == "N15A":
+                continue
+            case = Case.objects.get(pk=self.common["case_id"])
+            cases.add_followup(
+                token=self.receipt["token"],
+                text=text,
+                expected_revision=case.revision,
+                synthetic_fixtures_only=True,
+            )
+        generation = self.build()
+        indexed = list(
+            SearchDocument.objects.filter(generation_id=generation["generation_id"]).values_list(
+                "id", "original_text"
+            )
+        )
+        self.assertCountEqual([text for _, text in indexed], list(docs.values()))
+        fixture_ids_by_document = {
+            str(identifier): ids_by_text[text] for identifier, text in indexed
+        }
+        results = []
+        for query in self.holdout["queries"]:
+            found = self.search(query["text"], mode="FTS", page=1)
+            self.assertFalse(found["limited"])
+            ranked = list(found["results"])
+            if found["has_next"]:
+                next_page = self.search(query["text"], mode="FTS", page=2)
+                self.assertEqual(next_page["total"], found["total"])
+                self.assertFalse(next_page["limited"])
+                self.assertFalse(next_page["has_next"])
+                ranked.extend(next_page["results"])
+            self.assertEqual(found["total"], len(ranked))
+            identifiers = []
+            for row in ranked:
+                self.assertEqual(row["generation_id"], str(generation["generation_id"]))
+                self.assertIn(row["document_id"], fixture_ids_by_document)
+                fixture_id = fixture_ids_by_document[row["document_id"]]
+                # Match the ordinary emitted excerpt to the exact fabricated text.
+                self.assertEqual(row["excerpt"], docs[fixture_id][:320])
+                identifiers.append(fixture_id)
+            self.assertEqual(len(identifiers), len(set(identifiers)))
+            results.append({"id": query["id"], "ranked": identifiers})
+        self.assertEqual({row["id"] for row in results}, short_terms.keys())
+        # Long stratum is only a static support assessment: never invoke or rewrite
+        # these over-limit queries, and never mix their rank denominator into FTS.
+        print(
+            "CANONICAL_FTS_BALANCED_HOLDOUT "
+            + json.dumps(
+                {
+                    "synthetic_only": True,
+                    "fixture_sha256": self.ELIGIBLE_SHA,
+                    "document_count": len(indexed),
+                    "eligible_query_count": len(results),
+                    "long_support": {
+                        "fixture_sha256": self.LONG_SHA,
+                        "query_count": len(long_terms),
+                        "excluded_by_static_term_count": long_terms,
+                        "runtime_invocations": 0,
+                        "claim": "STATIC_ONLY_NOT_RUNTIME_SUPPORT_EVIDENCE",
+                    },
+                    "results": results,
+                },
+                sort_keys=True,
+            ),
+            flush=True,
+        )
