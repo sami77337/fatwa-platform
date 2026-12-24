@@ -7,6 +7,7 @@ from django.shortcuts import render
 from apps.casework.services import CaseConflict
 from apps.library_preview import services as preview
 from apps.library_preview.guard import safe_read
+from apps.reference.normalization import normalize_title
 
 from . import public, services
 from .editor import LABELS
@@ -17,6 +18,15 @@ MAX_CATALOG_PAGE = 8
 def _media(response):
     response._allow_library_media = True
     return response
+
+
+def _catalog_query_matches(query, row):
+    if not query:
+        return True
+    normalized = normalize_title(query)
+    return bool(normalized) and normalized in normalize_title(
+        row["title"] + " " + row["work_title"] + " " + row["creator"]
+    )
 
 
 @safe_read
@@ -43,11 +53,7 @@ def index(request):
                 r
                 for r in latest.values()
                 if (not kind or r["kind"] == kind)
-                and (
-                    not query
-                    or query.casefold()
-                    in (r["title"] + " " + r["work_title"] + " " + r["creator"]).casefold()
-                )
+                and _catalog_query_matches(query, r)
             ),
             key=lambda r: (r["title"], r["id"]),
         )

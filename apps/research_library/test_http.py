@@ -325,6 +325,22 @@ class LibraryHTTPTests(LibraryFixture, TransactionTestCase):
                     self.fail("arbitrary transaction must not bypass ownership preflight")
 
 
+class LibraryCatalogQueryTests(SimpleTestCase):
+    """Pure search on fabricated material cards, with no source mutation."""
+
+    def test_arabic_search_is_equivalent_without_mutation(self):
+        title = "\u0623\u064e\u0628\u0652\u0648\u064e\u0627\u0628 \u0627\u0644\u0640\u0645\u064e\u0643\u0652\u062a\u064e\u0628\u064e\u0629"
+        row = {"title": title, "work_title": "Synthetic Corpus", "creator": "Example Person"}
+        original = row.copy()
+        for query in ("\u0627\u0628\u0648\u0627\u0628 \u0627\u0644\u0645\u0643\u062a\u0628\u0629", "synthetic CORPUS", "example person", ""):
+            with self.subTest(query=query):
+                self.assertTrue(views._catalog_query_matches(query, row))
+        for query in ("\u064e\u0640", "   ", "unrelated"):
+            with self.subTest(query=query):
+                self.assertFalse(views._catalog_query_matches(query, row))
+        self.assertEqual(row, original)
+
+
 @override_settings(
     FATWA_LIBRARY_PREVIEW_ENABLED=True,
     FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
@@ -336,13 +352,13 @@ class LibraryHTTPTests(LibraryFixture, TransactionTestCase):
 class LibraryCatalogPaginationTests(SimpleTestCase):
     """Exercise rendered navigation using fabricated projected material cards."""
 
-    def catalog_page(self, total, page):
+    def catalog_page(self, total, page, query="Material", titles=None, kind=""):
         rows = [
             {
                 "id": str(i),
                 "number": 1,
                 "kind": "BOOK",
-                "title": f"Material {i:03}",
+                "title": titles[i] if titles else f"Material {i:03}",
                 "work_title": "Synthetic corpus",
                 "creator": "Synthetic creator",
                 "url": f"/library-preview/materials/{uuid.uuid4()}/1/",
@@ -359,7 +375,25 @@ class LibraryCatalogPaginationTests(SimpleTestCase):
         client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
         with override_settings(FATWA_LIBRARY_PREVIEW_POLICY=policy):
             with patch.object(public, "public_projection", return_value=nullcontext(Projection())):
-                return client.get(reverse("research_library:index"), {"q": "Material", "page": page})
+                return client.get(reverse("research_library:index"), {"q": query, "page": page, "kind": kind})
+
+    def test_arabic_search_equivalence_preserves_display_and_filters(self):
+        original = "\u0623\u064e\u0628\u0652\u0648\u064e\u0627\u0628 \u0627\u0644\u0640\u0645\u064e\u0643\u0652\u062a\u064e\u0628\u064e\u0629"
+        unrelated = "Unrelated neutral item"
+        titles = [original, unrelated]
+        response = self.catalog_page(2, 1, "\u0627\u0628\u0648\u0627\u0628 \u0627\u0644\u0645\u0643\u062a\u0628\u0629", titles, "BOOK")
+        self.assertContains(response, original)
+        self.assertNotContains(response, unrelated)
+        self.assertContains(response, 'value="BOOK" selected')
+        response = self.catalog_page(2, 1, "unrelated NEUTRAL", titles)
+        self.assertContains(response, unrelated)
+        self.assertNotContains(response, original)
+        response = self.catalog_page(2, 1, "\u064e\u0640", titles)
+        self.assertNotContains(response, original)
+        self.assertNotContains(response, unrelated)
+        response = self.catalog_page(2, 1, "", titles)
+        self.assertContains(response, original)
+        self.assertContains(response, unrelated)
 
     def test_final_allowed_page_has_no_dead_next_link_and_explains_limit(self):
         response = self.catalog_page(65, 8)
