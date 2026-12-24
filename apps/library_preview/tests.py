@@ -453,3 +453,85 @@ class AnswerMatchNavigationTests(SimpleTestCase):
         self.assertNotContains(page, 'id="answer-match"')
         self.assertNotContains(page, 'href="#answer-match"')
         self.assertContains(page, body)
+
+    def test_normalized_category_selection_preserves_actual_filter_and_navigation(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        category = "عِبادات"
+        params = {"q": "أحكام", "category": category, "material": "reference", "page": 2}
+        item = self.edition()
+        item.pop("body")
+        with patch.object(
+            services,
+            "browse",
+            return_value={
+                "items": [item],
+                "categories": ["عبادات", "معاملات"],
+                "total": 25,
+                "has_previous": True,
+                "has_next": True,
+            },
+        ) as browse:
+            page = self.client.get(self.list_url, params)
+        browse.assert_called_once_with(
+            query="أحكام", category=category, material="reference", page=2
+        )
+        self.assertContains(page, '<option value="عبادات" selected>عبادات</option>', html=True)
+        self.assertNotContains(page, "التصنيف المختار غير متاح حاليًا")
+        self.assertContains(page, f'<a href="{self.list_url}">مسح البحث والتصفية</a>', html=True)
+        for link, target_page in (
+            (page.context["items"][0]["url"], 2),
+            (page.context["previous_url"], 1),
+            (page.context["next_url"], 3),
+        ):
+            self.assertEqual(
+                parse_qs(urlsplit(link).query),
+                {
+                    "q": ["أحكام"],
+                    "category": [category],
+                    "material": ["reference"],
+                    "page": [str(target_page)],
+                },
+            )
+
+    def test_unavailable_category_keeps_generic_selected_option_and_clear(self):
+        category = "تصنيف <قديم>"
+        with patch.object(
+            services,
+            "browse",
+            return_value={
+                "items": [],
+                "categories": ["عبادات"],
+                "total": 0,
+                "has_previous": False,
+                "has_next": False,
+            },
+        ) as browse:
+            page = self.client.get(self.list_url, {"category": category})
+        browse.assert_called_once_with(query="", category=category, material="", page=1)
+        self.assertContains(
+            page,
+            '<option value="تصنيف &lt;قديم&gt;" selected>التصنيف المختار غير متاح حاليًا</option>',
+            html=True,
+        )
+        self.assertContains(page, f'<a href="{self.list_url}">مسح البحث والتصفية</a>', html=True)
+        self.assertContains(page, "عدد النتائج: 0")
+        self.assertNotContains(page, '<option value="عبادات" selected>عبادات</option>', html=True)
+
+    def test_normalized_empty_category_displays_all_without_unavailable_option(self):
+        with patch.object(
+            services,
+            "browse",
+            return_value={
+                "items": [],
+                "categories": ["عبادات"],
+                "total": 0,
+                "has_previous": False,
+                "has_next": False,
+            },
+        ) as browse:
+            page = self.client.get(self.list_url, {"category": "َ"})
+        browse.assert_called_once_with(query="", category="َ", material="", page=1)
+        self.assertNotContains(page, "التصنيف المختار غير متاح حاليًا")
+        self.assertNotContains(page, '<option value="عبادات" selected>عبادات</option>', html=True)
+        self.assertContains(page, f'<a href="{self.list_url}">مسح البحث والتصفية</a>', html=True)
