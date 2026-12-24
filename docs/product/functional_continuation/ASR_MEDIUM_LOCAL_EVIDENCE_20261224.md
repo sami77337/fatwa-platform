@@ -56,12 +56,63 @@ Its local scoring script SHA-256 is
 All six runs completed successfully without a network provider, real user
 audio, or additional software installation during inference.
 
+## Supplement: neutral FLEURS validation subset (DEV-ONLY)
+
+A separate offline comparison used Google
+[FLEURS](https://huggingface.co/datasets/google/fleurs)
+([Conneau et al., 2022](https://arxiv.org/abs/2205.12446)), CC BY 4.0, Arabic
+(Egypt) configuration `ar_eg`, validation split, official data revision
+`70bb2e84b976b7e960aa89f1c648e09c59f894dd`. From the first 24 published
+validation rows, ten distinct published IDs were screened for neutral content
+and selected: zero-based rows 2, 3, 5, 8, 9, 11, 12, 15, 17, 19. No personal,
+religious, or sensitive text was selected; no real user audio was involved.
+The official test viewer did not serve rows within its scan limit (HTTP 422),
+and the test archive exceeded the experiment's 100 MB acquisition bound;
+this is validation evidence only.
+
+The selected original WAVs total 7,373,380 bytes and 115.20 seconds. Originals
+are unchanged; local FFmpeg-derived mono 16 kHz PCM16 copies were used for
+both models. The local manifest pins the official row provenance, exact
+published raw/normalized references, both original and derived SHA-256
+digests, byte counts, and durations. Neither raw recordings nor transcript
+text is committed. Both existing verified model hashes above were rechecked;
+the whisper-cli executable SHA-256 was
+`5d6dfed3346283b7deda6059540903c9fcffb438bdb9691dbbef8703215e74ab`.
+Same CPU4 Arabic/no-GPU/no-prompt setup and scoring as the earlier comparison,
+using the published **raw reference**. All 20 runs completed; all 10 original
+and 10 evaluation audio digests and all 20 scoring rows were independently
+recomputed against the receipts.
+
+| Measure (micro aggregate across ten clips) | Small | Medium |
+| --- | ---: | ---: |
+| Word edits / reference words (WER) | 38/191 (19.90%) | 15/191 (7.85%) |
+| Character edits / reference characters (CER, no spaces) | 54/863 (6.26%) | 24/863 (2.78%) |
+| Total elapsed seconds (ten processes each) | 34.882894 | 115.220308 |
+| Real-time factor (elapsed/audio duration) | 0.302803 | 1.000176 |
+| Peak process working set (MiB) | 771.484375 | 2094.777344 |
+
+Local-only immutable evidence identifiers (SHA-256):
+
+- Manifest: `b41f974792c0bac9b5119b8b6d805ede54642c6ec7a2c0ac4fae54865589255b`.
+- Comparison receipt: `afd6314cfb650e9eec859918d9685857482e7ba293d6e204bb1dcece78edcf9f`.
+- Evaluation script: `9c64ba69924ec2de97612d3ac5c576840ac041de5599ea23233cbaed33e8a86a`.
+
+Medium reduced observed word edits by 60.53%, but took 3.30 times as long
+and 2.72 times the peak process working set. This supports a candidate
+human-reviewed Medium quality lane and a Small fast-draft lane, not automatic
+acceptance. The ten rows are a hand-screened convenience subset of read
+speech, not a statistically representative test; distinct speaker identities
+or speaker disjointness were not established. No domain-specific, noisy,
+long-form, dialectal, or scientific accuracy is established. No real user
+content, API upload, paid inference, source permission, provider activation,
+production setting, or scientific acceptance resulted.
+
 ## Next decision
 
 Medium is a candidate for slower, human-reviewed draft transcription,
 not a production default or a replacement for human editorial verification.
-Small retains an observed speed and memory advantage. Three tiny clips
-across two reference types are insufficient to demonstrate robust Arabic
+Small retains an observed speed and memory advantage. Neither the earlier
+three clips nor the separate screened validation subset demonstrate robust Arabic
 dialect, word-boundary, specialist terminology, or name accuracy. Before any
 actual integration, obtain separate decisions about authorized inputs,
 privacy and provider processing, scientific review, representative independent
