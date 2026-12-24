@@ -377,3 +377,54 @@ class LibraryCatalogPaginationTests(SimpleTestCase):
         response = self.catalog_page(64, 8)
         self.assertNotContains(response, "page=9")
         self.assertNotContains(response, 'id="library-page-limit"')
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+    FATWA_RESEARCH_LIBRARY_ENABLED=True,
+    FATWA_RESEARCH_LIBRARY_PUBLIC_ENABLED=True,
+)
+class LibraryMediaPresentationTests(SimpleTestCase):
+    """Exercise names of native controls with fabricated projected material."""
+
+    def material_page(self, kind, file_available=True):
+        public_id = uuid.uuid4()
+        url = f"/library-preview/materials/{public_id}/1/"
+        row = {
+            "title": 'Neutral <recording> & "topic"',
+            "kind": kind,
+            "url": url,
+            "number": 1,
+            "file": {"type": "synthetic"} if file_available else None,
+            "uses": [],
+        }
+
+        class Projection:
+            def locate(inner, material_id, number):
+                self.assertEqual(material_id, public_id)
+                self.assertEqual(number, 1)
+                return row
+
+        policy = PreviewPolicy((), (), timezone.now() + timedelta(minutes=30), True)
+        client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        with override_settings(FATWA_LIBRARY_PREVIEW_POLICY=policy):
+            with patch.object(public, "public_projection", return_value=nullcontext(Projection())):
+                return client.get(url), url
+
+    def test_visible_native_audio_and_video_controls_have_escaped_names(self):
+        for kind, tag in (("AUDIO", "audio"), ("VIDEO", "video")):
+            with self.subTest(kind=kind):
+                response, url = self.material_page(kind)
+                self.assertContains(response, f'<{tag} class="library-player"')
+                self.assertContains(response, 'aria-label="Neutral &lt;recording&gt; &amp; &quot;topic&quot;"')
+                self.assertContains(response, f'src="{url}file/"')
+                self.assertContains(response, 'controls preload="metadata"')
+
+    def test_metadata_only_material_has_no_media_player(self):
+        for kind, tag in (("AUDIO", "audio"), ("VIDEO", "video")):
+            with self.subTest(kind=kind):
+                response, _ = self.material_page(kind, file_available=False)
+                self.assertNotContains(response, f"<{tag} ")
