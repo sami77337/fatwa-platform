@@ -432,3 +432,41 @@ class TeachingCatalogSearchTests(SimpleTestCase):
         self.assertContains(page, f'aria-label="{escape(title)}"')
         self.assertContains(page, '<audio class="library-player" controls preload="metadata"')
         self.assertContains(page, f'src="{audio_url}"')
+
+    def test_scholar_links_each_current_recording_beside_its_metadata(self):
+        from types import SimpleNamespace
+
+        from django.template.loader import render_to_string
+
+        from .navigation import scholar_lessons_with_recordings
+
+        first_url, second_url, recording_url, unrelated_url = (
+            f"/synthetic/{uuid.uuid4()}/" for _ in range(4)
+        )
+        first = {"id": "first", "url": first_url, "title": "Metadata with audio"}
+        second = {"id": "second", "url": second_url, "title": "Metadata only"}
+        snapshot = SimpleNamespace(lessons={
+            "metadata-one": first, "metadata-two": second, "metadata-unrelated": {"id": "other"},
+        })
+        current = SimpleNamespace(
+            rows={"recording": (
+                SimpleNamespace(item=SimpleNamespace(kind="LESSON"), lesson_metadata_id="metadata-one"),
+                {"url": recording_url, "title": "Synthetic recording", "number": 1},
+            ), "unrelated": (
+                SimpleNamespace(item=SimpleNamespace(kind="LESSON"), lesson_metadata_id="metadata-unrelated"),
+                {"url": unrelated_url, "title": "Unrelated recording", "number": 1},
+            )}
+        )
+        enriched = scholar_lessons_with_recordings(snapshot, current, [first, second])
+        self.assertEqual(enriched[1]["recordings"], [])
+        self.assertNotIn("recordings", first)
+        self.assertEqual(
+            scholar_lessons_with_recordings(snapshot, None, [first, second])[0]["recordings"], []
+        )
+        html = render_to_string("public_knowledge/scholar.html", {
+            "scholar": {"name": "Synthetic scholar", "lessons": enriched},
+        })
+        for url in (first_url, second_url, recording_url):
+            self.assertIn(f'href="{url}"', html)
+        self.assertIn("Synthetic recording", html)
+        self.assertNotIn(unrelated_url, html)

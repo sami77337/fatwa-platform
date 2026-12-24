@@ -49,3 +49,10 @@ def scholar_materials_url(current, series_id):
     if current is None or not current.scholar(series_id)["materials"]:
         return ""
     return reverse("teaching_scholar", args=[series_id]) + "#scholar-general-materials"
+
+
+def scholar_lessons_with_recordings(snapshot, current, lessons):
+    return [
+        {**lesson, "recordings": lesson_links(snapshot, current, lesson["id"])}
+        for lesson in lessons
+    ]

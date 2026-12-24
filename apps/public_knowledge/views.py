@@ -113,11 +113,16 @@ def index(request):
 @safe_read
 def scholar(request, series_id):
     _query(request)
-    from apps.public_teaching.navigation import knowledge_projection, scholar_materials_url
+    from apps.public_teaching.navigation import (
+        knowledge_projection,
+        scholar_lessons_with_recordings,
+        scholar_materials_url,
+    )
 
     with knowledge_projection() as (snapshot, teaching):
         _decorate(snapshot)
         row = snapshot.scholar(series_id)
+        row["lessons"] = scholar_lessons_with_recordings(snapshot, teaching, row["lessons"])
         _cards(row["publications"])
         return _page(
             request,
