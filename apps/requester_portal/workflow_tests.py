@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError
-from django.test import TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
 from apps.case_attachments import services as attachments
 from apps.case_attachments.models import CaseAttachment
@@ -244,3 +245,32 @@ class ReplyFormTests(PortalFixture, TransactionTestCase):
         response = self.client.get(URL)
         self.assertContains(response, 'id="portal-token"')
         self.assertNotContains(response, "سؤال اصطناعي حرفي")
+
+
+class ClarificationGuidancePresentationTests(SimpleTestCase):
+    def test_clarification_guidance_matches_rendered_attachment_control(self):
+        for attachments_enabled in (False, True):
+            with self.subTest(attachments_enabled=attachments_enabled):
+                result = {
+                    "public_ref": "FT-TEST",
+                    "revision": 2,
+                    "evidence_version": 1,
+                    "clarification": "Synthetic clarification",
+                    "answer": None,
+                    "history": [],
+                    "attachments": [],
+                    "attachments_enabled": attachments_enabled,
+                }
+                journey = services.journey(result)
+                page = render_to_string(
+                    "requester_portal/portal.html",
+                    {"result": result, **journey, "csrf_token": "synthetic-render-only"},
+                )
+                self.assertIn('href="#followup"', page)
+                self.assertIn('id="portal-followup"', page)
+                self.assertEqual('id="reply-attachment"' in page, attachments_enabled)
+                self.assertEqual(
+                    "\u0625\u0631\u0641\u0627\u0642 \u0645\u0644\u0641" in journey["next_step"]["text"],
+                    attachments_enabled,
+                )
+                self.assertIn(journey["next_step"]["text"], page)
