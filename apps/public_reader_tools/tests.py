@@ -1,6 +1,7 @@
 """Current tool grants cannot extend publication scope or survive late callbacks."""
 
 import uuid
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from django.utils import timezone
 from apps.experimental_publication import services as publication
 from apps.experimental_publication.models import PublicationAction
 from apps.library_preview import services as preview
+from apps.library_preview.policy import PreviewPolicy
 from apps.public_answer_media.boundaries import core_state
 
 from . import services, views
@@ -70,6 +72,51 @@ class ReaderReferencePresentationTests(SimpleTestCase):
         for name, html in self.rendered_pages([reference]):
             with self.subTest(template=name):
                 self.assertIn("<p>Synthetic chapter \u00b7 Synthetic work</p>", html)
+
+
+@override_settings(**{**FEATURES, "ROOT_URLCONF": __name__})
+class ReaderSectionNavigationTests(SimpleTestCase):
+    """Synthetic projected answer with a long body and ordinary reader actions."""
+
+    def reader_page(self, actions):
+        publication_id = uuid.UUID("00000000-0000-0000-0000-000000000001")
+        body = "Fabricated long answer. " * 300
+        url = f"/library-preview/reading/{publication_id}/"
+        result = {
+            "publication": {"title": "Synthetic answer", "category": "Fixture", "number": 1,
+                            "body": body, "references": []},
+            "descriptor": {"publication_id": publication_id, "reader_url": url,
+                           "url": f"/library-preview/editions/{publication_id}/"},
+            "actions": actions,
+        }
+        policy = PreviewPolicy((), (), timezone.now() + timedelta(minutes=30), True)
+        client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        with override_settings(FATWA_LIBRARY_PREVIEW_POLICY=policy):
+            with patch.object(services, "reader_projection", return_value=nullcontext(result)):
+                return client.get(url), body
+
+    def test_reader_tools_and_answer_have_focusable_bidirectional_jump_links(self):
+        response, body = self.reader_page(["PRINT", "SHARE_LINK"])
+        self.assertContains(response, 'href="#reader-actions"', count=1)
+        self.assertContains(response, 'href="#reader-answer"', count=1)
+        self.assertContains(response, 'id="reader-actions" tabindex="-1"', count=1)
+        self.assertContains(response, 'id="reader-answer" tabindex="-1"', count=1)
+        self.assertContains(response, body)
+        html = response.content.decode()
+        self.assertLess(html.index('href="#reader-actions"'), html.index(body))
+        self.assertGreater(html.index('href="#reader-answer"'), html.index('id="reader-actions"'))
+        self.assertContains(response, 'data-share-link=')
+        self.assertContains(response, '/print/')
+        self.assertNotContains(response, 'data-save-reference=')
+
+    def test_navigation_does_not_create_unavailable_actions(self):
+        response, _ = self.reader_page([])
+        self.assertNotContains(response, 'href="#reader-actions"')
+        self.assertNotContains(response, 'href="#reader-answer"')
+        self.assertNotContains(response, 'data-share-link=')
+        self.assertNotContains(response, 'data-save-reference=')
+        self.assertNotContains(response, '/print/')
+        self.assertNotContains(response, '/download/')
 
 
 @override_settings(**FEATURES)
