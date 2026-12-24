@@ -11,6 +11,8 @@ from apps.library_preview.guard import safe_read
 from . import public, services
 from .editor import LABELS
 
+MAX_CATALOG_PAGE = 8
+
 
 def _media(response):
     response._allow_library_media = True
@@ -28,7 +30,7 @@ def index(request):
         or kind not in {"", *services.KINDS}
         or not page.isascii()
         or not page.isdigit()
-        or not 1 <= int(page) <= 8
+        or not 1 <= int(page) <= MAX_CATALOG_PAGE
     ):
         raise preview.InvalidFilter()
     with public.public_projection() as snapshot:
@@ -59,7 +61,8 @@ def index(request):
                 "kind": kind,
                 "kinds": LABELS,
                 "page": int(page),
-                "has_next": len(rows) > offset + 8,
+                "has_next": int(page) < MAX_CATALOG_PAGE and len(rows) > offset + 8,
+                "page_limit_reached": int(page) == MAX_CATALOG_PAGE and len(rows) > offset + 8,
                 "previous": int(page) - 1,
                 "next": int(page) + 1,
                 "offline_enabled": getattr(settings, "FATWA_RESEARCH_LIBRARY_OFFLINE_ENABLED", False) is True,

@@ -1,16 +1,21 @@
 """Integrated forms, actual byte routes and complete rendered-response boundaries."""
 
 import uuid
+from contextlib import nullcontext
+from datetime import timedelta
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
-from django.test import Client, TransactionTestCase, override_settings
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 from django.test.client import encode_multipart
+from django.urls import reverse
+from django.utils import timezone
 
 from apps.delivery_queue.services import synthetic_queue_atomic
 from apps.library_preview import services as preview
+from apps.library_preview.policy import PreviewPolicy
 from tests.casework.test_http import hidden, post
 
 from . import editor, public, services, views
@@ -318,3 +323,57 @@ class LibraryHTTPTests(LibraryFixture, TransactionTestCase):
             with self.assertRaises(preview.PreviewUnavailable):
                 with public.public_projection():
                     self.fail("arbitrary transaction must not bypass ownership preflight")
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+    FATWA_RESEARCH_LIBRARY_ENABLED=True,
+    FATWA_RESEARCH_LIBRARY_PUBLIC_ENABLED=True,
+)
+class LibraryCatalogPaginationTests(SimpleTestCase):
+    """Exercise rendered navigation using fabricated projected material cards."""
+
+    def catalog_page(self, total, page):
+        rows = [
+            {
+                "id": str(i),
+                "number": 1,
+                "kind": "BOOK",
+                "title": f"Material {i:03}",
+                "work_title": "Synthetic corpus",
+                "creator": "Synthetic creator",
+                "url": f"/library-preview/materials/{uuid.uuid4()}/1/",
+                "file": None,
+            }
+            for i in range(total)
+        ]
+
+        class Projection:
+            def search_records(inner):
+                return iter(rows)
+
+        policy = PreviewPolicy((), (), timezone.now() + timedelta(minutes=30), True)
+        client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        with override_settings(FATWA_LIBRARY_PREVIEW_POLICY=policy):
+            with patch.object(public, "public_projection", return_value=nullcontext(Projection())):
+                return client.get(reverse("research_library:index"), {"q": "Material", "page": page})
+
+    def test_final_allowed_page_has_no_dead_next_link_and_explains_limit(self):
+        response = self.catalog_page(65, 8)
+        self.assertContains(response, "Material 056")
+        self.assertContains(response, "Material 063")
+        self.assertNotContains(response, "Material 064")
+        self.assertContains(response, 'href="?q=Material&amp;kind=&amp;page=7"')
+        self.assertNotContains(response, "page=9")
+        self.assertContains(response, 'id="library-page-limit"')
+
+    def test_earlier_page_retains_next_link_and_exact_end_has_no_limit_notice(self):
+        response = self.catalog_page(65, 7)
+        self.assertContains(response, 'href="?q=Material&amp;kind=&amp;page=8"')
+        self.assertNotContains(response, 'id="library-page-limit"')
+        response = self.catalog_page(64, 8)
+        self.assertNotContains(response, "page=9")
+        self.assertNotContains(response, 'id="library-page-limit"')
