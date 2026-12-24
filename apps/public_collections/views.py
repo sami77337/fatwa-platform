@@ -9,6 +9,7 @@ from apps.casework_web.guard import enabled as question_enabled
 from apps.library_preview import services as preview
 from apps.library_preview.guard import safe_read
 from apps.library_preview.navigation import teaching_catalog_url
+from apps.reference.normalization import normalize_title
 
 from . import services
 
@@ -50,20 +51,20 @@ def index(request):
                     if row["parent"] and row["parent"]["id"] in descendants
                 )
             filtered = [row for row in filtered if row["id"] in descendants]
-        if filters["q"].strip():
-            words = filters["q"].casefold().split()
+        words = normalize_title(filters["q"]).split()
+        if words:
             filtered = [
                 row
                 for row in filtered
                 if all(
                     word
-                    in (
+                    in normalize_title(
                         row["title"]
                         + " "
                         + row["introduction"]
                         + " "
                         + " ".join(member["title"] for member in row["members"])
-                    ).casefold()
+                    )
                     for word in words
                 )
             ]

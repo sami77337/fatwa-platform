@@ -2,17 +2,20 @@
 
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 from django.db import IntegrityError, connections, transaction
-from django.test import TransactionTestCase, override_settings
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
+from django.urls import reverse
 from django.utils import timezone
 
 from apps.casework import services as cases
 from apps.casework.models import AnswerRevision, CaseEvent, CaseEvidence, CaseSource
+from apps.library_preview.policy import PreviewPolicy
 from apps.research_library import services as library
 from tests.casework.test_http import hidden
 
@@ -556,3 +559,66 @@ class CollectionTests(CollectionFixture, TransactionTestCase):
             self.assertEqual(self.client.get(self.collection_url(row)).status_code, 404)
         with override_settings(FATWA_PUBLIC_COLLECTIONS_AUTHORITY=None):
             self.assertEqual(self.client.get(self.collection_url(row)).status_code, 404)
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+    FATWA_PUBLIC_COLLECTIONS_ENABLED=True,
+)
+class CollectionArabicSearchTests(SimpleTestCase):
+    """Render the public search using only a fabricated projected collection DTO."""
+
+    def setUp(self):
+        super().setUp()
+        policy = override_settings(
+            FATWA_LIBRARY_PREVIEW_POLICY=PreviewPolicy(
+                (), (), timezone.now() + timedelta(minutes=30), True
+            )
+        )
+        policy.enable()
+        self.addCleanup(policy.disable)
+        self.client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        self.url = reverse("public_collections:index")
+        self.rows = [
+            self.row("\u0623\u062d\u0643\u0627\u0645 \u0627\u0644\u0635\u0651\u064e\u0644\u0627\u0629", "TOPIC"),
+            self.row("other topic", "TOPIC", introduction="\u0622\u062f\u0627\u0628 \u0627\u0644\u0635\u0648\u0645"),
+            self.row("third topic", "TOPIC", members=[{"title": "\u0623\u0630\u0643\u0627\u0631"}]),
+        ]
+
+    def row(self, title, kind, *, introduction="", members=()):
+        public_id = str(uuid.uuid4())
+        return {
+            "id": public_id, "kind": kind, "title": title, "kind_label": "topic",
+            "introduction": introduction, "members": list(members),
+            "parent": None, "featured": False, "version": 1,
+            "url": reverse("public_collections:detail", args=[public_id]),
+        }
+
+    def page(self, **filters):
+        with patch.object(services, "public_projection", return_value=nullcontext(self.rows)):
+            return self.client.get(self.url, filters)
+
+    def test_arabic_search_normalizes_title_introduction_and_member_without_rewriting(self):
+        for query, target in (
+            ("\u0627\u062d\u0643\u0627\u0645 \u0627\u0644\u0635\u0644\u0627\u0629", 0),
+            ("\u0627\u062f\u0627\u0628 \u0627\u0644\u0635\u0648\u0645", 1),
+            ("\u0627\u0630\u0643\u0627\u0631", 2),
+        ):
+            with self.subTest(query=query):
+                response = self.page(q=query, kind="TOPIC")
+                for i, row in enumerate(self.rows):
+                    marker = f'data-collection="{row["id"]}"'
+                    if i == target:
+                        self.assertContains(response, marker)
+                        self.assertContains(response, row["title"])
+                        self.assertContains(response, f'href="{row["url"]}"')
+                    else:
+                        self.assertNotContains(response, marker)
+
+    def test_normalized_empty_query_retains_topic_filter(self):
+        page = self.page(q="\u064e\u0640", topic=self.rows[1]["id"])
+        self.assertContains(page, f'data-collection="{self.rows[1]["id"]}"')
+        self.assertNotContains(page, f'data-collection="{self.rows[0]["id"]}"')
