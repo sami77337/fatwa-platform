@@ -224,3 +224,91 @@ No actual corpus, raw data, weights, credentials or vectors are committed. No
 production retrieval/approval/source permissions changed. Owner 227 and 243
 whole-point acceptance remain open pending lawful specialist data, canonical FTS
 comparison, independent calibration and integrated acceptance evidence.
+
+## DEV-ONLY: hosted ordinary FTS and balanced neutral diagnostic
+
+At exact head `2975d170c7e28f50a69ff2aba53401a967dd57be`, hosted functional
+run 51586123188, PostgreSQL 17 job 159441249698 and PostgreSQL 18 job
+159441249607 emitted identical `CANONICAL_FTS_NEUTRAL_HOLDOUT` receipts and
+the test passed in each. The earlier 20-document fixture (SHA256
+`52cd16ddacd197125ae546d16741316ba9683e02eae8c8a1a9c0a2a9c12718fa`)
+supported 8/12 queries: seven positives returned no ranked rows and one negative
+returned none. Four queries exceeded the ordinary eight-distinct-term bound
+(three positives, one negative); they are excluded, not ranking misses.
+Both suites ran 1,608 tests and retained one historical migration error
+(`test_guard_migration_preserves_populated_bindings_and_signed_evidence`).
+This is a hosted diagnostic receipt, **not** a broad FTS failure or suite pass.
+The bare PostgreSQL simple-configuration AND diagnostic is consistent with
+the empty rows; an all-term conjunction can fail even when topical terms match.
+Do not relax the application query guard or infer that unrelated queries fail.
+
+A distinct, independently authored neutral balanced set was frozen before
+inference: 28 documents and 42 eligible queries per split (14 direct, 14
+paraphrase, 14 same-topic negatives) plus 14 separate over-limit positives.
+All source manifest hashes and exact pinned normalization counts were verified;
+eligible queries have 4–7 distinct terms, long queries 12–16. The latter were
+not ranked or mixed into the shared denominator. Two natural 21-query batches
+per model/split retained all 28 documents and unchanged query text.
+
+| Split / E5 | Positive H@1 /28 | R@5 /28 | MRR@5 | Paraphrase H@1 /14 | R@5 /14 | MRR@5 |
+|---|---:|---:|---:|---:|---:|---:|
+| Calibration / Small | 21 | 27 | .8333 | 7 | 13 | .6667 |
+| Calibration / Base | 25 | 28 | .9315 | 11 | 14 | .8631 |
+| Holdout / Small | 27 | 28 | .9762 | 13 | 14 | .9524 |
+| Holdout / Base | 26 | 27 | .9464 | 12 | 13 | .8929 |
+
+All direct strata had 14/14 H@1, 14/14 R@5 and MRR@5 1.0. Both models returned
+all 28 candidates for every negative (14/14 per split; not abstention).
+CPU query embedding median across batches was 7.75–8.52 ms Small and
+22.44–24.99 ms Base; peak process memory ~1.185 GB and ~2.209 GB respectively.
+These are local embedding measurements, not end-to-end search times. The new
+balanced *hosted* FTS benchmark has no verified result here.
+
+A separate preregistered **calibration-only** bare PostgreSQL 17.12 constants
+experiment (no app tables) compared AND with one-or-more/two-or-more distinct
+lexeme matches, ranked by matched count with ID ties for the latter two,
+top-five cap. No holdout inference or lexical tuning:
+
+| Fixed lexical method | Positive H@1 /28 | R@5 /28 | MRR@5 | Direct H@1/R@5 /14 | Paraphrase H@1/R@5 /14 | Negative returned-any /14 |
+|---|---:|---:|---:|---:|---:|---:|
+| AND | 0 | 0 | 0 | 0/0 | 0/0 | 0 |
+| >=1 | 14 | 18 | .5625 | 12/13 | 2/5 | 14 |
+| >=2 | 11 | 12 | .4107 | 10/11 | 1/1 | 3 |
+
+Uncapped negative candidate totals were 0, 39, and 5 respectively. These
+trade-offs do not validate a lexical engine change.
+
+The earlier fixed abstention rule (accept top cosine strictly above the
+maximum calibration negative) was reapplied separately without tuning.
+Calibration Small threshold .8674935463792293 accepted 10/28 correct
+positives (10 direct, 0 paraphrase); Base threshold .8451388578701624 accepted
+13/28 (13 direct, 0 paraphrase); both rejected 14/14 negatives by construction.
+On the distinct holdout:
+
+| Model | Total accepts /42 | Correct positives /28 | Wrong positive accepts | Positive rejects /28 | Direct/paraphrase correct /14 each | Negative false accepts /14 | True rejects /14 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Small | 9 | 8 | 0 | 20 | 8/0 | 1 | 13 |
+| Base | 14 | 10 | 0 | 18 | 8/2 | 4 | 10 |
+
+Thresholds were frozen before reading raw holdout receipts in this diagnostic,
+but aggregate holdout ranking and negative score ranges had already been
+observed. Not newly blind. The rule discards most answerable paraphrases while
+still admitting negatives; it is not a deployment candidate on this evidence.
+
+A single separate Opus 5.5 architecture review recommended diagnosis before
+changes, calibration-only selection of fixed methods and a genuinely independent
+holdout with predefined endpoints and failure attribution. Verified one-turn
+receipt, reported list estimate $0.087151 (dashboard unverified); this is
+advisory, not executed feature or independent product validation.
+
+External SHA256 evidence (frozen local receipts, no raw material committed):
+- Balanced manifest `4471886cfc943c93a214c06a4fcb7b9eacebf40a95431b1c22c69b00a8a4bdb3`
+- Independent E5 scoring `20f3ed9e55dab6ff613a697a08dfaaeddcb2c61c7171a62f41998a55bb2f57cc`
+- Lexical preregistration `11843438febe604f8543a9a7ff66a15c4745c786a008f6e05204968dda535fac`, receipt `a26cc125d25b65f5e6082748d1e124d1a036a745fa8093248fcda8b4e6ff78f8`
+- Fixed threshold `8b9d78079bfbf19e88f2dba8c468a03555e8ada3afb874ed75906a119e9a44c8`, metrics `07971c6b40a6b364d6722e2a2129db1ec340a9ec320554fcbd4fbe5a305d28a8`
+- Architecture review `fce3f09a6aafd22926b81e6d6a963746e23dd4106d7900b5a1ba680065aa420c`
+
+No product behavior, rights, source or index changes; no real/specialist data,
+new owner acceptance, paid calls or new inference for this documentation.
+The next evidence gate is an exact comparable hosted balanced receipt, then
+lawful independent specialist data and a genuinely unseen validation split.
