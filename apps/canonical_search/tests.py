@@ -642,6 +642,23 @@ class CanonicalFtsBalancedHoldoutTests(SearchFixture, TransactionTestCase):
         fixture_ids_by_document = {
             str(identifier): ids_by_text[text] for identifier, text in indexed
         }
+        # Exact shared terms in an indexed fabricated document establish that
+        # ordinary FTS retrieves a known positive in this particular fixture.
+        # This control is not an evaluation query and never enters rank metrics.
+        control_query = "موزع المناديل الطويل"
+        self.assertTrue(all(row["text"] != control_query for row in self.holdout["queries"]))
+        control = self.search(control_query, mode="FTS", page=1)
+        self.assertFalse(control["limited"])
+        self.assertFalse(control["has_next"])
+        control_ids = []
+        for row in control["results"]:
+            self.assertEqual(row["generation_id"], str(generation["generation_id"]))
+            self.assertIn(row["document_id"], fixture_ids_by_document)
+            fixture_id = fixture_ids_by_document[row["document_id"]]
+            self.assertEqual(row["excerpt"], docs[fixture_id][:320])
+            control_ids.append(fixture_id)
+        self.assertEqual(len(control_ids), control["total"])
+        self.assertIn("N15A", control_ids)
         results = []
         for query in self.holdout["queries"]:
             found = self.search(query["text"], mode="FTS", page=1)
@@ -675,6 +692,12 @@ class CanonicalFtsBalancedHoldoutTests(SearchFixture, TransactionTestCase):
                     "fixture_sha256": self.ELIGIBLE_SHA,
                     "document_count": len(indexed),
                     "eligible_query_count": len(results),
+                    "known_positive_control": {
+                        "query": control_query,
+                        "expected": "N15A",
+                        "ranked": control_ids,
+                        "excluded_from_metrics": True,
+                    },
                     "long_support": {
                         "fixture_sha256": self.LONG_SHA,
                         "query_count": len(long_terms),
