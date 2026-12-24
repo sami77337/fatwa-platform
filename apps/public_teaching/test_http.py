@@ -410,3 +410,25 @@ class TeachingCatalogSearchTests(SimpleTestCase):
                 self.assertContains(page, "سلسلة المعاملات")
                 self.assertContains(page, "أحمد المدرس")
                 self.assertNotContains(page, "لا توجد مواد مطابقة لهذا البحث")
+
+    def test_lesson_recording_has_accessible_name_from_escaped_title(self):
+        title = '\u062f\u0631\u0633 "\u0627\u0644\u0641\u0642\u0647" & \u0634\u0631\u062d'
+        audio_url = self.lesson_url + 'audio/1/'
+
+        class LessonProjection:
+            def lesson(inner, public_id, series_id=None):
+                return {
+                    'title': title,
+                    'summary': 'Synthetic summary',
+                    'number': 1,
+                    'lesson': {'lesson_version': 1, 'publication_id': str(uuid.uuid4())},
+                    'audio_url': audio_url,
+                }
+
+        with patch.object(services, 'public_projection', return_value=nullcontext(LessonProjection())):
+            page = self.client.get(self.lesson_url)
+        from django.utils.html import escape
+
+        self.assertContains(page, f'aria-label="{escape(title)}"')
+        self.assertContains(page, '<audio class="library-player" controls preload="metadata"')
+        self.assertContains(page, f'src="{audio_url}"')
