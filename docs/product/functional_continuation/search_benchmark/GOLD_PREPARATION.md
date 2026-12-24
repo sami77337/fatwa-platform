@@ -62,9 +62,18 @@ restricted record; use only an alias in the worksheet.
 
 Review revision: ______
 
+Restricted evidence reference for verified qualifications, distinct human
+identities and no involvement in authorship: ______
+
+Timestamped frozen corpus/query/review revision fingerprints and restricted
+pre-run evidence reference (recorded before retrieval results): ______
+
 Retain disagreement and original judgments. If a judgment changes, create a
 new frozen revision and obtain independent review; do not overwrite the
-previous evidence or silently adopt the ranker's answer.
+previous evidence or silently adopt the ranker's answer. An unresolved
+DISAGREE means the suite remains unapproved; do not score it as an approved
+Gold suite. Only a frozen revision with every judgment independently agreed
+can be considered for a later run, consistent with the existing review shape.
 
 ## 4. Deferred measured result record
 
