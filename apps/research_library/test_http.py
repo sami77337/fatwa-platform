@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
+from django.template.loader import render_to_string
 from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 from django.test.client import encode_multipart
 from django.urls import reverse
@@ -325,6 +326,24 @@ class LibraryHTTPTests(LibraryFixture, TransactionTestCase):
                     self.fail("arbitrary transaction must not bypass ownership preflight")
 
 
+class LibraryCatalogEmptyPagePresentationTests(SimpleTestCase):
+    def test_empty_page_with_matches_has_first_page_link_not_no_match_message(self):
+        context = {
+            "rows": [], "query": "Material", "kind": "BOOK", "page": 8,
+            "previous": 7, "page_empty_with_matches": True,
+        }
+        no_match = "\u0644\u0627 \u062a\u0648\u062c\u062f \u0645\u0648\u0627\u062f \u0645\u062a\u0627\u062d\u0629 \u0636\u0645\u0646 \u0647\u0630\u0627 \u0627\u0644\u0628\u062d\u062b \u0627\u0644\u0622\u0646."
+        html = render_to_string("research_library/public_index.html", context)
+        self.assertIn('id="library-page-empty"', html)
+        self.assertIn('href="?q=Material&amp;kind=BOOK&amp;page=1"', html)
+        self.assertNotIn(no_match, html)
+        context["page_empty_with_matches"] = False
+        html = render_to_string("research_library/public_index.html", context)
+        self.assertIn(no_match, html)
+        self.assertNotIn('id="library-page-empty"', html)
+        self.assertNotIn('href="?q=Material&amp;kind=BOOK&amp;page=1"', html)
+
+
 class LibraryCatalogQueryTests(SimpleTestCase):
     """Pure search on fabricated material cards, with no source mutation."""
 
@@ -394,6 +413,18 @@ class LibraryCatalogPaginationTests(SimpleTestCase):
         response = self.catalog_page(2, 1, "", titles)
         self.assertContains(response, original)
         self.assertContains(response, unrelated)
+
+    def test_stale_page_with_matches_offers_first_page_with_preserved_filters(self):
+        response = self.catalog_page(1, 8, "Material", kind="BOOK")
+        self.assertNotContains(response, "Material 000")
+        self.assertContains(response, 'id="library-page-empty"')
+        self.assertContains(response, 'href="?q=Material&amp;kind=BOOK&amp;page=1"')
+        self.assertNotContains(response, 'id="library-page-limit"')
+        response = self.catalog_page(1, 1, "Material", kind="BOOK")
+        self.assertContains(response, "Material 000")
+        self.assertNotContains(response, 'id="library-page-empty"')
+        response = self.catalog_page(1, 8, "Unmatched", kind="BOOK")
+        self.assertNotContains(response, 'id="library-page-empty"')
 
     def test_final_allowed_page_has_no_dead_next_link_and_explains_limit(self):
         response = self.catalog_page(65, 8)

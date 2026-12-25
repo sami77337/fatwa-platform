@@ -68,6 +68,7 @@ def index(request):
                 "kinds": LABELS,
                 "page": int(page),
                 "has_next": int(page) < MAX_CATALOG_PAGE and len(rows) > offset + 8,
+                "page_empty_with_matches": bool(rows) and offset >= len(rows),
                 "page_limit_reached": int(page) == MAX_CATALOG_PAGE and len(rows) > offset + 8,
                 "previous": int(page) - 1,
                 "next": int(page) + 1,
