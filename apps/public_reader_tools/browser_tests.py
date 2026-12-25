@@ -110,6 +110,13 @@ class ReaderToolsBrowserTests(ReaderFixture, LiveServerTestCase):
                     self.assertEqual(urlsplit(page.url).path, tools_url)
                     self.assertIsNone(page.evaluate("key => localStorage.getItem(key)", KEY))
                     self.assertNotIn("PRIVATE", page.locator("main").inner_text())
+                    reader_body = page.locator("#reader-answer")
+                    self.assertEqual(
+                        reader_body.evaluate("e => getComputedStyle(e).whiteSpace"), "pre-wrap"
+                    )
+                    self.assertEqual(
+                        reader_body.inner_text(), self.publication.body.replace("\r\n", "\n")
+                    )
                     self.capture(page, "reader-tools", proof)
 
                     with page.expect_response(
@@ -176,6 +183,13 @@ class ReaderToolsBrowserTests(ReaderFixture, LiveServerTestCase):
                     self.assertEqual(
                         page.locator("body").evaluate("e => getComputedStyle(e).backgroundColor"),
                         "rgb(255, 255, 255)",
+                    )
+                    print_body = page.locator("#print-content .body")
+                    self.assertEqual(
+                        print_body.evaluate("e => getComputedStyle(e).whiteSpace"), "pre-wrap"
+                    )
+                    self.assertEqual(
+                        print_body.inner_text(), self.publication.body.replace("\r\n", "\n")
                     )
                     self.capture(page, "print-light-in-dark-preference", proof)
                     print_url = page.url

@@ -2,7 +2,7 @@
 {% block title %}{{ publication.title }} — أدوات القارئ{% endblock %}
 {% block metadata %}<link rel="stylesheet" href="{% url 'public_reader_style' %}"><script src="{% url 'public_reader_script' %}" defer></script>{% endblock %}
 {% block content %}
-<article><h1>{{ publication.title }}</h1><p>{{ publication.category }} · النسخة المنشورة {{ publication.number }}</p>{% if actions %}<p><a href="#reader-actions">الانتقال إلى أدوات القارئ</a></p>{% endif %}<div class="body" id="reader-answer"{% if actions %} tabindex="-1"{% endif %}>{{ publication.body|linebreaksbr }}</div></article>
+<article><h1>{{ publication.title }}</h1><p>{{ publication.category }} · النسخة المنشورة {{ publication.number }}</p>{% if actions %}<p><a href="#reader-actions">الانتقال إلى أدوات القارئ</a></p>{% endif %}<div class="body" id="reader-answer"{% if actions %} tabindex="-1"{% endif %}>{{ publication.body }}</div></article>
 <section aria-labelledby="reader-actions"><h2 id="reader-actions"{% if actions %} tabindex="-1"{% endif %}>أدوات القارئ</h2>
 <p>الحفظ يضع مرجعًا على هذا الجهاز فقط؛ لا يحفظ الجواب أو مرفقاته دون اتصال ولا يضمن المزامنة مع جهاز آخر.</p>
 <div class="reader-tools">
