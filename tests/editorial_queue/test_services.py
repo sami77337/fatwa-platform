@@ -112,6 +112,62 @@ class QueueServicesTests(SimpleTestCase):
         self.assertIn(rows[2], services.select_queue(rows, q="بلا مقطع").rows)
         self.assertEqual(services.select_queue(rows, q="not-in-fixed-fixtures").rows, ())
 
+    def test_question_search_normalizes_only_matching_copy_and_keeps_filters(self):
+        source = services.build_queue()[2]
+        original = "\u0625\u0650\u062c\u064e\u0627\u0628\u064e\u0629\u064c\u0640 \u0639\u064e\u0646\u0652 \u0633\u064f\u0624\u064e\u0627\u0644\u064d"
+        first = replace(source, case=replace(source.case, question=original))
+        second = replace(first, case=replace(first.case, key="other-fixture"))
+        unrelated = replace(
+            first, case=replace(first.case, key="unrelated-fixture", question="other")
+        )
+        rows = (unrelated, first, second)
+        q = "\u0627\u062c\u0627\u0628\u0629 \u0639\u0646 \u0633\u0624\u0627\u0644"
+        selection = services.select_queue(
+            rows,
+            q=q,
+            status=first.case.status,
+            refs=first.reference_status,
+            batch=first.batch_id,
+            key=first.case.key,
+        )
+        self.assertEqual(selection.rows, (first, second))
+        self.assertIs(selection.selected, first)
+        self.assertIs(selection.next, second)
+        self.assertEqual(selection.position, 1)
+        self.assertEqual(first.case.question, original)
+        self.assertEqual(first.source_sha256, source.source_sha256)
+        self.assertEqual(services.select_queue(rows, q=q, batch="other").rows, ())
+        self.assertEqual(services.select_queue(rows, q=q, status="ready").rows, ())
+        self.assertEqual(services.select_queue(rows, q=q, refs="verified").rows, ())
+        # Empty after normalization is never a wildcard; raw matching still works.
+        self.assertEqual(services.select_queue(rows, q="\u064e").rows, (first, second))
+        self.assertEqual(services.select_queue(rows, q="\u0640").rows, (first, second))
+
+    def test_normalized_question_search_does_not_expand_identity_or_empty_terms(self):
+        source = services.build_queue()[2]
+        row = replace(source, case=replace(source.case, external_id="ID\u00e9", question="Neutral"))
+        rows = (row,)
+        self.assertEqual(services.select_queue(rows, q="IDE").rows, ())
+        self.assertEqual(services.select_queue(rows, q="ID\u00c9").rows, rows)
+        for q in ("\u064e", "\u0640"):
+            with self.subTest(q=q):
+                self.assertEqual(services.select_queue(rows, q=q).rows, ())
+        self.assertEqual(services.select_queue(rows, q=" ").rows, rows)
+
+    def test_question_search_equivalence_retains_phrase_and_null_boundaries(self):
+        source = services.build_queue()[2]
+        question = "\u0627\u062c\u0627\u0628\u0629\n\u0639\u0646 \u0633\u0624\u0627\u0644"
+        row = replace(source, case=replace(source.case, question=question))
+        other = replace(row, case=replace(row.case, key="missing-question", question=None))
+        rows = (row, other)
+        q = "\u0625\u0650\u062c\u064e\u0627\u0628\u064e\u0629\u064c\u0640 \u0639\u0646 \u0633\u0624\u0627\u0644"
+        self.assertEqual(services.select_queue(rows, q=q).rows, (row,))
+        self.assertEqual(
+            services.select_queue(rows, q="\u0627\u062c\u0627\u0628\u0629\u060c \u0639\u0646").rows,
+            (),
+        )
+        self.assertEqual(services.select_queue(rows, q=" ").rows, rows)
+
     def test_every_filtered_record_has_immediate_neighbors_without_wrap(self):
         rows = services.build_queue()
         for filters in ({}, {"status": "blocked"}, {"refs": "missing"}, {"status": "ready"}):

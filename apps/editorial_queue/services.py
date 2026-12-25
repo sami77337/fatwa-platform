@@ -10,6 +10,7 @@ from apps.editorial_workbench.services import (
     build_cases,
     build_prepared_workbench,
 )
+from apps.reference.normalization import normalize_title
 from apps.revision_core.revision_history import HistoryEntry, build_history
 
 STATUSES = (
@@ -148,6 +149,7 @@ def select_queue(
     no filtered position/neighbors. Unknown identities never select a fallback.
     """
     term = q.strip().casefold()
+    normalized_question_term = normalize_title(q.strip())
     matches = tuple(
         row
         for row in rows
@@ -160,6 +162,11 @@ def select_queue(
             in " ".join(
                 (row.case.key, row.case.external_id or "", row.case.question or "")
             ).casefold()
+            # Preserve legacy literal matching; normalize only the question copy.
+            or (
+                normalized_question_term
+                and normalized_question_term in normalize_title(row.case.question or "")
+            )
         )
     )
     selected = next((row for row in rows if row.case.key == key), None)
