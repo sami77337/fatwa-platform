@@ -159,6 +159,13 @@ class ReviewedTaxonomySearchTests(TaxonomyFixture, TransactionTestCase):
         found = post(client, "/casework/staff/", fields, taxonomy_page)
         self.assertEqual(found.status_code, 200, found.content)
         self.assertContains(found, "canonical-taxonomy-scope")
+        self.assertContains(
+            found, 'class="canonical-hit-reason">سبب ظهور النتيجة: مطابقة عبر الفهرس النصي.'
+        )
+        self.assertContains(
+            found,
+            'class="canonical-hit-classification">نطاق التصنيف: القضية ضمن المرشح التصنيفي',
+        )
         self.assertGreater(found.context["result"]["total"], 0)
         match = re.search(
             r'value="cs_source".*?name="state" value="([^"]+)"',

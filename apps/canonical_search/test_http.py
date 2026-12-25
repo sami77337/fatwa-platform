@@ -67,6 +67,10 @@ class CanonicalSearchHTTPTests(SearchFixture, TransactionTestCase):
         found = self.query(page)
         self.assertEqual(found.status_code, 200, found.content)
         self.assertContains(found, "1 نتيجة متاحة")
+        self.assertContains(
+            found, 'class="canonical-hit-reason">سبب ظهور النتيجة: مطابقة عبر الفهرس النصي.'
+        )
+        self.assertNotContains(found, "canonical-hit-classification")
         self.assertIn("no-store", found["Cache-Control"])
         opened = self.submit("cs_source", found, state=self.result_state(found))
         self.assertEqual(opened.status_code, 200, opened.content)
@@ -80,6 +84,14 @@ class CanonicalSearchHTTPTests(SearchFixture, TransactionTestCase):
         fuzzy = self.query(literal, "المعاملاتت", "FUZZY")
         self.assertContains(fuzzy, "1 نتيجة متاحة")
         self.assertContains(fuzzy, "تقريب كتابي اختير صراحة")
+        self.assertContains(
+            fuzzy,
+            'class="canonical-hit-reason">سبب ظهور النتيجة: تقريب كتابي، وليس تطابقًا حرفيًا.',
+        )
+        exact = self.query(fuzzy, "المالية", "LITERAL")
+        self.assertContains(
+            exact, 'class="canonical-hit-reason">سبب ظهور النتيجة: مطابقة حرفية.'
+        )
         self.assertEqual(CaseEvent.objects.count(), before)
 
     def test_csrf_unknown_fields_and_unassigned_case_are_denied(self):
@@ -220,3 +232,83 @@ class CanonicalPaginationPresentationTests(SimpleTestCase):
         self.assertIn("Synthetic result", found)
         self.assertNotIn('id="canonical-first-page"', found)
         self.assertIn('name="page" value="2"', found)
+
+
+class CanonicalExplanationPresentationTests(SimpleTestCase):
+    def render_result(self, *, mode, taxonomy=None):
+        rows = [
+            {
+                "label": "Synthetic result A",
+                "kind": "QUESTION",
+                "case_ref": "case-a",
+                "excerpt": "<original>A</original>",
+                "state": "signed-state-a",
+                "mode": mode,
+            },
+            {
+                "label": "Synthetic result B",
+                "kind": "ANSWER",
+                "case_ref": "case-b",
+                "excerpt": "<original>B</original>",
+                "state": "signed-state-b",
+                "mode": mode,
+            },
+        ]
+        return render_to_string(
+            "canonical_search/desk.html",
+            {
+                "desk": {"case_ref": "case-a"},
+                "values": {"query": "example", "mode": mode},
+                "result": {"total": 2, "results": rows, "mode": mode, "taxonomy": taxonomy},
+            },
+        )
+
+    def result_articles(self, html):
+        articles = re.findall(r'<article class="canonical-hit"[^>]*>(.*?)</article>', html, re.S)
+        self.assertEqual(len(articles), 2)
+        return articles
+
+    def test_each_result_carries_its_projected_text_match_method(self):
+        for mode, label in (
+            ("LITERAL", "مطابقة حرفية"),
+            ("FTS", "مطابقة عبر الفهرس النصي"),
+            ("FUZZY", "تقريب كتابي، وليس تطابقًا حرفيًا"),
+        ):
+            with self.subTest(mode=mode):
+                articles = self.result_articles(self.render_result(mode=mode))
+                for index, article in enumerate(articles):
+                    self.assertIn(
+                        '<p class="canonical-hit-reason">سبب ظهور النتيجة: ' + label + '.</p>',
+                        article,
+                    )
+                    self.assertNotIn('canonical-hit-classification', article)
+                    item = "a" if index == 0 else "b"
+                    self.assertIn(
+                        f'<input type="hidden" name="state" value="signed-state-{item}">', article
+                    )
+                    self.assertIn("&lt;original&gt;" + item.upper() + "&lt;/original&gt;", article)
+
+    def test_taxonomy_is_a_separate_scope_filter_not_a_text_match_reason(self):
+        taxonomy = {
+            "tree_title": "Synthetic taxonomy",
+            "version_number": 2,
+            "node_name": "Synthetic concept",
+            "children": True,
+        }
+        html = self.render_result(mode="FTS", taxonomy=taxonomy)
+        self.assertIn('id="canonical-taxonomy-scope"', html)
+        self.assertIn("Synthetic concept", html)
+        for article in self.result_articles(html):
+            self.assertIn(
+                'class="canonical-hit-reason">سبب ظهور النتيجة: مطابقة عبر الفهرس النصي.', article
+            )
+            self.assertIn(
+                '<p class="canonical-hit-classification">نطاق التصنيف: القضية ضمن المرشح التصنيفي '
+                'المحدد؛ هذا شرط تصفية مستقل عن المطابقة النصية.</p>',
+                article,
+            )
+            self.assertNotIn("Synthetic concept", article)
+
+    def test_unrecognized_projected_mode_does_not_claim_a_match_reason(self):
+        for article in self.result_articles(self.render_result(mode="UNKNOWN")):
+            self.assertNotIn('canonical-hit-reason', article)
