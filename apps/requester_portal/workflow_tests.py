@@ -274,3 +274,67 @@ class ClarificationGuidancePresentationTests(SimpleTestCase):
                     attachments_enabled,
                 )
                 self.assertIn(journey["next_step"]["text"], page)
+
+
+class ReportChoicePresentationTests(SimpleTestCase):
+    def render_form(self, targets, **draft):
+        result = {
+            "public_ref": "FT-TEST",
+            "revision": 2,
+            "evidence_version": 1,
+            "clarification": None,
+            "answer": None,
+            "history": [],
+            "attachments": [],
+            "attachments_enabled": False,
+        }
+        return render_to_string(
+            "requester_portal/portal.html",
+            {
+                "result": result,
+                **services.journey(result),
+                "csrf_token": "synthetic-render-only",
+                "reporting": {
+                    "targets": targets,
+                    "reports": [],
+                    "reasons": {"BROKEN_LINK": "Link", "BROKEN_MEDIA": "Media"},
+                },
+                **draft,
+            },
+        )
+
+    def test_report_requires_explicit_target_and_reason_on_fresh_or_retry_form(self):
+        targets = [
+            {"key": "answer-v2", "label": "Synthetic answer"},
+            {"key": "part-v2", "label": "Part <2> & evidence"},
+        ]
+        for draft in (
+            {},
+            {"report_description": "<untouched> details", "report_evidence": "where & how"},
+        ):
+            with self.subTest(retry=bool(draft)):
+                page = self.render_form(targets, **draft)
+                self.assertIn(
+                    '<select id="report-target" name="selected_target" required>'
+                    '<option value="" selected disabled>',
+                    page,
+                )
+                self.assertIn(
+                    '<select id="report-reason" name="reason" required>'
+                    '<option value="" selected disabled>',
+                    page,
+                )
+                self.assertIn(
+                    '<option value="part-v2">Part &lt;2&gt; &amp; evidence</option>', page
+                )
+                self.assertNotIn('<option value="answer-v2" selected', page)
+                self.assertNotIn('<option value="BROKEN_LINK" selected', page)
+                if draft:
+                    self.assertIn("&lt;untouched&gt; details</textarea>", page)
+                    self.assertIn("where &amp; how</textarea>", page)
+
+    def test_no_current_targets_never_offer_report_choices(self):
+        page = self.render_form([], report_description="retained draft")
+        self.assertNotIn('id="report-target"', page)
+        self.assertNotIn('id="report-reason"', page)
+        self.assertNotIn('name="action" value="content_report"', page)

@@ -33,8 +33,8 @@
 {% if reporting.targets %}<form method="post" action="/casework/status/">{% csrf_token %}
 <input type="hidden" name="action" value="content_report"><input type="hidden" name="revision" value="{{ result.revision }}">
 <input type="hidden" name="request_key" value="{{ report_request_key }}"><input type="hidden" name="report_proof" value="{{ report_proof }}">
-<label for="report-target">الجواب أو الجزء الذي تواجه فيه المشكلة</label><select id="report-target" name="selected_target" required>{% for target in reporting.targets %}<option value="{{ target.key }}">{{ target.label }}</option>{% endfor %}</select>
-<label for="report-reason">نوع المشكلة</label><select id="report-reason" name="reason">{% for code,label in reporting.reasons.items %}<option value="{{ code }}">{{ label }}</option>{% endfor %}</select>
+<label for="report-target">الجواب أو الجزء الذي تواجه فيه المشكلة</label><select id="report-target" name="selected_target" required><option value="" selected disabled>اختر الجواب أو الجزء</option>{% for target in reporting.targets %}<option value="{{ target.key }}">{{ target.label }}</option>{% endfor %}</select>
+<label for="report-reason">نوع المشكلة</label><select id="report-reason" name="reason" required><option value="" selected disabled>اختر نوع المشكلة</option>{% for code,label in reporting.reasons.items %}<option value="{{ code }}">{{ label }}</option>{% endfor %}</select>
 <label for="report-description">صف المشكلة</label><textarea id="report-description" name="description" maxlength="2000" required>{{ report_description }}</textarea>
 <label for="report-evidence">موضع المشكلة أو وصف خطوات ظهورها، إن وجد</label><textarea id="report-evidence" name="evidence_note" maxlength="2000">{{ report_evidence }}</textarea>
 <button>إرسال بلاغ للمراجعة</button></form>{% else %}<p>لا توجد نسخة جواب متاحة يمكنك إنشاء بلاغ عنها الآن. تبقى إيصالات بلاغاتك السابقة أدناه.</p>{% endif %}
