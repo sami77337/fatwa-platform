@@ -126,3 +126,59 @@ class InputTests(unittest.TestCase):
         for bad in ({**mapping, "approved": "id"}, {**mapping, "title": "unknown"}):
             with self.assertRaises(formats.ImportInputError):
                 formats.validate_mapping(bad, parsed)
+
+
+class JsonlPhysicalRowsTests(unittest.TestCase):
+    def test_unicode_separators_inside_jsonl_values_are_not_record_boundaries(self):
+        original = "  أَثَرٌ\u2028ثانٍ\u2029ثالث\u0085رابع\r\n\t  "
+        rows = [
+            {"_synthetic": True, "id": "alpha", "name": original},
+            {"_synthetic": True, "id": "beta", "name": "آخر"},
+        ]
+        raw = "\r\n".join(json.dumps(row, ensure_ascii=False) for row in rows).encode("utf8")
+        parsed = formats.parse(raw, "records.jsonl")
+        self.assertEqual(parsed.rows, tuple(rows))
+        self.assertEqual(parsed.rows[0]["name"].encode("utf8"), original.encode("utf8"))
+
+    def test_manifested_zip_jsonl_preserves_unicode_and_multiple_rows(self):
+        rows = [
+            {"_synthetic": True, "id": "alpha", "title": "أ\u2028ب\u2029ج\u0085د"},
+            {"_synthetic": True, "id": "beta", "title": "Neutral"},
+        ]
+        raw = "\n".join(json.dumps(row, ensure_ascii=False) for row in rows).encode("utf8")
+        manifest = formats.canonical(
+            {"schema": formats.SCHEMA, "synthetic": True, "records": "records.jsonl", "files": []}
+        )
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED) as z:
+            z.writestr("manifest.json", manifest)
+            z.writestr("records.jsonl", raw)
+        parsed = formats.parse(output.getvalue(), "synthetic.zip")
+        self.assertEqual(parsed.rows, tuple(rows))
+        self.assertEqual(parsed.format, "zip")
+
+    def test_physical_line_delimiters_and_row_limit_stay_unchanged(self):
+        row = json.dumps(
+            {"_synthetic": True, "id": "alpha", "name": "Neutral\r\ntext"}, ensure_ascii=False
+        )
+        for delim in ("\n", "\r\n", "\r"):
+            with self.subTest(delim=repr(delim)):
+                raw = delim.join([row, row]).encode("utf8")
+                self.assertEqual(len(formats.parse(raw, "records.jsonl").rows), 2)
+                self.assertEqual(len(formats.parse(raw + delim.encode(), "records.jsonl").rows), 2)
+                with self.assertRaises(formats.ImportInputError):
+                    formats.parse((row + delim + delim + row).encode("utf8"), "records.jsonl")
+                with self.assertRaises(formats.ImportInputError):
+                    formats.parse(delim.join([row] * 21).encode("utf8"), "records.jsonl")
+
+    def test_malformed_jsonl_records_remain_rejected(self):
+        fixtures = [
+            b'{"_synthetic":true,"id":"a","name":"raw\nnewline"}',
+            b'{"_synthetic":true,"id":"a","name":"raw\rnewline"}',
+            b'{"_synthetic":true,"id":NaN}',
+            b'{"_synthetic":true,"id":"a"} {"_synthetic":true,"id":"b"}',
+            b'{"_synthetic":true,"id":"a","id":"b"}',
+        ]
+        for raw in fixtures:
+            with self.subTest(raw=raw), self.assertRaises(formats.ImportInputError):
+                formats.parse(raw, "records.jsonl")

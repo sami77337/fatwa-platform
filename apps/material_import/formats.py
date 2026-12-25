@@ -139,7 +139,7 @@ def _records(raw, suffix):
         except (csv.Error, StopIteration) as exc:
             raise ImportInputError("csv_invalid") from exc
     elif suffix == "jsonl":
-        lines = source.splitlines()
+        lines = list(io.StringIO(source, newline=""))
         if not 1 <= len(lines) <= MAX_ROWS or any(not line.strip() for line in lines):
             raise ImportInputError("jsonl_rows_invalid")
         rows = [_json(line) for line in lines]
