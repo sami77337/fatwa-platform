@@ -9,7 +9,13 @@ from urllib.parse import urlencode
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
 from django.template.loader import render_to_string
-from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
+from django.test import (
+    Client,
+    RequestFactory,
+    SimpleTestCase,
+    TransactionTestCase,
+    override_settings,
+)
 from django.test.client import encode_multipart
 from django.urls import reverse
 from django.utils import timezone
@@ -242,6 +248,31 @@ class LibraryHTTPTests(LibraryFixture, TransactionTestCase):
         url = f"/library-preview/materials/{row['public_id']}/1/file/"
         self.assertEqual(client.get(url).status_code, 200)
         self.assertEqual(client.get(url + "?download=1").status_code, 404)
+
+    def test_native_staff_audio_name_tracks_exact_readable_version(self):
+        from apps.answer_media.tests import audio_fixture
+
+        audio = audio_fixture()
+        title = 'تسجيل "مراجع" & مستقل'
+        row = self.write(
+            payload=payload("AUDIO", title=title),
+            file_bytes=audio["raw"],
+            filename="library-audio.wav",
+            media_type=audio["media_type"],
+        )
+        client, page = self.login()
+        selected = self.action(client, page, "rl_item", version_id=row["version_id"])
+        self.assertNotContains(selected, "<audio ")
+        self.approve(row, uses=["READ"])
+        selected = self.action(client, page, "rl_item", version_id=row["version_id"])
+        self.assertContains(selected, 'aria-label="تسجيل &quot;مراجع&quot; &amp; مستقل"')
+        audio_response = client.get(f"/casework/staff/library/{row['version_id']}/file/")
+        self.assertEqual(audio_response.status_code, 200)
+        self.assertEqual(audio_response.content, audio["raw"])
+        self.assertEqual(
+            client.get(f"/casework/staff/library/{row['version_id']}/download/").status_code,
+            404,
+        )
 
     def test_csrf_unknown_fields_disable_and_remote_boundaries(self):
         client, page = self.login()
@@ -518,3 +549,47 @@ class LibraryMediaPresentationTests(SimpleTestCase):
                 {"material": {**material, "recorded_text": ""}},
             )
             self.assertNotIn('<div class="original">', empty)
+
+
+class LibraryStaffAudioPresentationTests(SimpleTestCase):
+    def desk_page(self, *, file_available=True, allowed_uses=("READ",)):
+        version_id = "00000000-0000-0000-0000-000000000001"
+        title = 'تسجيل "مراجع" & مستقل'
+        selected = {
+            "version_id": version_id,
+            "number": 2,
+            "payload": payload("AUDIO", title=title),
+            "file": {"filename": "synthetic.wav", "size": 96044} if file_available else None,
+            "allowed_uses": allowed_uses,
+            "options": [],
+            "versions": [],
+            "history": [],
+        }
+        result = {
+            "case_ref": "SYNTHETIC-CASE",
+            "revision": 1,
+            "evidence_version": 1,
+            "page": 1,
+            "rows": [],
+            "total": 0,
+        }
+        request = RequestFactory().post("/casework/staff/")
+        html = render_to_string(
+            "research_library/desk.html", {"selected": selected, "result": result}, request=request
+        )
+        return html, f"/casework/staff/library/{version_id}/file/"
+
+    def test_staff_audio_has_escaped_projected_title_and_exact_source(self):
+        html, url = self.desk_page()
+        self.assertIn(
+            f'<audio class="library-player" controls preload="metadata" src="{url}" '
+            'aria-label="تسجيل &quot;مراجع&quot; &amp; مستقل">',
+            html,
+        )
+        self.assertNotIn("autoplay", html)
+
+    def test_no_player_without_file_or_read_use(self):
+        for args in ({"file_available": False}, {"allowed_uses": ("DOWNLOAD",)}):
+            with self.subTest(args=args):
+                html, _ = self.desk_page(**args)
+                self.assertNotIn("<audio ", html)
