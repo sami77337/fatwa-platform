@@ -289,6 +289,15 @@ class MediaHTTPTests(MediaFixture, TransactionTestCase):
         self.assertEqual(segment.status_code, 200, segment.content)
         self.assertContains(segment, "#t=1,2.5")
 
+    def test_native_public_players_have_exact_accessible_names(self):
+        label = 'تسجيل "مراجع" & مستقل'
+        released = self.release(self.review(self.save()), label=label)
+        client = self.client_for()
+        recording = client.get(self.url)
+        self.assertContains(recording, 'aria-label="تسجيل &quot;مراجع&quot; &amp; مستقل"')
+        segment = client.get(f"/library-preview/recordings/{released['id']}/segments/0/")
+        self.assertContains(segment, 'aria-label="مقطع بتوقيت موثق: 1–2.5 ثانية"')
+
     def test_actual_segment_initializer_is_current_authorized_external_and_narrowly_scoped(self):
         transcript = self.review(self.save())
         released = self.release(transcript)
@@ -482,3 +491,61 @@ class PublicRecordingReturnNavigationTests(SimpleTestCase):
         for response, _ in self.pages(include_id=False):
             self.assertContains(response, "Fabricated text")
             self.assertNotContains(response, 'href="/library-preview/editions/')
+
+
+@override_settings(**{**FEATURES, "ROOT_URLCONF": __name__})
+class PublicRecordingAccessibleNameTests(SimpleTestCase):
+    def setUp(self):
+        self.publication_id = uuid.UUID("00000000-0000-0000-0000-000000000001")
+        self.media_id = uuid.UUID("00000000-0000-0000-0000-000000000002")
+        self.audio_url = f"/library-preview/recordings/{self.media_id}/audio/"
+        self.publication = {
+            "id": str(self.publication_id),
+            "title": "Synthetic",
+            "number": 1,
+            "body": "Synthetic answer",
+        }
+        self.client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        policy = PreviewPolicy((), (), timezone.now() + timedelta(minutes=30), True)
+        self.enterContext(override_settings(FATWA_LIBRARY_PREVIEW_POLICY=policy))
+
+    def test_projected_recording_labels_are_distinct_escaped_and_keep_exact_sources(self):
+        label = 'تسجيل "مراجع" & مستقل'
+        second_id = uuid.UUID("00000000-0000-0000-0000-000000000003")
+        second_url = f"/library-preview/recordings/{second_id}/audio/"
+        row = {
+            "publication": self.publication,
+            "recordings": [
+                {"id": str(self.media_id), "label": label, "audio_url": self.audio_url},
+                {"id": str(second_id), "label": "التسجيل الثاني", "audio_url": second_url},
+            ],
+        }
+        with patch.object(public, "publication_projection", return_value=nullcontext(row)):
+            page = self.client.get(f"/library-preview/publications/{self.publication_id}/recordings/")
+        self.assertContains(
+            page,
+            f'<audio class="library-player" controls preload="metadata" src="{self.audio_url}" '
+            'aria-label="تسجيل &quot;مراجع&quot; &amp; مستقل">',
+        )
+        self.assertContains(
+            page,
+            f'<audio class="library-player" controls preload="metadata" src="{second_url}" '
+            'aria-label="التسجيل الثاني">',
+        )
+
+    def test_projected_segment_label_describes_its_exact_visible_range(self):
+        segment = {
+            "text": "Synthetic segment",
+            "seconds_label": "1–2.5",
+            "start_ms": 1000,
+            "end_ms": 2500,
+            "audio_url": self.audio_url + "#t=1,2.5",
+        }
+        row = {"publication": self.publication, "recording": {"segments": [segment]}}
+        with patch.object(public, "recording_projection", return_value=nullcontext(row)):
+            page = self.client.get(f"/library-preview/recordings/{self.media_id}/segments/0/")
+        self.assertContains(
+            page, f'src="{segment["audio_url"]}" aria-label="مقطع بتوقيت موثق: 1–2.5 ثانية"'
+        )
+        self.assertContains(page, 'data-start-ms="1000" data-end-ms="2500"')
+        self.assertNotContains(page, "autoplay")
