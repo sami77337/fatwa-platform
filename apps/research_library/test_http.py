@@ -274,6 +274,29 @@ class LibraryHTTPTests(LibraryFixture, TransactionTestCase):
             404,
         )
 
+    def test_native_staff_video_name_tracks_exact_readable_version(self):
+        raw = video()
+        title = 'تسجيل مرئي "مراجع" & مستقل'
+        row = self.write(
+            payload=payload("VIDEO", title=title),
+            file_bytes=raw,
+            filename="library-video.webm",
+            media_type="video/webm",
+        )
+        client, page = self.login()
+        selected = self.action(client, page, "rl_item", version_id=row["version_id"])
+        self.assertNotContains(selected, "<video ")
+        self.approve(row, uses=["READ"])
+        selected = self.action(client, page, "rl_item", version_id=row["version_id"])
+        self.assertContains(selected, 'aria-label="تسجيل مرئي &quot;مراجع&quot; &amp; مستقل"')
+        response = client.get(f"/casework/staff/library/{row['version_id']}/file/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, raw)
+        self.assertEqual(
+            client.get(f"/casework/staff/library/{row['version_id']}/download/").status_code,
+            404,
+        )
+
     def test_csrf_unknown_fields_disable_and_remote_boundaries(self):
         client, page = self.login()
         self.assertEqual(
@@ -552,14 +575,19 @@ class LibraryMediaPresentationTests(SimpleTestCase):
 
 
 class LibraryStaffAudioPresentationTests(SimpleTestCase):
-    def desk_page(self, *, file_available=True, allowed_uses=("READ",)):
+    def desk_page(self, *, kind="AUDIO", file_available=True, allowed_uses=("READ",)):
         version_id = "00000000-0000-0000-0000-000000000001"
         title = 'تسجيل "مراجع" & مستقل'
+        if kind == "VIDEO":
+            title = 'تسجيل مرئي "مراجع" & مستقل'
+            filename = "synthetic.webm"
+        else:
+            filename = "synthetic.wav"
         selected = {
             "version_id": version_id,
             "number": 2,
-            "payload": payload("AUDIO", title=title),
-            "file": {"filename": "synthetic.wav", "size": 96044} if file_available else None,
+            "payload": payload(kind, title=title),
+            "file": {"filename": filename, "size": 96044} if file_available else None,
             "allowed_uses": allowed_uses,
             "options": [],
             "versions": [],
@@ -588,8 +616,18 @@ class LibraryStaffAudioPresentationTests(SimpleTestCase):
         )
         self.assertNotIn("autoplay", html)
 
+    def test_staff_video_has_escaped_projected_title_and_exact_source(self):
+        html, url = self.desk_page(kind="VIDEO")
+        self.assertIn(
+            f'<video class="library-player" controls preload="metadata" width="280" src="{url}" '
+            'aria-label="تسجيل مرئي &quot;مراجع&quot; &amp; مستقل">',
+            html,
+        )
+        self.assertNotIn("autoplay", html)
+
     def test_no_player_without_file_or_read_use(self):
-        for args in ({"file_available": False}, {"allowed_uses": ("DOWNLOAD",)}):
-            with self.subTest(args=args):
-                html, _ = self.desk_page(**args)
-                self.assertNotIn("<audio ", html)
+        for kind, tag in (("AUDIO", "audio"), ("VIDEO", "video")):
+            for args in ({"file_available": False}, {"allowed_uses": ("DOWNLOAD",)}):
+                with self.subTest(kind=kind, args=args):
+                    html, _ = self.desk_page(kind=kind, **args)
+                    self.assertNotIn(f"<{tag} ", html)
