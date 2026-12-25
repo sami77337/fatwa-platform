@@ -11,6 +11,7 @@ from xml.etree import ElementTree
 from django.db import IntegrityError, connections, transaction
 from django.template.loader import render_to_string
 from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
+from django.test.html import Element, parse_html
 from django.urls import include, path
 
 from apps.casework import services as cases
@@ -661,7 +662,9 @@ class RecoverySupportTests(TransactionTestCase):
 
 
 class PublicationSectionNavigationTests(SimpleTestCase):
-    def render_page(self, *, populated, missing_translation=False, language="ar"):
+    def render_page(
+        self, *, populated, missing_translation=False, language="ar", language_choices=False
+    ):
         isolated = ModuleType("publication_section_navigation_urls")
         isolated.urlpatterns = [path("library-preview/", include("apps.library_preview.routes"))]
         body = "Synthetic long answer. " * 300
@@ -672,12 +675,19 @@ class PublicationSectionNavigationTests(SimpleTestCase):
         context = {
             "edition": {"title": "Synthetic publication", "body": body, "language": language,
                         "source_version": 1, "question": "Synthetic question" if populated else "",
+                        "scholar": {"name": "اسم تجريبي", "url": "/synthetic/scholar/"}
+                        if language_choices else None,
                         "topics": [topic] if populated else [],
                         "references": [reference] if populated else []},
             "related": [{"label": "Synthetic relation", "title": "Related synthetic answer",
                          "url": "/synthetic/related/"}] if populated else [],
             "lessons": [{"title": "Synthetic lesson", "url": "/synthetic/lesson/"}] if populated else [],
             "missing_translation": missing_translation,
+            "languages": [
+                {"code": "ar", "label": "العربية", "url": "/synthetic/ar/", "available": True},
+                {"code": "en", "label": "English", "url": "/synthetic/en/", "available": not missing_translation},
+                {"code": "fr", "label": "Français", "url": "/synthetic/fr/", "available": False},
+            ] if language_choices else [],
             "original_url": "/synthetic/original/",
             "recordings_url": "/synthetic/recording/" if populated else "",
             "reader_tools_url": "/synthetic/reader/" if populated else "",
@@ -687,7 +697,7 @@ class PublicationSectionNavigationTests(SimpleTestCase):
 
     def test_long_answer_has_focusable_jumps_to_projected_sections(self):
         html, body = self.render_page(populated=True)
-        nav = '<nav aria-label="الانتقال بين أقسام المادة">'
+        nav = '<nav aria-label="الانتقال بين أقسام المادة"'
         self.assertIn(nav, html)
         nav_start = html.index(nav)
         nav_end = html.index('</nav>', nav_start)
@@ -726,3 +736,88 @@ class PublicationSectionNavigationTests(SimpleTestCase):
         self.assertIn('id="public-answer" tabindex="-1"', html)
         self.assertIn(body.rstrip(), html)
         self.assertNotIn("لا توجد ترجمة مراجعة ومصرح بها", html)
+
+    def test_reviewed_translation_has_distinct_interface_and_content_languages(self):
+        html, _ = self.render_page(populated=True, language="en", language_choices=True)
+
+        def walk(node, language=None, direction=None):
+            attrs = dict(node.attributes)
+            language = attrs.get("lang", language)
+            direction = attrs.get("dir", direction)
+            yield node, attrs, language, direction
+            for child in node.children:
+                if isinstance(child, Element):
+                    yield from walk(child, language, direction)
+
+        nodes = list(walk(parse_html(html)))
+
+        def one(name, **attrs):
+            matches = [row for row in nodes if row[0].name == name and
+                       all(row[1].get(k) == v for k, v in attrs.items())]
+            self.assertEqual(len(matches), 1, (name, attrs))
+            return matches[0]
+
+        self.assertEqual(one("html")[2:], ("ar", "rtl"))
+        article = one("article", itemtype="https://schema.org/CreativeWork")
+        self.assertEqual(article[2:], ("en", "auto"))
+        self.assertEqual(one("meta", itemprop="inLanguage")[1]["content"], "en")
+
+        for node, label in (
+            (one("h1", itemprop="name"), "title"),
+            (one("div", id="public-answer"), "answer"),
+            (one("p", **{"class": "body"}), "question"),
+        ):
+            with self.subTest(region=label):
+                self.assertEqual(node[2:], ("en", "auto"))
+                self.assertEqual(node[1].get("dir"), "auto")
+
+        for node, label in (
+            (one("a", itemprop="translationOfWork"), "original link"),
+            (one("nav", **{"aria-label": "الانتقال بين أقسام المادة"}), "section navigation"),
+            (one("h2", id="public-question"), "question heading"),
+            (one("a", href="#public-answer"), "answer link"),
+        ):
+            with self.subTest(region=label):
+                self.assertEqual(node[2:], ("ar", "rtl"))
+
+        controls = ("صاحب الجواب:", "نسخة المصدر العربي", "تاريخ اعتماد نسخة النشر:",
+                    "ترجمة منفصلة مرت بمراجعة واعتماد بشريين.", "الجواب — الترجمة المراجعة")
+        for control in controls:
+            matches = [row for row in nodes if any(
+                isinstance(child, str) and control in child for child in row[0].children)]
+            with self.subTest(control=control):
+                self.assertEqual(len(matches), 1)
+                self.assertEqual(matches[0][2:], ("ar", "rtl"))
+        author, attrs, language, direction = one("a", itemprop="author")
+        self.assertEqual((language, direction), ("", "auto"))
+        self.assertEqual(attrs["href"], "/synthetic/scholar/")
+        self.assertIn("اسم تجريبي", author.children)
+
+        french, _, language, direction = one("a", href="/synthetic/fr/")
+        self.assertEqual((language, direction), ("fr", "auto"))
+        self.assertIn("Français", french.children)
+        suffix = [child for child in french.children if isinstance(child, Element)]
+        self.assertEqual(len(suffix), 1)
+        self.assertEqual(dict(suffix[0].attributes), {"lang": "ar", "dir": "rtl"})
+        self.assertIn("— لا توجد ترجمة مراجعة", str(suffix[0]))
+
+    def test_unavailable_translation_retains_arabic_source_language(self):
+        html, _ = self.render_page(populated=True, missing_translation=True, language_choices=True)
+        tree = parse_html(html)
+
+        def matching(node):
+            if node.name == "a" and dict(node.attributes).get("href") == "/synthetic/en/":
+                yield node
+            for child in node.children:
+                if isinstance(child, Element):
+                    yield from matching(child)
+
+        link, = matching(tree)
+        self.assertEqual(dict(link.attributes)["lang"], "en")
+        self.assertIn("English", link.children)
+        suffix, = (child for child in link.children if isinstance(child, Element))
+        self.assertEqual(dict(suffix.attributes), {"lang": "ar", "dir": "rtl"})
+        self.assertIn("— لا توجد ترجمة مراجعة", str(suffix))
+        self.assertIn('lang="ar" dir="auto"', html)
+        self.assertIn('itemprop="inLanguage" content="ar"', html)
+        self.assertNotIn('itemprop="translationOfWork"', html)
