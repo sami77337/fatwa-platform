@@ -1,9 +1,10 @@
 """Durable typed media all use the same case/evidence and authenticated private routes."""
 
-from django.test import RequestFactory, TransactionTestCase, override_settings
+from django.test import Client, RequestFactory, TransactionTestCase, override_settings
 
 from apps.casework.models import Case, CaseEvidence
 from apps.private_media.fixtures import synthetic_files
+from tests.casework.test_http import Directory, post
 
 from . import services, views
 from . import tests as legacy
@@ -38,6 +39,43 @@ class MediaHTTPTests(TransactionTestCase):
         request.COOKIES = {name: value.value for name, value in client.cookies.items()}
         request.META["CSRF_COOKIE"] = client.cookies["fatwa_casework_csrf"].value
         return request
+
+    def test_native_staff_audio_preview_names_the_projected_attachment(self):
+        first = new_case()
+        filename, media_type, raw = next(
+            item for item in synthetic_files() if item[0].endswith(".wav")
+        )
+        row = upload(first, raw=raw, filename=filename, media_type=media_type)
+        directory = Directory()
+        directory.grant(first["public_ref"])
+        staff = Client(enforce_csrf_checks=True, REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        with override_settings(FATWA_CASEWORK_IDENTITY_PROVIDER=directory):
+            login = staff.get("/casework/staff/login/")
+            result = post(
+                staff, "/casework/staff/login/", {"credential": directory.credential}, login
+            )
+            self.assertEqual(result.status_code, 303)
+            listing = staff.get("/casework/staff/")
+            desk = post(
+                staff,
+                "/casework/staff/",
+                {"action": "attachment_list", "case_ref": first["public_ref"]},
+                listing,
+            )
+            self.assertEqual(desk.status_code, 200)
+            preview = post(
+                staff,
+                "/casework/staff/",
+                {
+                    "action": "attachment_preview",
+                    "case_ref": first["public_ref"],
+                    "attachment_id": row["id"],
+                },
+                desk,
+            )
+            self.assertContains(preview, f'aria-label="معاينة المرفق الصوتي: {filename}"')
+            self.assertContains(preview, '<audio controls preload="metadata"')
+            self.assertIn("no-store", preview["Cache-Control"])
 
     def test_each_media_get_reauthorizes_and_preserves_restrictive_headers(self):
         first, second = new_case(), new_case()
