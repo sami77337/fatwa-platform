@@ -98,6 +98,23 @@ class PublicTeachingBrowserTests(TeachingFixture, LiveServerTestCase):
         self.assertEqual(navigation.value.status, 200)
         return navigation.value
 
+    def check_section_jumps(self, page, section_ids):
+        for width in (320, 1280):
+            page.set_viewport_size({"width": width, "height": 900})
+            for section_id in section_ids:
+                detail = f"{section_id} at {width}px"
+                link = page.locator(f'main nav a[href="#{section_id}"]')
+                self.assertEqual(link.count(), 1, detail)
+                link.focus()
+                self.assertTrue(link.evaluate("e => document.activeElement === e"), detail)
+                page.keyboard.press("Enter")
+                page.wait_for_function(
+                    "id => location.hash === '#' + id && document.activeElement.id === id",
+                    arg=section_id,
+                )
+                self.assertEqual(urlsplit(page.url).fragment, section_id, detail)
+                self.assertEqual(page.evaluate("document.activeElement.id"), section_id, detail)
+
     def test_native_scholar_material_ordered_series_actual_lesson_playback_and_revocation(self):
         from playwright.sync_api import sync_playwright
 
@@ -228,6 +245,39 @@ class PublicTeachingBrowserTests(TeachingFixture, LiveServerTestCase):
                     self.assertEqual(reader.goto(origin + "/library-preview/").status, 200)
                     self.click(reader, reader.locator('a[href="/library-preview/teaching/"]'))
                     self.capture(reader, "public-teaching-catalogue", proof)
+                    catalog_sections = ("teaching-series", "teaching-lessons", "teaching-scholars")
+                    self.check_section_jumps(reader, catalog_sections)
+                    proof["native_catalog_section_jumps"] = True
+
+                    def catalog_links():
+                        return {
+                            section_id: reader.locator(f"#{section_id} article a").evaluate_all(
+                                "links => links.map(link => link.getAttribute('href'))"
+                            )
+                            for section_id in catalog_sections
+                        }
+
+                    original_links = catalog_links()
+                    self.assertTrue(all(original_links.values()))
+                    no_match_query = "zz-teaching-fixture-no-match-79341"
+                    reader.locator("#teaching-q").fill(no_match_query)
+                    self.click(reader, reader.locator('form[role="search"] button[type="submit"]'))
+                    self.assertEqual(reader.locator("#teaching-q").input_value(), no_match_query)
+                    no_match_status = reader.locator('main [role="status"]')
+                    self.assertTrue(no_match_status.is_visible())
+                    self.assertEqual(no_match_status.inner_text(), "لا توجد مواد مطابقة لهذا البحث.")
+                    self.assertEqual(
+                        catalog_links(), {section_id: [] for section_id in catalog_sections}
+                    )
+                    self.click(
+                        reader,
+                        reader.get_by_role("link", name="مسح البحث وعرض جميع المواد", exact=True),
+                    )
+                    self.assertEqual(urlsplit(reader.url).query, "")
+                    self.assertEqual(reader.locator("#teaching-q").input_value(), "")
+                    self.assertEqual(reader.locator('main [role="status"]').count(), 0)
+                    self.assertEqual(catalog_links(), original_links)
+                    proof["native_catalog_no_match_and_clear"] = True
                     series_title = "سلسلة دروس بترتيب موثق"
                     series_link = reader.locator("#teaching-series").get_by_role(
                         "link", name=series_title, exact=True
@@ -322,6 +372,11 @@ class PublicTeachingBrowserTests(TeachingFixture, LiveServerTestCase):
                     )
                     self.assertNotIn("PRIVATE", reader.locator("main").inner_text())
                     self.capture(reader, "scholar-fatwas-lessons-material", proof)
+                    self.check_section_jumps(
+                        reader,
+                        ("scholar-publications", "scholar-lessons", "scholar-general-materials"),
+                    )
+                    proof["native_scholar_section_jumps"] = True
                     self.click(
                         reader,
                         reader.get_by_role("link", name="المادة العامة المنسوبة", exact=True),
