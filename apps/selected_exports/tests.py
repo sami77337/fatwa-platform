@@ -8,6 +8,7 @@ import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timezone as datetime_timezone
 from hashlib import sha256
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -15,6 +16,7 @@ from urllib.parse import urlencode
 from django.db import IntegrityError, connections, transaction
 from django.template.loader import render_to_string
 from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
+from django.utils import timezone
 
 from apps.case_attachments import services as attachments
 from apps.casework import services as cases
@@ -739,6 +741,51 @@ class ExportControlContextTests(SimpleTestCase):
                     )
                     self.assertEqual(expected, files_node.text)
 
+
+    def test_saved_jobs_distinguish_requested_files_and_expiry_before_reopening(self):
+        jobs = [
+            {
+                "id": "synthetic-with-files", "state_label": "prepared",
+                "format": "CSV", "include_files": True, "attempt": 0,
+                "completed": 0, "requested": 3,
+                "expires_at": datetime(2030, 1, 2, 8, 15, tzinfo=datetime_timezone.utc),
+            },
+            {
+                "id": "synthetic-data-only", "state_label": "partial",
+                "format": "CSV", "include_files": False, "attempt": 1,
+                "completed": 2, "requested": 3,
+                "expires_at": datetime(2030, 1, 3, 10, 45, tzinfo=datetime_timezone.utc),
+            },
+        ]
+        with timezone.override("UTC"):
+            html = render_to_string(
+                "selected_exports/desk.html",
+                {"case_ref": "synthetic-case", "jobs": jobs},
+            )
+        articles = RenderedPage(html).root.find("article")
+        self.assertEqual(len(articles), 2)
+        for article, job, expected_mode in zip(
+            articles, jobs,
+            ("طُلب تضمين الملفات المرتبطة؛ لا يعني ذلك أنها أدرجت فعلًا.",
+             "لم يُطلب تضمين الملفات المرتبطة."),
+        ):
+            with self.subTest(job=job["id"]):
+                (identifier,) = article.find("code")
+                self.assertEqual(identifier.text, job["id"])
+                modes = article.find("p", **{"class": "export-history-files"})
+                self.assertEqual(len(modes), 1)
+                (mode,) = modes
+                self.assertEqual(mode.text, expected_mode)
+                deadlines = article.find("time")
+                self.assertEqual(len(deadlines), 1)
+                (deadline,) = deadlines
+                self.assertEqual(deadline.attrs["datetime"], job["expires_at"].isoformat())
+                self.assertEqual(deadline.attrs["dir"], "ltr")
+                self.assertEqual(deadline.text, job["expires_at"].strftime("%Y-%m-%d %H:%M UTC"))
+                self.assertIn(
+                    f"مواد مكتملة فعليًا: {job['completed']} / {job['requested']}",
+                    article.text,
+                )
 
     def test_native_reset_keeps_tentative_selection_defaults_and_original_form_context(self):
         html = render_to_string(
