@@ -4,7 +4,7 @@
 <nav aria-label="مسار المادة"><a href="{% url 'research_library:index' %}">المصادر والنسخ</a></nav>
 <article><h1>{{ material.title }}</h1><p>{{ material.description }}</p>
 <dl><dt>المصدر</dt><dd>{{ material.work_title }}</dd><dt>الطبعة</dt><dd>{{ material.edition_label|default:"غير موصوفة" }}</dd><dt>صاحب المادة</dt><dd>{{ material.creator|default:"غير متوفر" }}</dd><dt>الموضع المتاح</dt><dd>{{ material.source_locator|default:"لا يتوفر موضع أدق" }}</dd><dt>نسخة هذه الصفحة</dt><dd>{{ material.number }}</dd></dl>
-{% if material.recorded_text %}<section><h2>النص المتاح لهذه النسخة</h2><div class="original">{{ material.recorded_text }}</div></section>{% endif %}
+{% if material.recorded_text %}<section><h2>النص المتاح لهذه النسخة</h2><div class="original">{{ material.recorded_text|linebreaksbr }}</div></section>{% endif %}
 {% if material.file %}
 {% if material.kind == 'AUDIO' %}<audio class="library-player" aria-label="{{ material.title }}" controls preload="metadata" src="{{ material.url }}file/"><a href="{{ material.url }}file/">فتح التسجيل</a></audio>
 {% elif material.kind == 'VIDEO' %}<video class="library-player" width="280" aria-label="{{ material.title }}" controls preload="metadata" src="{{ material.url }}file/"><a href="{{ material.url }}file/">فتح التسجيل المرئي</a></video>

@@ -493,3 +493,28 @@ class LibraryMediaPresentationTests(SimpleTestCase):
             with self.subTest(kind=kind):
                 response, _ = self.material_page(kind, file_available=False)
                 self.assertNotContains(response, f"<{tag} ")
+
+    def test_recorded_source_preserves_line_breaks_and_escaping(self):
+        from types import ModuleType
+        from django.urls import include, path
+
+        isolated = ModuleType("library_recorded_text_urls")
+        isolated.urlpatterns = [
+            path("library-preview/", include("apps.library_preview.routes")),
+            path("library-preview/materials/", include("apps.research_library.routes")),
+        ]
+        recorded = "Neutral <source> & text\n\nSecond line\nThird line"
+        material = {
+            "title": "Synthetic material", "number": 1, "recorded_text": recorded,
+            "url": "/library-preview/materials/synthetic/1/", "file": None,
+        }
+        with override_settings(ROOT_URLCONF=isolated):
+            html = render_to_string("research_library/public_detail.html", {"material": material})
+            self.assertIn("Neutral &lt;source&gt; &amp; text<br><br>Second line<br>Third line", html)
+            self.assertNotIn("<source>", html)
+            self.assertEqual(material["recorded_text"], recorded)
+            empty = render_to_string(
+                "research_library/public_detail.html",
+                {"material": {**material, "recorded_text": ""}},
+            )
+            self.assertNotIn('<div class="original">', empty)
