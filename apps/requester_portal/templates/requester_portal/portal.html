@@ -79,7 +79,7 @@
 </section>
 <section id="conversation" aria-labelledby="conversation-heading"><h3 id="conversation-heading">السؤال والتعقيبات والاستيضاحات</h3>
 {% if result.clarification %}<aside class="notice" aria-label="استيضاح ينتظر ردك"><h4>استيضاح ينتظر ردك</h4><p class="original">{{ result.clarification }}</p><a href="#followup">الرد على الاستيضاح</a></aside>{% endif %}
-{% for entry in timeline %}<article data-history-kind="{{ entry.kind }}"><h4>{{ entry.label }}</h4><p><time datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at }}</time></p><p class="original">{{ entry.text }}</p>
+{% for entry in timeline %}<article data-history-kind="{{ entry.kind }}"><h4>{{ entry.label }}</h4>{% if entry.kind == "question" or entry.kind == "followup" %}<p>إصدار الوقائع {{ entry.evidence_version }}</p>{% endif %}<p><time datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at }}</time></p><p class="original">{{ entry.text }}</p>
 {% if entry.attachment_id %}<a href="#attachment-{{ entry.attachment_id }}">الانتقال إلى المرفق المحفوظ</a>{% endif %}</article>{% endfor %}
 </section>
 <section id="attachments" aria-labelledby="attachments-heading"><h3 id="attachments-heading">مرفقات السؤال</h3>

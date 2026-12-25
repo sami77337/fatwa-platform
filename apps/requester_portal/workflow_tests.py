@@ -1,6 +1,8 @@
 """V11 one-step requester replies, safe retry and canonical Mufti handoff."""
 
+import re
 import tempfile
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -170,6 +172,33 @@ class ReplyFormTests(PortalFixture, TransactionTestCase):
         self.assertEqual(self.reply(page, with_file=False).status_code, 303)
         self.assertContains(self.client.get(URL), "حُفظ ردك ضمن القضية")
 
+    def test_saved_reply_rows_show_their_exact_same_case_evidence_versions(self):
+        public_ref = services.snapshot(token=self.a["token"], synthetic_fixtures_only=True)[
+            "public_ref"
+        ]
+        for text in ("Version two <literal>", "Version three & literal"):
+            response = self.reply(with_file=False, text=text)
+            self.assertEqual(response.status_code, 303, response.content)
+        page = self.client.get(URL)
+        result = services.snapshot(token=self.a["token"], synthetic_fixtures_only=True)
+        self.assertEqual(result["public_ref"], public_ref)
+        self.assertEqual(result["evidence_version"], 3)
+        self.assertEqual(Case.objects.count(), 1)
+        self.assertEqual(CaseEvidence.objects.count(), 3)
+        self.assertEqual([entry["evidence_version"] for entry in result["history"]], [1, 2, 3])
+        self.assertContains(page, public_ref)
+        rows = re.findall(
+            r'<article data-history-kind="(question|followup)">(.*?)</article>',
+            page.content.decode(),
+            re.S,
+        )
+        self.assertEqual([kind for kind, _ in rows], ["question", "followup", "followup"])
+        self.assertEqual(result["history"][0]["text"], "  سؤال اصطناعي حرفي\na")
+        for version, (_, row) in enumerate(rows, 1):
+            self.assertIn(f"إصدار الوقائع {version}</p>", row)
+        self.assertIn("Version two &lt;literal&gt;", rows[1][1])
+        self.assertIn("Version three &amp; literal", rows[2][1])
+
     def test_native_empty_optional_file_is_text_reply_but_dual_file_fields_rejected(self):
         response = self.reply(with_file=False, reply_attachment="")
         self.assertEqual(response.status_code, 303, response.content)
@@ -245,6 +274,45 @@ class ReplyFormTests(PortalFixture, TransactionTestCase):
         response = self.client.get(URL)
         self.assertContains(response, 'id="portal-token"')
         self.assertNotContains(response, "سؤال اصطناعي حرفي")
+
+
+class FollowupVersionPresentationTests(SimpleTestCase):
+    def test_only_saved_question_and_reply_rows_show_exact_evidence_versions(self):
+        stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        result = {
+            "public_ref": "FT-TEST",
+            "revision": 6,
+            "evidence_version": 4,
+            "clarification": None,
+            "answer": None,
+            "history": [
+                dict(kind=kind, label=kind, text=text, created_at=stamp, evidence_version=version)
+                for kind, text, version in (
+                    ("question", "Original & question", 1),
+                    ("clarification", "Team message", 1),
+                    ("followup", "First <reply>", 2),
+                    ("followup", "Later reply", 4),
+                )
+            ],
+            "attachments": [],
+            "attachments_enabled": False,
+        }
+        journey = services.journey(result)
+        page = render_to_string(
+            "requester_portal/portal.html",
+            {"result": result, **journey, "csrf_token": "synthetic-render-only"},
+        )
+        rows = re.findall(r'<article data-history-kind="([^"]+)">(.*?)</article>', page, re.S)
+        self.assertEqual(
+            [kind for kind, _ in rows], ["question", "clarification", "followup", "followup"]
+        )
+        for index, version in ((0, 1), (2, 2), (3, 4)):
+            with self.subTest(version=version):
+                self.assertIn(f"إصدار الوقائع {version}</p>", rows[index][1])
+        self.assertNotIn("إصدار الوقائع", rows[1][1])
+        self.assertIn("Original &amp; question", rows[0][1])
+        self.assertIn("First &lt;reply&gt;", rows[2][1])
+        self.assertEqual([r["evidence_version"] for r in journey["timeline"]], [1, 1, 2, 4])
 
 
 class ClarificationGuidancePresentationTests(SimpleTestCase):
