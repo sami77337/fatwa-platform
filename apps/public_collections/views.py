@@ -93,6 +93,9 @@ def index(request):
             {
                 "rows": filtered,
                 "topics": topics,
+                "topic_unavailable": bool(filters["topic"]) and not any(
+                    row["id"] == filters["topic"] for row in topics
+                ),
                 "filters": filters,
                 "kinds": services.KINDS.items(),
                 "featured_topics": [row for row in topics if row["featured"]],

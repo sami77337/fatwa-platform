@@ -5,12 +5,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
+from types import ModuleType
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 from django.db import IntegrityError, connections, transaction
-from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
-from django.urls import reverse
+from django.test import Client, RequestFactory, SimpleTestCase, TransactionTestCase, override_settings
+from django.test.html import Element, parse_html
+from django.urls import include, path, reverse
 from django.utils import timezone
 
 from apps.casework import services as cases
@@ -622,3 +624,92 @@ class CollectionArabicSearchTests(SimpleTestCase):
         page = self.page(q="\u064e\u0640", topic=self.rows[1]["id"])
         self.assertContains(page, f'data-collection="{self.rows[1]["id"]}"')
         self.assertNotContains(page, f'data-collection="{self.rows[0]["id"]}"')
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+    FATWA_PUBLIC_COLLECTIONS_ENABLED=True,
+)
+class CollectionTopicSelectionTests(SimpleTestCase):
+    """Guarded view/render with synthetic projected DTOs, no database use."""
+
+    topic_id = "11111111-1111-4111-8111-111111111111"
+    stale_id = "22222222-2222-4222-8222-222222222222"
+    unavailable_label = "موضوع غير متاح ضمن الخيارات الحالية"
+
+    def page(self, **filters):
+        isolated = ModuleType("collection_topic_selection_urls")
+        isolated.urlpatterns = [
+            path("library-preview/", include("apps.library_preview.routes")),
+            path("library-preview/knowledge/", include("apps.public_knowledge.routes")),
+            path("library-preview/collections/", include("apps.public_collections.routes")),
+        ]
+        with override_settings(
+            ROOT_URLCONF=isolated,
+            FATWA_LIBRARY_PREVIEW_POLICY=PreviewPolicy(
+                (), (), timezone.now() + timedelta(minutes=30), True
+            ),
+        ):
+            row = {
+                "id": self.topic_id, "kind": "TOPIC", "title": "موضوع تجريبي",
+                "kind_label": "topic", "introduction": "بحث تجريبي", "members": [],
+                "parent": None, "featured": False, "version": 1,
+                "url": reverse("public_collections:detail", args=[self.topic_id]),
+            }
+            request = RequestFactory().get(
+                reverse("public_collections:index"), filters,
+                REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1",
+            )
+            with patch.object(services, "public_projection", return_value=nullcontext([row])):
+                response = views.index(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+        return response
+
+    def controls(self, response):
+        def walk(node):
+            yield node
+            for child in node.children:
+                if isinstance(child, Element):
+                    yield from walk(child)
+
+        nodes = list(walk(parse_html(response.content.decode())))
+        select, = (node for node in nodes if node.name == "select" and
+                   dict(node.attributes).get("id") == "pc-topic")
+        options = [node for node in select.children if isinstance(node, Element)]
+        return [(dict(node.attributes), "".join(node.children)) for node in options], nodes
+
+    def test_stale_topic_is_neutrally_selected_and_other_filters_persist(self):
+        response = self.page(q="بحث", kind="TOPIC", topic=self.stale_id)
+        options, nodes = self.controls(response)
+        selected = [(attrs["value"], label) for attrs, label in options if "selected" in attrs]
+        self.assertEqual(selected, [(self.stale_id, self.unavailable_label)])
+        self.assertIn(({"value": self.topic_id}, "موضوع تجريبي"), options)
+        self.assertContains(response, 'id="pc-q" name="q" value="بحث"')
+        self.assertContains(response, 'value="TOPIC" selected')
+        self.assertNotContains(response, "data-collection=")
+        self.assertTrue(any(dict(node.attributes).get("role") == "status" for node in nodes))
+
+    def test_blank_valid_and_escaped_unavailable_topic_values(self):
+        for topic, expected in (
+            ("", []),
+            (self.topic_id, [(self.topic_id, "موضوع تجريبي")]),
+            ('"><x>&', [('"><x>&', self.unavailable_label)]),
+        ):
+            with self.subTest(topic=topic):
+                response = self.page(topic=topic)
+                options, _ = self.controls(response)
+                self.assertEqual(
+                    [(attrs["value"], label) for attrs, label in options if "selected" in attrs],
+                    expected,
+                )
+                if topic in ("", self.topic_id):
+                    self.assertNotContains(response, self.unavailable_label)
+                    self.assertContains(response, f'data-collection="{self.topic_id}"')
+                else:
+                    self.assertNotContains(response, "data-collection=")
+                    self.assertContains(response, '&quot;&gt;&lt;x&gt;&amp;')
+                    self.assertNotContains(response, '<x>')
