@@ -7,12 +7,16 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from django.test import Client, TransactionTestCase, override_settings
+from django.utils.html import escape
 
+from apps.answer_media.tests import audio_fixture
 from apps.casework import services as cases
 from apps.casework.models import AnswerRevision
+from apps.research_library.test_support import payload
 from tests.casework.test_http import hidden, post
 
-from . import editor
+from . import editor, sources
+from .boundary import scope
 from .models import CitationSet
 from .test_support import FEATURES, CitationFixture
 
@@ -142,6 +146,34 @@ class CitationHTTPTests(CitationFixture, TransactionTestCase):
         self.assertEqual(
             client.get(f"/casework/precise-citations/sources/{anchor.pk}/file/").status_code, 404
         )
+
+    def test_native_exact_audio_source_names_its_authorized_reference(self):
+        fixture = audio_fixture()
+        material = self.approve(
+            self.write(
+                payload=payload("AUDIO", title='Fabricated "recording" & source'),
+                file_bytes=fixture["raw"],
+                filename=fixture["filename"],
+                media_type=fixture["media_type"],
+            )
+        )
+        with scope(**self.common) as guard:
+            pin, projected = sources.select(
+                guard,
+                "LIBRARY:" + material["version_id"],
+                owner_case_id=self.common["case_id"],
+                location=sources.locator("TIME", 20, 80),
+            )
+        entry = self.selection()
+        entry["source"] = pin
+        row = self.save_citations(selections=[entry])
+        client, _ = self.login()
+        url = f"/casework/precise-citations/sources/{row['entries'][0]['id']}/"
+        page = client.get(url)
+        self.assertContains(page, f'aria-label="استماع المصدر: {escape(projected["reference"])}"')
+        self.assertContains(page, '<audio controls preload="metadata" src="file/#t=0.02,0.08"')
+        self.assertIn("no-store", page["Cache-Control"])
+        self.assertEqual(client.get(url + "file/").content, fixture["raw"])
 
     def test_signed_draft_cross_actor_and_csrf_replay_denied(self):
         client, home = self.login()
