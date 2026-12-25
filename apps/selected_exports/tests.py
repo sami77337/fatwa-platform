@@ -547,6 +547,50 @@ class ExportTests(ExportFixture, TransactionTestCase):
         preview = post(client, "/casework/staff/", fields)
         self.assertEqual(preview.status_code, 200, preview.content[:200])
         job = ExportJob.objects.get()
+        initial_scope = job.selection_sha256
+        initial_selection = job.selection
+        initial_events = ExportEvent.objects.count()
+        (initial_section,) = RenderedPage(preview.content.decode()).root.find(
+            "section", id="selected-export-job"
+        )
+        initial_codes = [node.text for node in initial_section.find("code")]
+        self.assertGreater(len(initial_codes), 1)
+        reopened_status = post(
+            client,
+            "/casework/staff/",
+            {
+                "action": "exports_job",
+                "case_ref": self.receipt["public_ref"],
+                "job_id": str(job.pk),
+            },
+        )
+        self.assertEqual(reopened_status.status_code, 200)
+        (status_section,) = RenderedPage(reopened_status.content.decode()).root.find(
+            "section", id="selected-export-job"
+        )
+        scope_forms = []
+        for form in status_section.find("form"):
+            form_fields = {
+                node.attrs["name"]: node.attrs["value"] for node in form.find("input")
+            }
+            if form_fields["action"] == "exports_preview":
+                scope_forms.append(form_fields)
+        self.assertEqual(len(scope_forms), 1)
+        (scope_fields,) = scope_forms
+        reopened_preview = post(client, "/casework/staff/", scope_fields)
+        self.assertEqual(reopened_preview.status_code, 200)
+        (reopened_section,) = RenderedPage(reopened_preview.content.decode()).root.find(
+            "section", id="selected-export-job"
+        )
+        self.assertEqual([node.text for node in reopened_section.find("code")], initial_codes)
+        self.assertIn(
+            "exports_queue",
+            [node.attrs["value"] for node in reopened_section.find("input", name="action")],
+        )
+        job.refresh_from_db()
+        self.assertEqual(job.selection_sha256, initial_scope)
+        self.assertEqual(job.selection, initial_selection)
+        self.assertEqual(ExportEvent.objects.count(), initial_events)
         queued = post(
             client,
             "/casework/staff/",
@@ -711,6 +755,59 @@ class ExportControlContextTests(SimpleTestCase):
         self.assertEqual(len(action_names), 11)
         ids = [node.attrs["id"] for node in page.find() if "id" in node.attrs]
         self.assertEqual(len(ids), len(set(ids)))
+
+    def test_prepared_jobs_can_reopen_the_existing_preview_without_changing_scope(self):
+        prepared = {
+            "id": "prepared-job",
+            "state": "PREPARED",
+            "can_queue": True,
+            "revision": 1,
+            "request_key": "synthetic-key",
+        }
+        states = ("FAILED", "PARTIAL", "QUEUED", "RUNNING", "READY", "CANCELLED", "EXPIRED")
+        other_jobs = [{**prepared, "id": state.lower(), "state": state} for state in states]
+        blocked = {**prepared, "id": "not-confirmable", "can_queue": False}
+        html = render_to_string(
+            "selected_exports/desk.html",
+            {
+                "case_ref": "synthetic-case",
+                "selected_job": prepared,
+                "jobs": [prepared, *other_jobs, blocked],
+                "csrf_token": "synthetic-csrf",
+            },
+        )
+        groups = RenderedPage(html).root.find("div", **{"class": "job-actions"})
+        self.assertEqual(len(groups), 10)
+        labels = set()
+        for position, group in enumerate(groups):
+            previews = []
+            for form in group.find("form"):
+                fields = {
+                    node.attrs["name"]: node.attrs["value"] for node in form.find("input")
+                }
+                if fields["action"] == "exports_preview":
+                    previews.append((form, fields))
+            if position not in (0, 1):
+                self.assertEqual(previews, [])
+                continue
+            self.assertEqual(len(previews), 1)
+            ((form, fields),) = previews
+            self.assertEqual(form.attrs, {"method": "post", "action": "/casework/staff/"})
+            self.assertEqual(
+                fields,
+                {
+                    "action": "exports_preview",
+                    "case_ref": "synthetic-case",
+                    "job_id": "prepared-job",
+                    "csrfmiddlewaretoken": "synthetic-csrf",
+                },
+            )
+            (button,) = form.find("button", type="submit")
+            label = button.attrs["aria-label"]
+            self.assertTrue(label.startswith(button.text.strip()))
+            self.assertIn(prepared["id"], label)
+            labels.add(label)
+        self.assertEqual(len(labels), 2)
 
     def test_selected_job_displays_its_own_format_and_requested_files_mode(self):
         for format_name in ("JSON", "CSV", "JSONL"):
