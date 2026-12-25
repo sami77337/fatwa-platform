@@ -1,11 +1,13 @@
 """Actual campaign forms for tree versions, case bindings and reviewed rollback."""
 
+import re
 import uuid
 from dataclasses import replace
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from django.test import Client, TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import Client, RequestFactory, SimpleTestCase, TransactionTestCase, override_settings
 
 from tests.casework.test_http import hidden, post
 
@@ -412,3 +414,57 @@ class DevelopmentTaxonomyHTTPTests(TaxonomyFixture, TransactionTestCase):
             response = self.action(client, page, version_id=source["id"])
         self.assertEqual(response.status_code, 409)
         self.assertEqual(CaseClassification.objects.count(), 1)
+
+
+class TaxonomySearchHandoffPresentationTests(SimpleTestCase):
+    def render_desk(self, *, state="APPROVE", search_available=True):
+        version = "00000000-0000-0000-0000-000000000001"
+        root = "00000000-0000-0000-0000-000000000002"
+        child = "00000000-0000-0000-0000-000000000003"
+        nodes = [
+            {"id": root, "name": "Synthetic root", "path": "Synthetic root"},
+            {"id": child, "name": "Synthetic child", "path": "Synthetic root / Synthetic child"},
+        ]
+        context = {
+            "result": {
+                "case_ref": "FT-2026-0123456789ABCDEF0123",
+                "selected": {"id": version, "number": 1, "state": state, "nodes": nodes}
+                if state is not None else None,
+            },
+            "draft": [],
+        }
+        request = RequestFactory().get("/casework/staff/")
+        with override_settings(FATWA_CANONICAL_SEARCH_ENABLED=search_available):
+            return render_to_string("development_taxonomy/desk.html", context, request=request)
+
+    def test_reviewed_outline_offers_exact_existing_search_form(self):
+        html = self.render_desk()
+        match = re.search(r'<form\b[^>]*id="dt-search-handoff"[^>]*>(.*?)</form>', html, re.S)
+        self.assertIsNotNone(match, "reviewed taxonomy search handoff missing")
+        form = match.group(0)
+        self.assertIn('method="post" action="/casework/staff/"', form)
+        self.assertEqual(
+            set(re.findall(r'\bname="([^"]+)"', form)),
+            {"action", "case_ref", "csrfmiddlewaretoken", "page", "mode", "kind", "scope",
+             "taxonomy_version", "taxonomy_node", "taxonomy_children", "query"},
+        )
+        for name, value in (
+            ("action", "cs_taxonomy_search"), ("page", "1"), ("mode", "FTS"), ("kind", "ALL"),
+            ("case_ref", "FT-2026-0123456789ABCDEF0123"),
+            ("taxonomy_version", "00000000-0000-0000-0000-000000000001"),
+        ):
+            self.assertIn(f'name="{name}" value="{value}"', form)
+        self.assertRegex(form, r'name="csrfmiddlewaretoken" value="[A-Za-z0-9]+"')
+        self.assertIn('name="query" maxlength="120" required', form)
+        for identifier, path in (
+            ("00000000-0000-0000-0000-000000000002", "Synthetic root"),
+            ("00000000-0000-0000-0000-000000000003", "Synthetic root / Synthetic child"),
+        ):
+            self.assertIn(f'<option value="{identifier}">{path}</option>', form)
+        self.assertIn('<select id="dt-search-node" name="taxonomy_node" required>', form)
+        self.assertIn('<option value="">', form)
+
+    def test_handoff_absent_without_an_enabled_search_and_reviewed_selection(self):
+        for state, enabled in (("DRAFT", True), ("REJECT", True), (None, True), ("APPROVE", False), ("APPROVE", 1)):
+            with self.subTest(state=state, search_available=enabled):
+                self.assertNotIn('id="dt-search-handoff"', self.render_desk(state=state, search_available=enabled))
