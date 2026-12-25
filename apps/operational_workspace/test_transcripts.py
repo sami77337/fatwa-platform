@@ -1,10 +1,12 @@
 """Actual editor roles, immutable sources, independent meaning review and late revocation."""
 
+import re
 from dataclasses import replace
 from unittest.mock import patch
 
 from django.conf import settings
-from django.test import Client, TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 
 from apps.case_organization import services as organization
 from apps.casework import services as cases
@@ -254,6 +256,22 @@ class OperationalTranscriptTests(TranscriptFixture, TransactionTestCase):
         self.assertEqual(response.status_code, 303)
         return client, client.get(BASE)
 
+    def test_native_transcript_history_links_to_its_exact_recording(self):
+        self.save_transcript()
+        self.save_transcript(text=TEXT + " Second version.")
+        before = self.state()
+        client, page = self.login()
+        page = post(
+            client,
+            BASE,
+            {"action": "transcript_editor", "case_ref": self.target["public_ref"]},
+            page,
+        )
+        target = f"ops-transcript-part-{self.part.pk}"
+        self.assertContains(page, f'id="{target}"', count=1)
+        self.assertContains(page, f'<a href="#{target}">التسجيل {self.part.ordinal}</a>', count=2)
+        self.assertEqual(self.state(), before)
+
     def test_native_csrf_editor_form_exact_audio_and_render_revocation(self):
         client, page = self.login()
         page = post(
@@ -313,3 +331,42 @@ class OperationalTranscriptTests(TranscriptFixture, TransactionTestCase):
         self.assertEqual(response.status_code, 409)
         self.assertNotIn(TEXT.encode(), response.content)
         self.assertEqual(self.state(), before)
+
+
+class TranscriptHistoryPresentationTests(SimpleTestCase):
+    def test_history_distinguishes_version_numbers_across_exact_recordings(self):
+        parts = [
+            {"id": "recording-a", "ordinal": 2, "duration_ms": 300},
+            {"id": "recording-b", "ordinal": 5, "duration_ms": 400},
+        ]
+        rows = [
+            {"id": row_id, "part_id": part_id, "number": version, "text": text}
+            for row_id, part_id, version, text in (
+                ("history-a1", "recording-a", 1, "First original"),
+                ("history-a2", "recording-a", 2, "First revised"),
+                ("history-b1", "recording-b", 1, "Second original"),
+            )
+        ]
+        page = render_to_string(
+            "operational_workspace/transcripts.html",
+            {"editor": {"public_ref": "FT-TEST", "parts": parts, "transcripts": rows}},
+        )
+        for part in parts:
+            with self.subTest(source=part["id"]):
+                self.assertIn(f'id="ops-transcript-part-{part["id"]}"', page)
+        ordinals = {part["id"]: part["ordinal"] for part in parts}
+        for row in rows:
+            with self.subTest(history=row["id"]):
+                (article,) = re.findall(
+                    rf'<article data-transcript="{row["id"]}">(.*?)</article>', page, re.S
+                )
+                self.assertIn(row["text"], article)
+                self.assertIn(
+                    f'<a href="#ops-transcript-part-{row["part_id"]}">'
+                    f"التسجيل {ordinals[row['part_id']]}</a>",
+                    article,
+                )
+                self.assertIn(
+                    f"نسخة التفريغ {row['number']}",
+                    article,
+                )
