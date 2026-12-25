@@ -4,7 +4,8 @@ import re
 from html import unescape
 from unittest.mock import patch
 
-from django.test import Client, TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 
 from apps.casework.models import AnswerRevision, CaseEvent
 from tests.casework.test_http import hidden, post
@@ -146,3 +147,76 @@ class CanonicalSearchHTTPTests(SearchFixture, TransactionTestCase):
         self.assertEqual(denied.status_code, 409)
         self.assertFalse(SearchGeneration.objects.exists())
         self.assertFalse(SearchDocument.objects.exists())
+
+
+class CanonicalPaginationPresentationTests(SimpleTestCase):
+    def render_page(self, *, total, rows=(), page=8, taxonomy=None):
+        values = {
+            "query": "سؤال <x>",
+            "mode": "FTS",
+            "kind": "ANSWER",
+            "scope": "SCOPED",
+            "page": page,
+        }
+        return render_to_string(
+            "canonical_search/desk.html",
+            {
+                "desk": {"case_ref": "case-example"},
+                "values": values,
+                "result": {
+                    "total": total,
+                    "results": rows,
+                    "page": page,
+                    "mode": "FTS",
+                    "has_previous": page > 1,
+                    "has_next": False,
+                    "taxonomy": taxonomy,
+                },
+            },
+        )
+
+    def test_empty_late_page_keeps_query_and_filters_when_returning_to_first_page(self):
+        taxonomy = {"version_id": "version-example", "node_id": "node-example", "children": True}
+        for active_taxonomy in (None, taxonomy):
+            with self.subTest(taxonomy=bool(active_taxonomy)):
+                html = self.render_page(total=1, taxonomy=active_taxonomy)
+                self.assertNotIn(
+                    "لا توجد مطابقة",
+                    html,
+                )
+                form = re.search(
+                    r'<form\b[^>]*\bid="canonical-first-page"[^>]*>(.*?)</form>', html, re.S
+                )
+                self.assertIsNotNone(form)
+                self.assertIn('role="status"', html)
+                self.assertIn(
+                    "توجد نتائج مطابقة",
+                    html,
+                )
+                fields = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', form.group(1)))
+                self.assertEqual(fields["page"], "1")
+                self.assertEqual(fields["query"], "سؤال &lt;x&gt;")
+                self.assertEqual(
+                    (fields["mode"], fields["kind"], fields["scope"]), ("FTS", "ANSWER", "SCOPED")
+                )
+                self.assertEqual(fields["case_ref"], "case-example")
+                self.assertEqual(
+                    fields["action"], "cs_taxonomy_search" if active_taxonomy else "cs_search"
+                )
+                if active_taxonomy:
+                    self.assertEqual(fields["taxonomy_version"], "version-example")
+                    self.assertEqual(fields["taxonomy_node"], "node-example")
+                    self.assertEqual(fields["taxonomy_children"], "1")
+                else:
+                    self.assertNotIn("taxonomy_version", fields)
+
+    def test_zero_matches_and_nonempty_page_do_not_offer_stale_page_reset(self):
+        empty = self.render_page(total=0, page=1)
+        self.assertIn("لا توجد مطابقة", empty)
+        self.assertNotIn('id="canonical-first-page"', empty)
+        found = self.render_page(
+            total=41, page=3, rows=({"label": "Synthetic result", "kind": "ANSWER"},)
+        )
+        self.assertIn("Synthetic result", found)
+        self.assertNotIn('id="canonical-first-page"', found)
+        self.assertIn('name="page" value="2"', found)
