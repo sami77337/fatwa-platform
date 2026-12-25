@@ -4,11 +4,14 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
+from types import ModuleType
 from unittest.mock import patch
 from xml.etree import ElementTree
 
 from django.db import IntegrityError, connections, transaction
-from django.test import Client, TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
+from django.urls import include, path
 
 from apps.casework import services as cases
 from apps.casework.models import AnswerRevision, CaseEvent
@@ -655,3 +658,71 @@ class RecoverySupportTests(TransactionTestCase):
         self.assertEqual(proof["nonempty_tables"], 3)
         self.assertTrue(proof["missing_authority_denied"])
         self.assertTrue(proof["missing_identity_denied"])
+
+
+class PublicationSectionNavigationTests(SimpleTestCase):
+    def render_page(self, *, populated, missing_translation=False, language="ar"):
+        isolated = ModuleType("publication_section_navigation_urls")
+        isolated.urlpatterns = [path("library-preview/", include("apps.library_preview.routes"))]
+        body = "Synthetic long answer. " * 300
+        topic = {"title": "Synthetic topic", "url": "/synthetic/topic/"}
+        reference = {"heading_title": "Synthetic chapter", "work_title": "Synthetic work",
+                     "edition_title": "Synthetic edition", "printed_part": 2, "printed_page": 19,
+                     "url": "/synthetic/source/"}
+        context = {
+            "edition": {"title": "Synthetic publication", "body": body, "language": language,
+                        "source_version": 1, "question": "Synthetic question" if populated else "",
+                        "topics": [topic] if populated else [],
+                        "references": [reference] if populated else []},
+            "related": [{"label": "Synthetic relation", "title": "Related synthetic answer",
+                         "url": "/synthetic/related/"}] if populated else [],
+            "lessons": [{"title": "Synthetic lesson", "url": "/synthetic/lesson/"}] if populated else [],
+            "missing_translation": missing_translation,
+            "original_url": "/synthetic/original/",
+            "recordings_url": "/synthetic/recording/" if populated else "",
+            "reader_tools_url": "/synthetic/reader/" if populated else "",
+        }
+        with override_settings(ROOT_URLCONF=isolated):
+            return render_to_string("public_knowledge/publication.html", context), body
+
+    def test_long_answer_has_focusable_jumps_to_projected_sections(self):
+        html, body = self.render_page(populated=True)
+        nav = '<nav aria-label="الانتقال بين أقسام المادة">'
+        self.assertIn(nav, html)
+        nav_start = html.index(nav)
+        nav_end = html.index('</nav>', nav_start)
+        navigation = html[nav_start:nav_end]
+        for identifier in ("public-question", "public-answer", "public-topics", "public-references",
+                           "public-related", "public-lessons"):
+            with self.subTest(section=identifier):
+                self.assertIn(f'href="#{identifier}"', navigation)
+                self.assertEqual(html.count(f'id="{identifier}"'), 1)
+                self.assertIn(f'id="{identifier}" tabindex="-1"', html)
+        self.assertLess(nav_end, html.index(body.rstrip()))
+        for url in ("/synthetic/topic/", "/synthetic/source/", "/synthetic/related/",
+                    "/synthetic/lesson/", "/synthetic/recording/", "/synthetic/reader/"):
+            self.assertIn(f'href="{url}"', html)
+        self.assertIn("Synthetic question", html)
+
+    def test_optional_sections_do_not_create_dead_jumps_or_unavailable_links(self):
+        html, body = self.render_page(populated=False, missing_translation=True)
+        for identifier in ("public-question", "public-topics"):
+            with self.subTest(section=identifier):
+                self.assertNotIn(f'href="#{identifier}"', html)
+                self.assertNotIn(f'id="{identifier}"', html)
+        for identifier in ("public-answer", "public-references", "public-related", "public-lessons"):
+            with self.subTest(section=identifier):
+                self.assertIn(f'href="#{identifier}"', html)
+                self.assertIn(f'id="{identifier}" tabindex="-1"', html)
+        self.assertIn(body.rstrip(), html)
+        self.assertIn("لا توجد ترجمة مراجعة ومصرح بها", html)
+        self.assertNotIn("/synthetic/", html)
+
+    def test_reviewed_translation_keeps_original_link_and_answer_fragment(self):
+        html, body = self.render_page(populated=True, language="en")
+        self.assertIn('lang="en" dir="auto"', html)
+        self.assertIn('href="/synthetic/original/"', html)
+        self.assertIn('href="#public-answer"', html)
+        self.assertIn('id="public-answer" tabindex="-1"', html)
+        self.assertIn(body.rstrip(), html)
+        self.assertNotIn("لا توجد ترجمة مراجعة ومصرح بها", html)
