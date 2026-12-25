@@ -385,6 +385,34 @@ class TeachingCatalogSearchTests(SimpleTestCase):
         self.assertContains(scholar, f'href="{self.scholar_url}"')
         self.assertNotContains(scholar, "درس الصيام")
 
+    def test_series_teacher_label_matches_normalized_query_without_expanding_lesson_attribution(self):
+        from django.template.loader import render_to_string
+
+        teacher = "\u0623\u064e\u062d\u0652\u0645\u064e\u062f \u0627\u0644\u0645\u062f\u0631\u0633"
+        query = "\u0627\u062d\u0645\u062f \u0627\u0644\u0645\u062f\u0631\u0633"
+        self.dto["series"][0]["teacher_labels"] = [teacher]
+        self.dto["series"][1]["teacher_labels"] = ["Unrelated teacher"]
+        self.dto["lessons"][0]["lesson"] = {"scholars": [{"name": teacher}]}
+        result = views._catalog_search(self.dto, query)
+        self.assertTrue(result["search_active"])
+        self.assertTrue(result["has_matches"])
+        self.assertEqual(result["query"], query)
+        self.assertEqual(result["series"], [self.dto["series"][0]])
+        self.assertEqual(result["series"][0]["teacher_labels"], [teacher])
+        self.assertEqual(result["lessons"], [])
+        self.assertEqual(result["scholars"], self.dto["scholars"])
+        html = render_to_string("public_teaching/catalog.html", result)
+        self.assertIn(f'href="{self.series_url}"', html)
+        self.assertNotIn(self.dto["series"][1]["url"], html)
+        self.assertNotIn(self.lesson_url, html)
+        self.dto["scholars"] = []
+        only_series = views._catalog_search(self.dto, query)
+        self.assertTrue(only_series["has_matches"])
+        self.assertEqual(only_series["series"], [self.dto["series"][0]])
+        self.assertEqual(only_series["scholars"], [])
+        self.assertEqual(views._catalog_search(self.dto, "")["series"], self.dto["series"])
+        self.assertEqual(views._catalog_search(self.dto, "\u064e")["series"], self.dto["series"])
+
     def test_no_match_shows_query_empty_state_and_clear_link(self):
         page = self.catalog_page("موضوع غير موجود")
         self.assertContains(page, "لا توجد مواد مطابقة لهذا البحث")

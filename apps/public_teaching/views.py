@@ -199,6 +199,13 @@ def _catalog_search(rows, query):
         kind: [
             row for row in rows[kind]
             if any(needle in normalize_editorial_search(row[key]) for key in keys)
+            or (
+                kind == "series"
+                and any(
+                    needle in normalize_editorial_search(label)
+                    for label in row.get("teacher_labels", ())
+                )
+            )
         ]
         for kind, keys in fields.items()
     }
