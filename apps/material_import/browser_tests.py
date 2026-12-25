@@ -166,6 +166,14 @@ class MaterialImportBrowserTests(fixtures.ImportFixture, LiveServerTestCase):
                 self.submit(page, "mi_plan")
                 self.assertEqual(self.sync(lambda: LibraryVersion.objects.count()), 0)
                 self.assertEqual(page.locator("#import-review-form").count(), 0)
+                recorded = page.locator('#import-plan .import-row dt:text-is("recorded_text") + dd')
+                self.assertEqual(recorded.count(), 1)
+                self.assertEqual(
+                    recorded.evaluate("el => getComputedStyle(el).whiteSpace"), "pre-wrap"
+                )
+                self.assertEqual(
+                    recorded.text_content(), source[0]["recorded_text"].replace("\r\n", "\n")
+                )
                 self.capture(page, "exact-plan")
                 review_page = self.login(reviewer, "synthetic-reviewer-credential-32-characters")
                 self.submit(review_page, "mi_batch")
