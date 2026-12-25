@@ -98,7 +98,9 @@ def index(request):
                 ),
                 "filters": filters,
                 "kinds": services.KINDS.items(),
-                "featured_topics": [row for row in topics if row["featured"]],
+                "featured_topics": [
+                    row for row in filtered if row["kind"] == "TOPIC" and row["featured"]
+                ],
                 "groups": groups.items(),
                 "question_enabled": question_enabled(),
                 "teaching_url": teaching_catalog_url(),

@@ -535,10 +535,11 @@ class CollectionTests(CollectionFixture, TransactionTestCase):
         )
         self.assertContains(response, "&lt;script&gt;")
         self.assertNotContains(response, "<script>")
-        self.assertContains(
-            self.client.get("/library-preview/collections/", {"q": "كلمة غير موجودة"}),
-            "لا توجد صفحات منتقاة",
-        )
+        self.assertContains(response, f'href="{self.collection_url(row)}"', count=2)
+        empty = self.client.get("/library-preview/collections/", {"q": "كلمة غير موجودة"})
+        self.assertContains(empty, "لا توجد صفحات منتقاة")
+        self.assertNotContains(empty, f'href="{self.collection_url(row)}"')
+        self.assertContains(empty, f'value="{row["public_id"]}"')
         self.assertEqual(
             self.client.get("/library-preview/collections/", {"unknown": "value"}).status_code, 400
         )
@@ -640,7 +641,7 @@ class CollectionTopicSelectionTests(SimpleTestCase):
     stale_id = "22222222-2222-4222-8222-222222222222"
     unavailable_label = "موضوع غير متاح ضمن الخيارات الحالية"
 
-    def page(self, **filters):
+    def page(self, *, include_featured=False, **filters):
         isolated = ModuleType("collection_topic_selection_urls")
         isolated.urlpatterns = [
             path("library-preview/", include("apps.library_preview.routes")),
@@ -659,15 +660,45 @@ class CollectionTopicSelectionTests(SimpleTestCase):
                 "parent": None, "featured": False, "version": 1,
                 "url": reverse("public_collections:detail", args=[self.topic_id]),
             }
+            rows = [row]
+            if include_featured:
+                row["featured"] = True
+                other_id = "33333333-3333-4333-8333-333333333333"
+                rows.append({
+                    **row, "id": other_id, "title": "other synthetic topic",
+                    "url": reverse("public_collections:detail", args=[other_id]),
+                })
             request = RequestFactory().get(
                 reverse("public_collections:index"), filters,
                 REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1",
             )
-            with patch.object(services, "public_projection", return_value=nullcontext([row])):
+            with patch.object(services, "public_projection", return_value=nullcontext(rows)):
                 response = views.index(request)
         self.assertEqual(response.status_code, 200)
         self.assertIn("no-store", response["Cache-Control"])
         return response
+
+    def test_featured_topic_links_respect_current_query_and_filters(self):
+        # Keep all selectable topic choices, but featured result links must
+        # not contradict the filtered page results or the empty state.
+        other_id = "33333333-3333-4333-8333-333333333333"
+        target_href = f'href="/library-preview/collections/items/{self.topic_id}/"'
+        unrelated_href = f'href="/library-preview/collections/items/{other_id}/"'
+        cases = (
+            ({}, 2, 2),
+            ({"q": "other synthetic topic"}, 0, 2),
+            ({"kind": "COLLECTION"}, 0, 0),
+            ({"topic": self.topic_id}, 2, 0),
+            ({"q": "not in any synthetic topic"}, 0, 0),
+            ({"topic": self.stale_id}, 0, 0),
+        )
+        for filters, target_count, unrelated_count in cases:
+            with self.subTest(filters=filters):
+                response = self.page(include_featured=True, **filters)
+                self.assertContains(response, target_href, count=target_count)
+                self.assertContains(response, unrelated_href, count=unrelated_count)
+                self.assertContains(response, f'value="{self.topic_id}"')
+                self.assertContains(response, f'value="{other_id}"')
 
     def controls(self, response):
         def walk(node):
