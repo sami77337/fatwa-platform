@@ -1,0 +1,22 @@
+<ul class="heading-list">
+{% for item in results.items %}
+  <li id="heading-row-{{ item.id }}" tabindex="-1">
+  {% if item.children_count %}
+    <details hx-get="{% url 'branch' item.id %}{{ detail_query }}" hx-trigger="toggle once" hx-target="#branch-{{ edition.id }}-{{ item.id }}" hx-swap="innerHTML">
+      <summary{% if item.id == anchor_id %} aria-current="location"{% endif %}>{{ item.title }} <span class="child-count">({{ item.children_count }} عنوانًا فرعيًا)</span>{% if item.id == anchor_id %} — العنوان المحدد في المسار{% endif %}</summary>
+      <p><a href="{% url 'heading' item.id %}{{ detail_query }}">تفاصيل العنوان ومساره</a></p>
+      <div id="branch-{{ edition.id }}-{{ item.id }}" class="branch-contents" aria-live="polite">
+        <a href="{% url 'heading' item.id %}{{ detail_query }}">عرض العناوين الفرعية</a>
+      </div>
+    </details>
+  {% else %}<a href="{% url 'heading' item.id %}{{ detail_query }}"{% if item.id == anchor_id %} aria-current="location"{% endif %}>{{ item.title }}{% if item.id == anchor_id %} — العنوان المحدد في المسار{% endif %}</a>{% endif %}
+    <small>الجزء: {{ item.part }}، الصفحة المطبوعة: {{ item.page }}</small>
+  </li>
+{% empty %}<li>{% if page_empty %}لا توجد عناوين في هذه الصفحة. <a href="{{ first_page_url }}">العودة إلى الصفحة الأولى</a>{% elif node %}لا توجد عناوين فرعية في هذه القائمة.{% elif searching or query %}لم نعثر على عناوين تطابق البحث.{% else %}لا توجد عناوين فرعية في هذه القائمة.{% endif %}</li>{% endfor %}
+</ul>
+{% if previous_offset != None or results.next_offset != None %}
+<nav aria-label="صفحات القائمة">
+  {% if previous_offset != None %}<a href="{{ pagination_url }}?edition={{ edition.id }}{% if basic %}&amp;basic=1{% endif %}&amp;limit={{ results.limit }}&amp;offset={{ previous_offset }}{% if node and search_offset != None %}&amp;search_offset={{ search_offset }}{% endif %}{% if searching or query %}&amp;q={{ query|urlencode }}&amp;mode={{ mode }}{% if depth %}&amp;depth={{ depth }}{% endif %}{% if has_children %}&amp;has_children={{ has_children }}{% endif %}{% if root %}&amp;root={{ root }}{% endif %}{% endif %}">السابق</a>{% endif %}
+  {% if results.next_offset != None %}<a href="{{ pagination_url }}?edition={{ edition.id }}{% if basic %}&amp;basic=1{% endif %}&amp;limit={{ results.limit }}&amp;offset={{ results.next_offset }}{% if node and search_offset != None %}&amp;search_offset={{ search_offset }}{% endif %}{% if searching or query %}&amp;q={{ query|urlencode }}&amp;mode={{ mode }}{% if depth %}&amp;depth={{ depth }}{% endif %}{% if has_children %}&amp;has_children={{ has_children }}{% endif %}{% if root %}&amp;root={{ root }}{% endif %}{% endif %}">التالي</a>{% endif %}
+</nav>
+{% endif %}

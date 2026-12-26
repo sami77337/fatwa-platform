@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>مراجعة نسخة السؤال</title>
+  <link rel="stylesheet" href="/dev/editorial-workbench/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">انتقل إلى السؤال</a>
+<header class="site-header">
+  <div class="shell">
+    <p class="eyebrow">بيئة تطوير محلية · سؤال اصطناعي · هوية مراجع تدريبية</p>
+    <h1>مراجعة نسخة السؤال</h1>
+  </div>
+</header>
+<main class="shell" id="main" tabindex="-1">
+  {% if message %}<p class="notice" role="alert">{{ message }}</p>{% endif %}
+  {% if current_count %}
+  <p>القضية <bdi>{{ case_key }}</bdi> · لقطة الاستلام رقم {{ revision }} · سجل السؤال حتى الحدث {{ current_count }}</p>
+  <nav class="section-nav" aria-label="أقسام القضية">
+    <a href="{% url 'author_queue' %}">قائمة عمل القضايا</a>
+    <a href="{% url 'answer_history' %}">نسخ مسودة الجواب{% if answer_revision %} ({{ answer_revision }}){% endif %}</a>
+    {% if answer_revision %}<a href="{% url 'draft_notes' %}">مراجعة المسودة وطلب تعديلها</a>{% endif %}
+    <a href="#text-heading">نص السؤال</a>
+    <a href="#clarification-thread">الاستيضاحات والردود</a>
+    <a href="#history-heading">تاريخ السؤال</a>
+  </nav>
+  <section class="panel" aria-labelledby="review-state">
+    <h2 id="review-state">حالة القراءة</h2>
+    <p class="notice" role="status" id="reading-status" data-state="{{ review_state }}">
+      {% if has_new_reply %}
+      ورد ردّ جديد على الاستيضاح منذ آخر قراءة. <a href="#clarification-thread">اقرأ الردّ على الاستيضاح</a>.
+      {% if reviewed_count and reviewed_count < current_count %}وتحدّث نصّ المصدر أيضًا. <a href="#event-{{ reviewed_count|add:'1' }}">انتقل إلى أول تحديث في السؤال</a>.{% endif %}
+      {% if review_state == "draft_changed" %}تغيّرت لقطة الاستلام أيضًا منذ آخر قراءة.{% endif %}
+      {% elif review_state == "current" %}سُجّلت قراءة هذه النسخة من السؤال{% if thread %} والردود المتاحة{% endif %}، ورُبطت بلقطة الاستلام رقم {{ revision }}.
+      {% elif review_state == "changed" %}وصل تحديث للسؤال بعد آخر قراءة مسجّلة. شملت القراءة السابقة الأحداث حتى الرقم {{ reviewed_count }}.
+      <a href="#event-{{ reviewed_count|add:'1' }}">انتقل إلى أول تحديث جديد</a>
+      {% elif review_state == "draft_changed" %}تغيّرت لقطة الاستلام منذ آخر قراءة مسجّلة. راجع نص السؤال قبل تسجيل قراءة ترتبط بالمسودة الحالية.
+      {% else %}لم تُسجّل قراءة هذه النسخة بعد.{% endif %}
+    </p>
+    {% if recorded_at %}<p>سجّل المراجع التجريبي آخر قراءة في <time datetime="{{ recorded_at|date:'c' }}">{{ recorded_at|date:"Y-m-d H:i" }}</time> بتوقيت عمّان.</p>{% endif %}
+  </section>
+  {% if reading_diff %}
+  <section class="panel" aria-labelledby="reading-diff-heading" data-diff="{{ reading_diff.kind }}">
+    <h2 id="reading-diff-heading">ما تغيّر منذ آخر قراءة</h2>
+    <p>المقارنة بين نص السؤال عند الحدث {{ reading_diff.baseline_count }} ونصّه عند الحدث {{ current_count }}.</p>
+    {% if reading_diff.kind == "same" %}
+    <p>وردت أحداث جديدة، والنص الحالي يطابق النص الذي قرأته سابقًا. راجع <a href="#history-heading">تاريخ السؤال</a> وسجّل قراءة هذه النسخة.</p>
+    {% elif reading_diff.kind == "omitted" %}
+    <p>لتتبّع التغييرات، قارن النصوص الكاملة في <a href="#history-heading">تاريخ السؤال</a>.</p>
+    {% else %}
+    {% if reading_diff.kind == "deleted" %}<p>حُذفت الرسالة بعد قراءتك السابقة.</p>
+    {% elif reading_diff.kind == "restored" %}<p>عاد نص السؤال إلى الصيغة التي وردت عند الاستلام.</p>{% endif %}
+    {% if reading_diff.segments %}
+    <p class="legend" id="reading-diff-legend"><span><del>المحذوف</del> مشطوب</span><span><ins>المضاف</ins> تحته خط</span></p>
+    <pre class="exact-text" dir="auto" aria-describedby="reading-diff-legend" id="reading-diff-text"><bdi dir="auto">{% for segment in reading_diff.segments %}{% if segment.kind == "removed" %}<del>{{ segment.text }}</del>{% elif segment.kind == "added" %}<ins>{{ segment.text }}</ins>{% else %}{{ segment.text }}{% endif %}{% endfor %}</bdi></pre>
+    {% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
+  <section class="panel" aria-labelledby="text-heading">
+    <h2 id="text-heading">نص السؤال</h2>
+    <p>{{ source_status }}</p>
+    <div class="comparison-grid">
+      <div>
+        <h3>النص عند الاستلام</h3>
+        <pre id="original-question" class="exact-text" dir="auto">{{ original }}</pre>
+      </div>
+      <div>
+        <h3>النص بعد آخر تحديث</h3>
+        {% if latest != None %}<pre id="latest-question" class="exact-text" dir="auto">{{ latest }}</pre>
+        {% else %}<p id="latest-question">حُذفت الرسالة من المصدر. يمكنك قراءة نصها عند الاستلام وتتبع تصحيحاتها أدناه.</p>{% endif %}
+      </div>
+    </div>
+  </section>
+  <section class="panel" aria-labelledby="clarification-thread">
+    <h2 id="clarification-thread">الاستيضاحات والردود</h2>
+    {% if waiting %}<p class="notice" role="status" id="clarification-waiting">بانتظار الردّ على آخر طلب استيضاح.</p>{% endif %}
+    {% if thread %}
+    <ol class="timeline">
+      {% for entry in thread %}<li id="clarification-{{ entry.number }}">
+        <strong>{% if entry.kind == "request" %}طلب استيضاح{% elif entry.from_requester %}ردّ من صفحة صاحب السؤال{% else %}ردّ تدريبي أدخله المشغّل{% endif %}</strong>
+        · <time datetime="{{ entry.recorded_at|date:'c' }}">{{ entry.recorded_at|date:"Y-m-d H:i" }}</time> بتوقيت عمّان
+        · <a href="#event-{{ entry.source_count }}">نسخة السؤال عند الحدث {{ entry.source_count }}</a>
+        {% if entry.reply_reference %} · مرجع الردّ <bdi dir="ltr">{{ entry.reply_reference }}</bdi>{% endif %}
+        <pre class="exact-text" dir="auto">{{ entry.exact }}</pre>
+        {% if entry.kind == "reply" %}
+        <p>{% if entry.unread %}ينتظر هذا الردّ تسجيل قراءة المراجع.{% else %}سجّل المراجع قراءة هذا الردّ.{% endif %}</p>
+        {% endif %}
+      </li>{% endfor %}
+    </ol>
+    {% else %}<p>لا توجد استيضاحات مسجّلة لهذه القضية.</p>{% endif %}
+
+    {% if waiting %}
+    <section aria-labelledby="reply-access-heading">
+      <h3 id="reply-access-heading">إتاحة الردّ لصاحب السؤال</h3>
+      {% if grant_active %}
+      <p>رمز الردّ سارٍ حتى <time datetime="{{ grant_expires_at|date:'c' }}">{{ grant_expires_at|date:"Y-m-d H:i" }}</time> بتوقيت عمّان. يفتح هذا الرمز طلب الاستيضاح الحالي فقط.</p>
+      {% elif can_issue_code %}
+      <p>أصدر رمزًا مؤقتًا يتيح لصاحب السؤال فتح هذا الطلب وإضافة ردّ واحد.</p>
+      {% else %}
+      <p>راجع آخر تحديث للقضية وسجّل قراءتك قبل إصدار رمز الردّ.</p>
+      {% endif %}
+      {% if issued_code and grant_active %}
+      <label for="issued-reply-code">رمز الردّ لهذا الطلب</label>
+      <input id="issued-reply-code" value="{{ issued_code }}" dir="ltr" readonly autocomplete="off" spellcheck="false" aria-describedby="issued-reply-help">
+      <p id="issued-reply-help">انسخ الرمز الآن. في تجربة صاحب السؤال، افتح <a href="{{ reply_portal_url }}">صفحة الردّ</a> وأدخل هذا الرمز.</p>
+      {% elif grant_active %}
+      <p><a href="{{ reply_portal_url }}">فتح صفحة الردّ لصاحب السؤال</a></p>
+      {% endif %}
+      {% if can_issue_code or grant_active %}
+      <form method="post" id="reply-code-form">
+        {% csrf_token %}
+        <input type="hidden" name="count" value="{{ current_count }}">
+        <input type="hidden" name="source_digest" value="{{ source_digest }}">
+        <input type="hidden" name="draft_digest" value="{{ draft_digest }}">
+        <input type="hidden" name="thread_digest" value="{{ thread_digest }}">
+        <input type="hidden" name="reply_digest" value="{{ reply_digest }}">
+        <input type="hidden" name="grant_revision" value="{{ grant_revision }}">
+        {% if can_issue_code %}<button type="submit" name="action" value="issue_reply_code">{% if grant_active %}استبدال الرمز الحالي برمز جديد{% else %}إصدار رمز الردّ{% endif %}</button>{% endif %}
+        {% if grant_active %}<button type="submit" name="action" value="revoke_reply_code">إلغاء رمز الردّ الحالي</button>{% endif %}
+      </form>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if can_request or can_reply %}
+    {% if can_reply %}<details{% if reply_value %} open{% endif %}><summary>محاكاة ردّ من مكتب المراجع</summary>{% else %}<h3>طلب استيضاح جديد</h3>{% endif %}
+    <form method="post" id="{% if can_request %}clarification-request-form{% else %}clarification-reply-form{% endif %}">
+      {% csrf_token %}
+      <input type="hidden" name="count" value="{{ current_count }}">
+      <input type="hidden" name="source_digest" value="{{ source_digest }}">
+      <input type="hidden" name="draft_digest" value="{{ draft_digest }}">
+      <input type="hidden" name="thread_digest" value="{{ thread_digest }}">
+      <input type="hidden" name="reply_digest" value="{{ reply_digest }}">
+      {% if can_request %}
+      <input type="hidden" name="action" value="request_clarification">
+      <label for="clarification-prompt">ما المعلومة التي تحتاج إلى توضيح؟</label>
+      <p id="clarification-help">اكتب سؤالك للمثال التدريبي في حدود 500 حرف. يُحفظ الطلب داخل هذه القضية.</p>
+      <textarea id="clarification-prompt" name="prompt" rows="3" cols="24" maxlength="500" required dir="auto" aria-describedby="clarification-help">{{ prompt_value }}</textarea>
+      {% else %}
+      <input type="hidden" name="action" value="simulate_reply">
+      <p id="reply-help">لمحاكاة وصول توضيح من السائل، اختر أحد الأمثلة أو اكتب ردًّا من عندك ببيانات اصطناعية. استخدم خانة واحدة فقط.</p>
+      <label for="clarification-reply">مثال جاهز</label>
+      <select id="clarification-reply" name="reply_key" aria-describedby="reply-help">
+        <option value="">اختر مثالًا</option>
+        {% for key,text in reply_options.items %}<option value="{{ key }}">{{ text }}</option>{% endfor %}
+      </select>
+      <p><label for="clarification-reply-text">ردّ تدريبي بصياغتك (حتى 500 حرف)</label><br>
+      <textarea id="clarification-reply-text" name="reply_text" rows="3" cols="24" maxlength="500" dir="auto" aria-describedby="reply-help">{{ reply_value }}</textarea></p>
+      {% endif %}
+      <button type="submit">{% if can_request %}حفظ طلب الاستيضاح{% else %}إضافة الردّ التجريبي{% endif %}</button>
+    </form>
+    {% if can_reply %}</details>{% endif %}
+    {% elif can_ack and not waiting %}
+      {% if review_state != "current" or has_new_reply %}<p>لتسجيل طلب استيضاح، <a href="#record-heading">سجّل قراءة النسخة الحالية</a> أولًا.</p>{% endif %}
+    {% endif %}
+    {% if thread_full %}<p>اكتملت سعة الاستيضاحات لهذه القضية التدريبية. يظل سجلّها متاحًا للقراءة.</p>{% endif %}
+    {% if detached_reply %}
+    <h3>نص الردّ غير المحفوظ</h3>
+    <p>يمكنك نسخ الردّ قبل متابعة المراجعة.</p>
+    <pre class="exact-text" dir="auto"><bdi>{{ detached_reply }}</bdi></pre>
+    {% endif %}
+    {% if prompt_value and not can_request %}
+    <h3>نص الطلب غير المحفوظ</h3>
+    <p>{% if not waiting and not thread_full %}عند تسجيل قراءة التحديث، يعود النص إلى حقل الاستيضاح لتراجعه قبل حفظه.{% else %}يمكنك نسخ النص قبل متابعة المراجعة.{% endif %}</p>
+    <pre class="exact-text" dir="auto"><bdi>{{ prompt_value }}</bdi></pre>
+    {% endif %}
+  </section>
+  <section class="panel" aria-labelledby="history-heading">
+    <h2 id="history-heading">تاريخ السؤال</h2>
+    <ol class="timeline">
+      {% for event in events %}<li id="event-{{ event.number }}">
+        <strong>{{ event.label }}</strong>
+        {% if event.is_new and reviewed_count %}<span> · جديد منذ آخر قراءة</span>{% endif %}
+        {% if event.body != None %}<pre class="exact-text" dir="auto">{{ event.body }}</pre>{% endif %}
+      </li>{% endfor %}
+    </ol>
+  </section>
+  {% if can_ack and review_state != "current" or can_ack and has_new_reply %}
+  <section class="panel" aria-labelledby="record-heading">
+    <h2 id="record-heading">تسجيل القراءة</h2>
+    <p id="record-help">بعد الاطّلاع على أحداث السؤال حتى الرقم {{ current_count }}{% if has_new_reply %} وقراءة الردّ الجديد{% endif %}، سجّل قراءتك لربطها بلقطة الاستلام رقم {{ revision }}.</p>
+    <form method="post">
+      {% csrf_token %}
+      {% if prompt_value and not waiting and not thread_full %}<input type="hidden" name="resume_prompt" value="{{ prompt_value }}">{% endif %}
+      <input type="hidden" name="count" value="{{ current_count }}">
+      <input type="hidden" name="source_digest" value="{{ source_digest }}">
+      <input type="hidden" name="draft_digest" value="{{ draft_digest }}">
+      <input type="hidden" name="thread_digest" value="{{ thread_digest }}">
+      <input type="hidden" name="reply_digest" value="{{ reply_digest }}">
+      <button type="submit" aria-describedby="record-help">تسجيل أنني قرأت هذه النسخة</button>
+    </form>
+  </section>
+  {% endif %}
+  {% endif %}
+  <form method="post" action="/review/logout/" id="reviewer-logout">
+    {% csrf_token %}
+    <button type="submit">خروج المراجع</button>
+  </form>
+</main>
+</body>
+</html>
