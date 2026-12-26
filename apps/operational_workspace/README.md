@@ -100,6 +100,11 @@ configured keys are pinned directly. The derived proof is read again after rende
 and rejected if it changes. This reader never issues retries or modifies histories.
 Channel comparison does not manufacture a signed delivery plan or approve scholarly
 content. Changes to current capabilities are reflected on the next read.
+The configured profile must pass the same capability-shape validation as the
+delivery planner, including its nonempty bounded version. A stable invalid profile
+is treated like unavailable capability data and appears as work requiring human
+attention, not as a false-ready result or a whole-queue failure. A late profile
+change still rejects the generated response.
 
 Development read bounds are the directory's maximum 64 explicit case references,
 8,192 records per consumed source table and at most 64 distinct recording originals

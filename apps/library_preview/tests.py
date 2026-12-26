@@ -190,6 +190,37 @@ class PreviewTests(PreviewFixture, TransactionTestCase):
         page = self.client.get("/library-preview/")
         self.assertNotContains(page, 'class="match-reason"')
 
+    def test_published_category_opens_exact_filter_without_changing_return_link(self):
+        from urllib.parse import urlencode
+
+        from django.utils.html import escape
+
+        category = "تصنيف تجريبي"
+        candidate = self.candidate()
+        original = {"q": "عنوان", "category": category, "material": "reference", "page": 9}
+        target = reverse("library_preview:index") + "?" + urlencode({"category": category})
+        return_url = reverse("library_preview:index") + "?" + urlencode(original)
+        with override_settings(FATWA_LIBRARY_PREVIEW_POLICY=self.pin(self.edition, candidate)):
+            page = self.client.get(self.detail_url, original)
+            self.assertContains(
+                page,
+                f'<a id="published-editorial-category-link" href="{escape(target)}">{category}</a>',
+                html=True,
+            )
+            self.assertEqual(page.context["return_url"], return_url)
+            self.assertNotContains(page, "PRIVATE CATEGORY")
+            listing = self.client.get(target)
+            self.assertEqual(listing.context["filters"], {
+                "query": "", "category": category, "material": "", "page": 1
+            })
+            self.assertEqual([row["id"] for row in listing.context["items"]], [self.edition["id"]])
+            self.assertNotContains(listing, "PRIVATE CATEGORY")
+            self.withdraw()
+            self.assertEqual(self.client.get(self.detail_url, original).status_code, 404)
+            withdrawn = self.client.get(target)
+            self.assertEqual(withdrawn.context["categories"], [])
+            self.assertEqual(withdrawn.context["total"], 0)
+
     def test_native_published_fixture_recovers_stale_filtered_catalog_page(self):
         from urllib.parse import urlencode
 

@@ -15,7 +15,14 @@ from django.utils import timezone
 from apps.answer_media import services as media
 from apps.casework import delivery as legacy
 from apps.casework import services as cases
-from apps.delivery_planner.planner import Authority, Capabilities, Choice, Part, plan_delivery
+from apps.delivery_planner.planner import (
+    Authority,
+    Capabilities,
+    Choice,
+    Part,
+    plan_delivery,
+    valid_capabilities,
+)
 from apps.delivery_planner.trusted_identity import SignedApprovalReceipt, canonical_plan_sha256
 from apps.delivery_queue import approval_adapter as adapter
 from apps.delivery_queue import services as queue
@@ -98,7 +105,7 @@ def _profile(channel):
         raise cases.CaseConflict("channel_capabilities_unavailable") from exc
     if not (
         isinstance(profile, ChannelProfile)
-        and isinstance(profile.capabilities, Capabilities)
+        and valid_capabilities(profile.capabilities)
         and profile.capabilities.provider == SIMULATOR_PROVIDER
         and type(profile.max_media_bytes) is int
         and 1 <= profile.max_media_bytes <= 192000

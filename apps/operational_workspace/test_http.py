@@ -1,6 +1,7 @@
 """Actual campaign routes, CSRF-bound operational sessions and final native reads."""
 
 import copy
+from dataclasses import replace
 from unittest.mock import patch
 
 from django.conf import settings
@@ -60,6 +61,79 @@ class OperationalWorkspaceHTTPTests(OperationalFixture, TransactionTestCase):
         self.assertNotContains(detail, 'value="APPROVE"')
         self.assertIn("no-store", detail["Cache-Control"])
         self.assertIn("default-src 'none'", detail["Content-Security-Policy"])
+        self.assertEqual(self.state(), self.originals)
+
+    def test_invalid_capability_profiles_require_human_attention_in_native_queue_and_detail(self):
+        self.profiles.value = replace(
+            self.profiles.value,
+            capabilities=replace(
+                self.profiles.value.capabilities,
+                supported=frozenset({"text", "document", "audio", "image"}),
+            ),
+        )
+        baseline = self.profiles.value
+        page = self.login()
+        self.assertContains(page, 'data-filter-count="capability">0</span>')
+        for changes in (
+            {"profile_version": ""},
+            {"profile_version": None},
+            {"profile_version": "x" * 65},
+            {"profile_version": "line\ncontrol"},
+            {"supported": {"text", "audio"}},
+            {"max_text_chars": True},
+            {"delivery_receipts": 1},
+        ):
+            with self.subTest(changes=changes):
+                self.profiles.value = replace(
+                    baseline, capabilities=replace(baseline.capabilities, **changes)
+                )
+                filtered = post(self.client, BASE, {"action": "queue", "filter": "capability"}, page)
+                self.assertContains(filtered, 'data-filter-count="capability">4</span>')
+                self.assertContains(filtered, self.receipts["capability"]["public_ref"])
+                detail = post(
+                    self.client,
+                    BASE,
+                    {
+                        "action": "detail",
+                        "case_ref": self.receipts["capability"]["public_ref"],
+                        "section": "capability",
+                    },
+                    filtered,
+                )
+                self.assertContains(detail, "تعذر التحقق من قدرات حالية ومثبتة للقناة")
+                self.assertNotContains(detail, "لا إجراء معلق في هذا القسم حاليًا.")
+                self.assertNotContains(detail, "لا تعارض مسجل مع قدرات القناة الحالية.")
+                for key in ("hidden", "unscoped"):
+                    self.assertNotContains(filtered, self.receipts[key]["public_ref"])
+        self.profiles.value = baseline
+        self.assertContains(self.client.get(BASE), 'data-filter-count="capability">0</span>')
+        self.assertEqual(self.state(), self.originals)
+
+    def test_late_profile_version_loss_discards_native_capability_detail(self):
+        page = self.login()
+        baseline = self.profiles.value
+        original_render = views.render
+
+        def lose_version(*args, **kwargs):
+            response = original_render(*args, **kwargs)
+            self.profiles.value = replace(
+                baseline, capabilities=replace(baseline.capabilities, profile_version="")
+            )
+            return response
+
+        with patch.object(views, "render", side_effect=lose_version):
+            response = post(
+                self.client,
+                BASE,
+                {
+                    "action": "detail",
+                    "case_ref": self.receipts["capability"]["public_ref"],
+                    "section": "capability",
+                },
+                page,
+            )
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(self.receipts["capability"]["public_ref"], response.content.decode())
         self.assertEqual(self.state(), self.originals)
 
     def test_missing_csrf_unknown_duplicate_action_and_client_role_are_rejected(self):

@@ -70,6 +70,20 @@ def _bounded(value: str, limit: int) -> bool:
     return type(value) is str and 0 < len(value) <= limit and not any(ord(c) < 32 for c in value)
 
 
+def valid_capabilities(capabilities: object) -> bool:
+    """Check the shared planner capability shape; this grants no delivery authority."""
+    return (
+        isinstance(capabilities, Capabilities)
+        and _bounded(capabilities.provider, 64)
+        and _bounded(capabilities.profile_version, 64)
+        and type(capabilities.max_text_chars) is int
+        and 1 <= capabilities.max_text_chars <= 100000
+        and type(capabilities.delivery_receipts) is bool
+        and type(capabilities.supported) is frozenset
+        and capabilities.supported <= _KINDS
+    )
+
+
 def _valid_url(url: str | None) -> bool:
     if not isinstance(url, str) or len(url) > 2048 or any(ord(c) < 33 for c in url):
         return False
@@ -109,14 +123,7 @@ def plan_delivery(
         and authority.answer_revision > 0
         and type(authority.answer_sha256) is str
         and _HEX.fullmatch(authority.answer_sha256)
-        and isinstance(capabilities, Capabilities)
-        and _bounded(capabilities.provider, 64)
-        and _bounded(capabilities.profile_version, 64)
-        and type(capabilities.max_text_chars) is int
-        and 1 <= capabilities.max_text_chars <= 100000
-        and type(capabilities.delivery_receipts) is bool
-        and type(capabilities.supported) is frozenset
-        and capabilities.supported <= _KINDS
+        and valid_capabilities(capabilities)
         and isinstance(choice, Choice)
         and type(choice.use_public_link) is bool
         and type(choice.publication_verified) is bool

@@ -169,6 +169,31 @@ class CompositeTests(CaseDeliveryFixture, TransactionTestCase):
         self.assertEqual(DeliveryIntent.objects.count(), 0)
         self.assertEqual(CompositeDelivery.objects.count(), 0)
 
+    def test_invalid_capability_shape_is_rejected_before_plan_or_staging(self):
+        self.approve()
+        baseline = self.profile
+        self.assertEqual(self.request()["plan"]["status"], "PLANNED_NOT_SENT")
+        for changes in (
+            {"profile_version": ""},
+            {"profile_version": None},
+            {"profile_version": "x" * 65},
+            {"profile_version": "line\ncontrol"},
+            {"supported": ["text", "audio"]},
+            {"supported": frozenset({"unknown-media"})},
+            {"max_text_chars": True},
+            {"delivery_receipts": 1},
+        ):
+            with self.subTest(changes=changes):
+                self.profile = replace(
+                    baseline, capabilities=replace(baseline.capabilities, **changes)
+                )
+                with self.assertRaisesRegex(cases.CaseConflict, "invalid_synthetic_channel_capabilities"):
+                    self.request()
+        self.assertEqual(DeliveryIntent.objects.count(), 0)
+        self.assertEqual(CompositeDelivery.objects.count(), 0)
+        self.profile = baseline
+        self.assertEqual(self.request()["plan"]["status"], "PLANNED_NOT_SENT")
+
     @override_settings(FATWA_ANSWER_LINKS_ENABLED=True)
     def test_explicit_link_capability_is_required_and_exact_authored_url_is_resolved(self):
         self.directory.projection_epoch = lambda: repr((self.directory.refs, self.directory.role, self.directory.epoch))

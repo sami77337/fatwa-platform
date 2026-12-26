@@ -8,6 +8,7 @@ from apps.case_organization import services as organization
 from apps.casework import services as cases
 from apps.data_privacy import operational_hooks as privacy
 from apps.data_privacy.services import PrivacyDenied
+from apps.delivery_planner.planner import valid_capabilities
 from apps.delivery_queue.models import DeliveryIntent
 from apps.development_taxonomy.boundary import verify as verify_taxonomy
 from apps.development_taxonomy.models import CaseClassification, HumanReview
@@ -278,13 +279,7 @@ def capability(case, guard):
         result.update(pending=True, reasons=["تعذر التحقق من قدرات حالية ومثبتة للقناة"])
         return result
     caps = profile.capabilities
-    if (
-        type(caps.supported) is not frozenset
-        or not caps.supported <= {"text", "audio", "video", "image", "document", "link"}
-        or type(caps.max_text_chars) is not int
-        or not 1 <= caps.max_text_chars <= 100000
-        or type(caps.delivery_receipts) is not bool
-    ):
+    if not valid_capabilities(caps):
         raise cases.CaseConflict("operational_capability_invalid")
     manifest = AnswerManifest.objects.filter(answer_id=case.approved_answer_id).first()
     if manifest:

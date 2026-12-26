@@ -236,6 +236,82 @@ class PublicKnowledgeTests(CurationFixture, TransactionTestCase):
             ),
         )
 
+    def test_source_editorial_category_is_retained_on_both_publication_languages(self):
+        from urllib.parse import urlencode
+
+        from django.urls import reverse
+        from django.utils.html import escape
+
+        category = "تصنيف تجريبي"
+        candidate = self.candidate()
+        target = reverse("library_preview:index") + "?" + urlencode({"category": category})
+        category_link = (
+            f'<a id="published-editorial-category-link" href="{escape(target)}">{category}</a>'
+        )
+        routes = [
+            reverse("public_knowledge:publication", args=[self.edition["id"], code])
+            for code in ("ar", "en")
+        ]
+        with override_settings(FATWA_LIBRARY_PREVIEW_POLICY=self.pin(self.edition, candidate)):
+            # Both the original Arabic fallback and an unavailable translation
+            # retain the exact source's already-public editorial category.
+            for route in routes:
+                with self.subTest(phase="fallback", route=route):
+                    response = self.client.get(route)
+                    self.assertContains(response, category_link, html=True)
+                    self.assertNotContains(response, "PRIVATE CATEGORY")
+            self.assertContains(self.client.get(routes[1]), "لا توجد ترجمة مراجعة")
+            _, _, child, _, translation = self.published()
+            for route in routes:
+                with self.subTest(phase="reviewed", route=route):
+                    response = self.client.get(route)
+                    self.assertContains(response, category_link, html=True)
+                    self.assertContains(response, child["payload"]["title"])
+                    self.assertNotContains(response, "PRIVATE CATEGORY")
+            self.assertContains(self.client.get(routes[1]), translation["payload"]["body"])
+            listing = self.client.get(target)
+            self.assertEqual(listing.context["filters"], {
+                "query": "", "category": category, "material": "", "page": 1
+            })
+            self.assertEqual([row["id"] for row in listing.context["items"]], [self.edition["id"]])
+            self.assertNotContains(listing, "PRIVATE CATEGORY")
+            self.withdraw()
+            for route in routes:
+                response = self.client.get(route)
+                self.assertEqual(response.status_code, 404)
+                self.assertNotContains(response, category, status_code=404)
+            self.assertEqual(self.client.get(target).context["total"], 0)
+
+    def test_public_sources_with_invalid_or_normalized_empty_categories_have_no_filter_link(self):
+        from django.urls import reverse
+        from django.utils.html import escape
+
+        from apps.experimental_publication import services as publication
+
+        for category in ("تصنيف\tمركب", "\u064e"):
+            with self.subTest(category=category):
+                candidate = self.candidate(category=category, title="عنوان مصرح به")
+                publication.act(
+                    **self.common, edition_id=candidate["id"], action="REVIEW", reviewed=True
+                )
+                publication.act(
+                    **{**self.common, "subject_id": "publisher"},
+                    edition_id=candidate["id"], action="APPROVE",
+                )
+                with override_settings(FATWA_LIBRARY_PREVIEW_POLICY=self.pin(candidate)):
+                    for route in (
+                        reverse("library_preview:detail", args=[candidate["id"]]),
+                        reverse("public_knowledge:publication", args=[candidate["id"], "ar"]),
+                        reverse("public_knowledge:publication", args=[candidate["id"], "en"]),
+                    ):
+                        response = self.client.get(route)
+                        self.assertContains(
+                            response,
+                            f'<span id="published-editorial-category-value">{escape(category)}</span>',
+                            html=True,
+                        )
+                        self.assertNotContains(response, 'id="published-editorial-category-link"')
+
     def test_approval_alone_cannot_release_profile_or_unreviewed_translation(self):
         scholar = self.save_record()
         self.assertEqual(self.page(scholar).status_code, 404)

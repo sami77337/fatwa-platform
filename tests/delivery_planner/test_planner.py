@@ -1,5 +1,6 @@
 """Focused delivery planning checks; all data is synthetic."""
 import unittest
+from dataclasses import replace
 
 from apps.delivery_planner.planner import (
     Authority, Capabilities, Choice, InvalidPlan, Part,
@@ -65,6 +66,24 @@ class PlannerTests(unittest.TestCase):
             self.plan((Part(2, "text", B, 1),))
         with self.assertRaises(InvalidPlan):
             self.plan((Part(True, "text", B, 1),))
+
+    def test_reject_invalid_capability_shape_with_valid_profile_control(self):
+        part = (Part(1, "text", B, 120),)
+        valid = replace(CAP, profile_version="x" * 64)
+        self.assertEqual(self.plan(part, cap=valid).status, "PLANNED_NOT_SENT")
+        for changes in (
+            {"profile_version": ""},
+            {"profile_version": None},
+            {"profile_version": "x" * 65},
+            {"profile_version": "line\ncontrol"},
+            {"provider": ""},
+            {"supported": ["text"]},
+            {"supported": frozenset({"unknown-media"})},
+            {"max_text_chars": True},
+            {"delivery_receipts": 1},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(InvalidPlan):
+                self.plan(part, cap=replace(CAP, **changes))
 
     def test_idempotency_key_tracks_approved_revision(self):
         parts = (Part(1, "text", B, 5),)

@@ -3,6 +3,7 @@
 {% if missing_translation %}<p role="status">لا توجد ترجمة مراجعة ومصرح بها للغة المختارة. يُعرض الأصل العربي كما هو، دون توليد ترجمة بديلة.</p>{% endif %}
 <article itemscope itemtype="https://schema.org/CreativeWork" lang="{{ edition.language }}" dir="auto"><meta itemprop="inLanguage" content="{{ edition.language }}"><meta itemprop="version" content="{{ edition.version|default:edition.source_version }}">
 <h1 itemprop="name" dir="auto">{{ edition.title }}</h1>
+{% if editorial_category %}<p lang="ar" dir="rtl">التصنيف التحريري للمصدر: {% if editorial_category_url %}<a id="published-editorial-category-link" href="{{ editorial_category_url }}">{{ editorial_category }}</a>{% else %}<span id="published-editorial-category-value">{{ editorial_category }}</span>{% endif %}</p>{% endif %}
 {% if edition.scholar %}<p lang="ar" dir="rtl">صاحب الجواب: <a itemprop="author" href="{{ edition.scholar.url }}" lang="" dir="auto">{{ edition.scholar.name }}</a></p>{% endif %}
 <p lang="ar" dir="rtl">نسخة المصدر العربي {{ edition.source_version }}{% if edition.version %} · نسخة العرض أو الترجمة {{ edition.version }}{% endif %}</p><p lang="ar" dir="rtl">تاريخ اعتماد نسخة النشر: <time dir="ltr" datetime="{{ published_at|date:'c' }}">{{ published_at|date:'Y-m-d H:i' }}</time></p>
 {% if edition.language != 'ar' %}<p lang="ar" dir="rtl">ترجمة منفصلة مرت بمراجعة واعتماد بشريين. <a itemprop="translationOfWork" href="{{ original_url }}">فتح الأصل العربي المحفوظ</a></p>{% endif %}

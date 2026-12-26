@@ -16,7 +16,7 @@ from apps.public_reader_tools.navigation import publication_tools_url
 
 from . import fatwa_references, services
 from .guard import safe_read
-from .navigation import collections_catalog_url, teaching_catalog_url
+from .navigation import collections_catalog_url, editorial_category_url, teaching_catalog_url
 
 
 def _knowledge_url(publication_id=None):
@@ -132,6 +132,7 @@ def _detail(request, publication_id, chosen, *, edition, fatwa_reference=""):
         "library_preview/detail.html",
         {
             "edition": edition,
+            "editorial_category_url": editorial_category_url(edition["category"]),
             "answer_match": first_literal_phrase(edition["body"], chosen["query"]),
             "fatwa_reference": fatwa_reference,
             "knowledge_url": _knowledge_url(publication_id),

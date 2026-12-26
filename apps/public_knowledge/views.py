@@ -10,7 +10,7 @@ from django.urls import reverse
 
 from apps.library_preview import services as preview
 from apps.library_preview.guard import safe_read
-from apps.library_preview.navigation import teaching_catalog_url
+from apps.library_preview.navigation import editorial_category_url, teaching_catalog_url
 from apps.public_answer_media.navigation import publication_recordings_url
 from apps.public_reader_tools.navigation import publication_tools_url
 
@@ -260,6 +260,8 @@ def publication_page(request, publication_id, language="ar"):
             path=path,
             crumbs=crumbs,
             edition=row,
+            editorial_category=values["category"],
+            editorial_category_url=editorial_category_url(values["category"]),
             languages=available,
             missing_translation=missing,
             original_url=original_url,
