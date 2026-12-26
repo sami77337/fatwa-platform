@@ -211,6 +211,41 @@ class SearchPrivacyTests(ExactGrants, SearchFixture, TransactionTestCase):
             )["text"],
         )
 
+    @override_settings(FATWA_CASE_ORGANIZATION_ENABLED=True)
+    def test_organization_filter_open_requires_exact_source_search_before_metadata(self):
+        from apps.case_organization import services as organization
+        from apps.canonical_search import matches, organization_filter, policy
+        from apps.casework.models import Case
+
+        self.admit("CASE", self.receipt["case_id"], "READ", "SEARCH")
+        self.admit("ANSWER", self.answer_id, "READ")
+        key = self.admit("ANSWER", self.answer_id, "SEARCH")[0]
+        case = Case.objects.get(pk=self.receipt["case_id"])
+        organization.save(
+            **self.common, tags=["وسم اصطناعي"], question_types=["RULING"], note="",
+            command_id=uuid.uuid4(), expected_metadata_version=0,
+            expected_revision=case.revision, expected_evidence_version=case.evidence_version,
+        )
+        selected = self.search("الزكاة", organization_tag="وسم اصطناعي", kind="ANSWER")["results"][0]
+
+        def reopen():
+            with policy.boundary(**self.common, action="OPEN") as context:
+                opened = matches.open_in_context(
+                    context, case_id=case.pk, generation_id=selected["generation_id"],
+                    document_id=selected["document_id"], value="الزكاة", mode="FTS",
+                )
+                choice = organization_filter.prepare(context, tag="وسم اصطناعي")
+                return choice.includes(context.cases[str(case.pk)], opened_pin=opened["pin"])
+
+        self.assertTrue(reopen())
+        del self.privacy.grants[key]
+        with patch.object(organization, "_rows", side_effect=AssertionError("denied metadata read")):
+            with self.assertRaises(cases.CaseConflict):
+                reopen()
+            self.assertEqual(
+                self.search("الزكاة", organization_tag="وسم اصطناعي", kind="ANSWER")["total"], 0
+            )
+
     def test_case_read_does_not_authorize_search_and_late_privacy_change_discards_batch(self):
         self.admit("CASE", self.receipt["case_id"], "READ")
         with self.assertRaises(cases.CaseConflict):

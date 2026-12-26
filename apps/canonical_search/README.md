@@ -135,3 +135,18 @@ character ranges, with signed query/mode/position and native previous/next forms
 Every movement rechecks current OPEN/SEARCH and source rights without rewriting
 source text. See `MATCH_NAVIGATION.md` for exactness limits, the new protected
 browser identity, six-denial fresh-process helper and pending hosted evidence.
+
+### Explicit current case organization filter (owner 229, partial)
+
+When the existing case-organization feature is enabled, the separate native search
+form and service accept an exact saved tag, a known question type, or both (AND).
+This restricts the current authorized text candidates before ranking, counting and
+pagination. Missing organization metadata does not hide any unfiltered text. No
+metadata changes text rank weights; no tag/type is inferred or proposed, and the
+filter is not a scholarly decision. Current taxonomy selection remains separate.
+The selected case and exact source must retain SEARCH eligibility; signed source
+navigation additionally requires the same current organization version and
+matching selection. All examined organization histories remain pinned within the
+same locked projection through final authorization/render rechecks.
+This is a development-only, synthetic-data path, not acceptance of all owner 229
+ranking or benchmark requirements.

@@ -721,6 +721,105 @@ class ImportNativeTests(ImportFixture, TransactionTestCase):
         self.assertIn("no-store", page["Cache-Control"])
         self.assertEqual(LibraryDecision.objects.count(), 0)
 
+    def test_native_prepared_diff_stays_historical_after_update_and_skip(self):
+        old_title = "عنوان تحديث قديم اصطناعي"
+        new_title = "عنوان تحديث جديد اصطناعي"
+        unchanged_title = "عنوان متطابق اصطناعي"
+        kept_title = "عنوان محفوظ اصطناعي"
+        proposed_title = "عنوان مقترح متجاوز اصطناعي"
+        for identity, title in (
+            ("update-row", old_title),
+            ("same-row", unchanged_title),
+            ("preserve-row", kept_title),
+        ):
+            self.write(
+                namespace="synthetic-import", external_id=identity, payload=payload(title=title)
+            )
+        batch = self.prepared(
+            [
+                source_row("update-row", title=new_title),
+                source_row("same-row", title=unchanged_title),
+                source_row("preserve-row", title=proposed_title),
+            ]
+        )
+        for identity, choice in (("update-row", "NEW_VERSION"), ("preserve-row", "SKIP")):
+            row = next(
+                row for row in batch["plan"]["report"]["rows"] if row["external_id"] == identity
+            )
+            batch = self.plan(
+                services.resolve_conflict(
+                    **self.common,
+                    batch_id=batch["id"],
+                    external_id=identity,
+                    choice=choice,
+                    expected_target=row["target"],
+                    expected_sequence=batch["sequence"],
+                    request_key=uuid.uuid4(),
+                )
+            )
+        rows = batch["plan"]["report"]["rows"]
+        self.assertEqual(
+            [(r["action"], r["target"]["number"], r["changed_fields"]) for r in rows],
+            [("UPDATE", 1, ["title"]), ("SKIP", 1, []), ("SKIP", 1, ["title"])],
+        )
+        client = self.login()
+        common = {
+            "case_ref": self.receipt["public_ref"], "batch_id": batch["id"], "action": "mi_batch"
+        }
+        prepared = post(client, common)
+        self.assertEqual(prepared.status_code, 200)
+        self.assertContains(prepared, old_title)
+        with self.subTest(stage="prepared"):
+            self.assertContains(prepared, "النسخة الحالية عند العرض: 1", count=3)
+            self.assertContains(
+                prepared, "اختلافات الخطة عند إعدادها مقارنة بالنسخة 1: title", count=2
+            )
+            self.assertContains(
+                prepared, "اختلافات الخطة عند إعدادها مقارنة بالنسخة 1: لا اختلاف", count=1
+            )
+        applied = self.apply(self.review(batch))
+        self.assertEqual(applied["state"], "APPLIED")
+        rows = applied["plan"]["report"]["rows"]
+        self.assertEqual(
+            [
+                (r["action"], r["target"]["number"], r["current"]["number"],
+                 r["current"]["payload"]["title"], r["changed_fields"])
+                for r in rows
+            ],
+            [
+                ("UPDATE", 1, 2, new_title, ["title"]),
+                ("SKIP", 1, 1, unchanged_title, []),
+                ("SKIP", 1, 1, kept_title, ["title"]),
+            ],
+        )
+        completed = post(client, common)
+        self.assertEqual(completed.status_code, 200)
+        self.assertNotContains(completed, old_title)
+        self.assertContains(completed, new_title)
+        self.assertContains(completed, kept_title)
+        self.assertContains(completed, proposed_title)
+        self.assertEqual((LibraryVersion.objects.count(), GroupResult.objects.count()), (4, 3))
+        with self.subTest(stage="applied"):
+            self.assertContains(completed, "النسخة الحالية عند العرض: 2", count=1)
+            self.assertContains(completed, "النسخة الحالية عند العرض: 1", count=2)
+            self.assertContains(
+                completed, "اختلافات الخطة عند إعدادها مقارنة بالنسخة 1: title", count=2
+            )
+            self.assertContains(
+                completed, "اختلافات الخطة عند إعدادها مقارنة بالنسخة 1: لا اختلاف", count=1
+            )
+        self.write(
+            namespace="synthetic-import",
+            external_id="update-row",
+            payload=payload(title="عنوان أحدث اصطناعي"),
+            expected_version=2,
+        )
+        stale = post(client, common)
+        self.assertEqual(stale.status_code, 200)
+        self.assertContains(stale, "هذه المعاينة قديمة")
+        self.assertNotContains(stale, new_title)
+        self.assertNotContains(stale, "اختلافات الخطة عند إعدادها")
+
     def test_real_csrf_foreign_browser_state_cross_case_and_render_revocation(self):
         client = self.login()
         page = post(client, {"action": "mi_open", "case_ref": self.receipt["public_ref"]})

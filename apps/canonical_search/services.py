@@ -14,7 +14,7 @@ from django.db.models.functions import Least
 from apps.casework import services as cases
 from apps.platform_recovery.integration import mutation_service
 
-from . import policy, sources, taxonomy
+from . import organization_filter, policy, sources, taxonomy
 from .models import SearchDocument, SearchGeneration
 from .text import FUZZY_THRESHOLD, PROFILE, canonical, digest, normalize, query, text_digest
 
@@ -288,17 +288,25 @@ def _queryset(ids, value, mode, expansions=None):
 
 
 def search_in_context(context, *, value, mode="FTS", kind="ALL", page=1,
-                      expansions=None, eligible_case_ids=None, taxonomy_info=None):
+                      expansions=None, eligible_case_ids=None, taxonomy_info=None,
+                      organization_tag=None, organization_question_type=None):
     query(value, mode)
     if expansions is not None and mode != "FTS":
         raise cases.CaseConflict("search_dictionary_fts_only")
     if kind not in KINDS or type(page) is not int or not 1 <= page <= MAX_RESULTS // PAGE_SIZE:
         raise cases.CaseConflict("search_query_invalid")
+    selection = organization_filter.prepare(
+        context, tag=organization_tag, question_type=organization_question_type
+    )
+    if selection is not None and taxonomy_info is not None:
+        raise cases.CaseConflict("search_organization_filter_invalid")
     allowed, cases_by_document, statuses = {}, {}, []
     for case in context.cases.values():
         if eligible_case_ids is not None and str(case.pk) not in eligible_case_ids:
             continue
         _, usable, status = _case_data(context, case)
+        if selection is not None and not selection.includes(case, kind=kind):
+            continue
         statuses.append(status)
         for identifier, source in usable.items():
             if kind == "ALL" or source.kind == kind:
@@ -348,12 +356,15 @@ def search_in_context(context, *, value, mode="FTS", kind="ALL", page=1,
     }
     if taxonomy_info is not None:
         response["taxonomy"] = taxonomy_info
+    if selection is not None:
+        response["organization"] = selection.info
     return response
 
 
 @mutation_service
 def search(*, value, mode="FTS", kind="ALL", page=1, scope="CASE",
-           taxonomy_version=None, taxonomy_node=None, taxonomy_children=False, **base):
+           taxonomy_version=None, taxonomy_node=None, taxonomy_children=False,
+           organization_tag=None, organization_question_type=None, **base):
     # Taxonomy locks must precede canonical search locks to avoid inversion.
     # Neither boundary releases its rights or source-version pins before return.
     with taxonomy.reviewed_selector(
@@ -364,6 +375,7 @@ def search(*, value, mode="FTS", kind="ALL", page=1, scope="CASE",
         return search_in_context(
             context, value=value, mode=mode, kind=kind, page=page,
             eligible_case_ids=eligible, taxonomy_info=selection.info if selection else None,
+            organization_tag=organization_tag, organization_question_type=organization_question_type,
         )
 
 

@@ -163,6 +163,8 @@ class Scope:
         self.expected_generations, self.expected_documents = set(), set()
         self.documents = {}
         self.extra_permissions = set()
+        self.organization_selection = None
+        self.organization_search_sources = {}
 
     def permit(self, case):
         self._permit(case, self.action)
@@ -204,17 +206,28 @@ class Scope:
         self.documents[str(case.pk)] = {row.key: row for row in result}
         return result
 
-    def _read(self, case):
+    def _read(self, case, *, privacy_action=None):
         result = sources.read(
             case,
             self.actor,
             self.provider,
             transcripts_available=self.source_policy[0],
-            privacy_action="SEARCH" if self.action in {"SEARCH", "REBUILD"} else "READ",
+            privacy_action=privacy_action or (
+                "SEARCH" if self.action in {"SEARCH", "REBUILD"} else "READ"
+            ),
         ) + self.recordings.read(case)
         if len(result) > sources.MAX_DOCUMENTS:
             raise cases.CaseConflict("search_document_capacity")
         return result
+
+    def require_organization_search_source(self, case, pin):
+        key = str(case.pk)
+        if (key, "SEARCH") not in self.extra_permissions:
+            raise cases.CaseConflict("search_action_denied")
+        current = {row.key: row for row in self._read(case, privacy_action="SEARCH")}
+        if not any(row.pin == pin for row in current.values()):
+            raise cases.CaseConflict("search_result_stale_or_unavailable")
+        self.organization_search_sources[key] = current
 
     def wrote(self, generation, documents):
         self.expected_generations.add((str(generation.pk), generation.digest))
@@ -231,6 +244,10 @@ class Scope:
                     raise cases.CaseConflict("search_current_sources_changed")
         for case_id, action in sorted(self.extra_permissions):
             self._permit(self.cases[case_id], action)
+        for case_id, expected in self.organization_search_sources.items():
+            current = {row.key: row for row in self._read(self.cases[case_id], privacy_action="SEARCH")}
+            if current != expected:
+                raise cases.CaseConflict("search_current_sources_changed")
         fresh = resolve_identity(self.provider, self.actor.subject_id)
         if _actor(fresh) != _actor(self.actor) or timezone.now() >= self.actor.valid_until:
             raise cases.CaseConflict("search_identity_changed")
@@ -257,6 +274,8 @@ class Scope:
         if (tuple(sorted(actual[0])), tuple(sorted(actual[1]))) != expected:
             raise cases.CaseConflict("search_index_changed")
         self.governance.finish()
+        if self.organization_selection is not None:
+            self.organization_selection.finish()
 
     def finish(self):
         self.callbacks()

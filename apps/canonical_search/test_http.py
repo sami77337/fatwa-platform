@@ -61,6 +61,91 @@ class CanonicalSearchHTTPTests(SearchFixture, TransactionTestCase):
         self.assertIsNotNone(match)
         return unescape(match.group(1))
 
+    def organize(self, *, version=0, tags=None, note=""):
+        import uuid
+
+        from apps.case_organization import services as organization
+
+        return organization.save(
+            **self.common,
+            tags=["وسم اصطناعي"] if tags is None else tags,
+            question_types=["MAKEUP"], note=note, command_id=uuid.uuid4(),
+            expected_metadata_version=version, expected_revision=1, expected_evidence_version=1,
+        )
+
+    def organization_query(self, response, **changes):
+        return self.submit("cs_organization_search", response, **{
+            "query": "المعاملات", "mode": "FTS", "kind": "ALL", "page": "1",
+            "scope": "CASE", "organization_tag": "وسم اصطناعي",
+            "organization_question_type": "MAKEUP", **changes,
+        })
+
+    @override_settings(FATWA_CASE_ORGANIZATION_ENABLED=True)
+    def test_native_organization_filter_signed_open_and_changed_metadata_deny(self):
+        self.organize()
+        page = self.indexed()
+        self.assertContains(page, 'id="canonical-organization-search-form"')
+        found = self.organization_query(page, query="المعاملات المالية")
+        self.assertEqual(found.status_code, 200, found.content)
+        self.assertEqual(found.context["result"]["total"], 1)
+        self.assertContains(found, 'id="canonical-organization-scope"')
+        state = self.result_state(found)
+        opened = self.submit("cs_source", found, state=state)
+        self.assertEqual(opened.status_code, 200, opened.content)
+        self.assertEqual(opened.context["opened"]["text"], self.question)
+        self.assertTrue(opened.context["opened"]["navigation"]["has_next"])
+        next_state = opened.context["opened"]["navigation"]["next_state"]
+        next_match = self.submit("cs_source", opened, state=next_state)
+        self.assertEqual(next_match.status_code, 200, next_match.content)
+        self.assertEqual(next_match.context["opened"]["navigation"]["index"], 1)
+        from apps.case_organization import services as organization
+        with patch.object(organization, "_rows", side_effect=AssertionError("denied metadata read")):
+            self.authority.denied.add("SEARCH")
+            denied = self.submit("cs_source", next_match, state=next_state)
+            self.assertEqual(denied.status_code, 409)
+            self.assertNotContains(denied, "المُعاملاتِ", status_code=409)
+            self.authority.denied.remove("SEARCH")
+        # Page recovery keeps the exact explicit selection even when results
+        # move below the requested page.
+        stale_page = self.organization_query(opened, page="2")
+        self.assertEqual(stale_page.status_code, 200, stale_page.content)
+        form = re.search(
+            r'<form\b[^>]*\bid="canonical-first-page"[^>]*>(.*?)</form>',
+            stale_page.content.decode(), re.S,
+        )
+        self.assertIsNotNone(form)
+        self.assertIn('name="action" value="cs_organization_search"', form.group(1))
+        self.assertIn('name="organization_tag" value="وسم اصطناعي"', form.group(1))
+        self.assertIn('name="organization_question_type" value="MAKEUP"', form.group(1))
+        self.organize(version=1, note="تحديث ملاحظة اصطناعية")
+        denied = self.submit("cs_source", opened, state=next_state)
+        self.assertEqual(denied.status_code, 409)
+        self.organize(version=2, tags=["وسم جديد"])
+        denied = self.submit("cs_source", opened, state=state)
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotContains(denied, "المُعاملاتِ", status_code=409)
+        self.assertEqual(self.organization_query(opened).context["result"]["total"], 0)
+
+    @override_settings(FATWA_CASE_ORGANIZATION_ENABLED=True)
+    def test_organization_metadata_change_during_render_is_rejected_and_rolled_back(self):
+        from apps.case_organization.models import OrganizationRevision
+
+        self.organize()
+        page = self.indexed()
+        original = views.render
+
+        def render_then_edit(*args, **kwargs):
+            response = original(*args, **kwargs)
+            self.organize(version=1, tags=["محاولة متأخرة"])
+            return response
+
+        with patch.object(views, "render", side_effect=render_then_edit):
+            denied = self.organization_query(page)
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotContains(denied, "المُعاملاتِ", status_code=409)
+        self.assertEqual(OrganizationRevision.objects.count(), 1)
+        self.assertEqual(OrganizationRevision.objects.get().tags, ["وسم اصطناعي"])
+
     def test_native_index_search_literal_fuzzy_and_exact_original_open(self):
         before = CaseEvent.objects.count()
         page = self.indexed()

@@ -23,6 +23,69 @@ from .text import normalize, text_digest
 
 @override_settings(**FEATURES)
 class CanonicalSearchTests(SearchFixture, TransactionTestCase):
+    @override_settings(FATWA_CASE_ORGANIZATION_ENABLED=True)
+    def test_current_organization_filters_compose_with_ranked_text_before_counts(self):
+        from unittest.mock import patch
+
+        from apps.case_organization import services as organization
+
+        second = self.new_case("سؤال اصطناعي آخر عن المعاملات المالية")
+        third = self.new_case("سؤال اصطناعي ثالث عن المعاملات المالية")
+        outside = self.new_case("قضية سرية عن المعاملات المالية")
+        self.grant(second["public_ref"], third["public_ref"])
+        for receipt in (self.receipt, second, third):
+            self.build(case_id=receipt["case_id"])
+        for receipt, kind in ((self.receipt, "MAKEUP"), (second, "VALIDITY")):
+            organization.save(
+                **{**self.common, "case_id": receipt["case_id"]},
+                tags=["وسم اصطناعي"], question_types=[kind], note="",
+                command_id=uuid.uuid4(), expected_metadata_version=0,
+                expected_revision=1, expected_evidence_version=1,
+            )
+
+        with patch.object(organization, "_rows", side_effect=AssertionError("unfiltered metadata read")):
+            unfiltered = self.search("المعاملات", scope="SCOPED")
+        self.assertEqual(unfiltered["total"], 3)
+        self.assertNotIn("organization", unfiltered)
+        expected_refs = {self.receipt["public_ref"], second["public_ref"], third["public_ref"]}
+        self.assertEqual({row["case_ref"] for row in unfiltered["results"]}, expected_refs)
+
+        with patch.object(organization, "_rows", wraps=organization._rows) as inspected:
+            tag = self.search("المعاملات", scope="SCOPED", organization_tag="وسم اصطناعي")
+        self.assertEqual(tag["total"], 2)
+        self.assertEqual({str(call.args[0].pk) for call in inspected.call_args_list},
+                         {self.receipt["case_id"], second["case_id"], third["case_id"]})
+        self.assertNotIn(outside["public_ref"], str(tag))
+        by_type = self.search("المعاملات", scope="SCOPED", organization_question_type="MAKEUP")
+        both = self.search("المعاملات", scope="SCOPED", organization_tag="وسم اصطناعي",
+                           organization_question_type="MAKEUP")
+        for result in (by_type, both):
+            self.assertEqual(result["total"], 1)
+            self.assertEqual([row["case_ref"] for row in result["results"]], [self.receipt["public_ref"]])
+            self.assertEqual([row["case_ref"] for row in result["indexes"]], [self.receipt["public_ref"]])
+        self.assertEqual(both["organization"]["question_type"], "MAKEUP")
+        self.assertEqual(both["organization"]["tag"], "وسم اصطناعي")
+        self.assertEqual(self.search("المعاملات", scope="SCOPED", organization_tag="وسم")["total"], 0)
+        with patch.object(organization, "_rows", side_effect=AssertionError("denied metadata read")):
+            self.authority.denied.add("SEARCH")
+            with self.assertRaises(cases.CaseConflict):
+                self.search("المعاملات", scope="SCOPED", organization_tag="وسم اصطناعي")
+
+    @override_settings(FATWA_CASE_ORGANIZATION_ENABLED=True)
+    def test_organization_filter_rejects_empty_invalid_and_disabled_explicit_selection(self):
+        self.build()
+        for params in (
+            {"organization_tag": "", "organization_question_type": ""},
+            {"organization_question_type": "UNKNOWN_PRIVATE"},
+            {"organization_tag": "x" * 49},
+        ):
+            with self.subTest(params=params), self.assertRaises(cases.CaseConflict):
+                self.search("المعاملات", **params)
+        with override_settings(FATWA_CASE_ORGANIZATION_ENABLED=False):
+            with self.assertRaises(cases.CaseConflict):
+                self.search("المعاملات", organization_tag="synthetic")
+            self.assertEqual(self.search("المعاملات")["total"], 1)
+
     def test_real_fts_matches_arabic_words_preserves_original_and_literal_distinction(self):
         self.answer()
         before = (

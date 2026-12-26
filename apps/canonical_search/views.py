@@ -24,7 +24,7 @@ from apps.editorial_workbench.reviewer_access import browser_proof
 from apps.intake_workflow.guards import SyntheticWriteDenied
 from apps.mufti_review.identity import IdentityUnavailable, resolve_identity
 
-from . import governance_pins, governance_views, matches, policy, services, taxonomy
+from . import governance_pins, governance_views, matches, organization_filter, policy, services, taxonomy
 
 SALT = "fatwa.canonical-search.native.v1"
 FIELDS = {
@@ -33,6 +33,10 @@ FIELDS = {
     "cs_taxonomy_search": {
         "query", "mode", "kind", "page", "scope",
         "taxonomy_version", "taxonomy_node", "taxonomy_children",
+    },
+    "cs_organization_search": {
+        "query", "mode", "kind", "page", "scope",
+        "organization_tag", "organization_question_type",
     },
     "cs_rebuild": {"state"},
     "cs_source": {"state"},
@@ -119,6 +123,8 @@ def _page(request, base, *, search=None, selected=None, message=""):
                 page=search["page"],
                 eligible_case_ids=filtered_ids,
                 taxonomy_info=taxonomy_choice.info if taxonomy_choice else None,
+                organization_tag=search.get("organization_tag"),
+                organization_question_type=search.get("organization_question_type"),
             )
             for row in result["results"]:
                 row["state"] = _state(
@@ -136,6 +142,11 @@ def _page(request, base, *, search=None, selected=None, message=""):
                             "taxonomy_node": search["taxonomy_node"],
                             "taxonomy_children": search["taxonomy_children"],
                         } if taxonomy_choice else {}),
+                        **({
+                            "organization_tag": result["organization"]["tag"],
+                            "organization_question_type": result["organization"]["question_type"],
+                            "organization_version": context.organization_selection.version(row["case_id"]),
+                        } if context.organization_selection is not None else {}),
                     },
                 )
         opened = None
@@ -150,6 +161,18 @@ def _page(request, base, *, search=None, selected=None, message=""):
                     mode=selected["mode"],
                     index=selected["match_index"],
                 )
+                if "organization_version" in selected:
+                    selection = organization_filter.prepare(
+                        context, tag=selected["organization_tag"],
+                        question_type=selected["organization_question_type"],
+                    )
+                    if (
+                        selection is None
+                        or type(selected["organization_version"]) is not int
+                        or not selection.includes(context.cases[str(base["case_id"])], opened_pin=opened["pin"])
+                        or selection.version(base["case_id"]) != selected["organization_version"]
+                    ):
+                        raise cases.CaseConflict("search_organization_result_no_longer_available")
                 navigation = opened["navigation"]
                 for direction, step in (("previous", -1), ("next", 1)):
                     if navigation[f"has_{direction}"]:
@@ -194,6 +217,8 @@ def _page(request, base, *, search=None, selected=None, message=""):
                         django_apps.is_installed("apps.development_taxonomy")
                         and getattr(settings, "FATWA_DEVELOPMENT_TAXONOMY_ENABLED", False) is True
                     ),
+                    "organization_available": organization_filter.available(),
+                    "organization_types": organization_filter.choices(),
                     "governance_navigation": governance_pins.flag() == (bool, True),
                     "benchmark_navigation": benchmark_policy.flag() == (bool, True),
                     "values": search
@@ -203,6 +228,8 @@ def _page(request, base, *, search=None, selected=None, message=""):
                         "kind": "ALL",
                         "scope": "CASE",
                         "page": 1,
+                        "organization_tag": selected.get("organization_tag", "") if selected else "",
+                        "organization_question_type": selected.get("organization_question_type", "") if selected else "",
                         "taxonomy_version": selected.get("taxonomy_version", "") if selected else "",
                         "taxonomy_node": selected.get("taxonomy_node", "") if selected else "",
                         "taxonomy_children": selected.get("taxonomy_children", False) if selected else False,
@@ -212,7 +239,7 @@ def _page(request, base, *, search=None, selected=None, message=""):
         )
 
 
-@sensitive_post_parameters("query", "state")
+@sensitive_post_parameters("query", "state", "organization_tag")
 @csrf_protect
 def workspace(request):
     try:
@@ -239,7 +266,7 @@ def workspace(request):
             return benchmark_views.handle(request, base, action, fields)
         if action in governance_views.FIELDS:
             return governance_views.handle(request, base, action, fields)
-        if action in {"cs_search", "cs_taxonomy_search"}:
+        if action in {"cs_search", "cs_taxonomy_search", "cs_organization_search"}:
             if not fields["page"].isascii() or not fields["page"].isdigit():
                 raise InvalidForm("search_page_invalid")
             search = {
@@ -257,14 +284,21 @@ def workspace(request):
                     taxonomy_node=fields["taxonomy_node"],
                     taxonomy_children=fields["taxonomy_children"] == "1",
                 )
+            if action == "cs_organization_search":
+                search.update(
+                    organization_tag=fields["organization_tag"],
+                    organization_question_type=fields["organization_question_type"],
+                )
             return _page(request, base, search=search)
         if action == "cs_source":
             state = _read_state(request, base, fields)
             source_keys = {"binding", "case_ref", "generation_id", "document_id"}
             match_keys = {"query", "mode", "match_index"}
             taxonomy_keys = {"taxonomy_version", "taxonomy_node", "taxonomy_children"}
+            organization_keys = {"organization_tag", "organization_question_type", "organization_version"}
             if set(state) not in (
-                source_keys, source_keys | match_keys, source_keys | match_keys | taxonomy_keys
+                source_keys, source_keys | match_keys, source_keys | match_keys | taxonomy_keys,
+                source_keys | match_keys | organization_keys,
             ):
                 raise InvalidForm("search_result_state_invalid")
             return _page(
