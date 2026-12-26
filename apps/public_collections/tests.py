@@ -2,17 +2,22 @@
 
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
+from types import ModuleType
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 from django.db import IntegrityError, connections, transaction
-from django.test import TransactionTestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, TransactionTestCase, override_settings
+from django.test.html import Element, parse_html
+from django.urls import include, path, reverse
 from django.utils import timezone
 
 from apps.casework import services as cases
 from apps.casework.models import AnswerRevision, CaseEvent, CaseEvidence, CaseSource
+from apps.library_preview.policy import PreviewPolicy
 from apps.research_library import services as library
 from tests.casework.test_http import hidden
 
@@ -530,10 +535,11 @@ class CollectionTests(CollectionFixture, TransactionTestCase):
         )
         self.assertContains(response, "&lt;script&gt;")
         self.assertNotContains(response, "<script>")
-        self.assertContains(
-            self.client.get("/library-preview/collections/", {"q": "كلمة غير موجودة"}),
-            "لا توجد صفحات منتقاة",
-        )
+        self.assertContains(response, f'href="{self.collection_url(row)}"', count=2)
+        empty = self.client.get("/library-preview/collections/", {"q": "كلمة غير موجودة"})
+        self.assertContains(empty, "لا توجد صفحات منتقاة")
+        self.assertNotContains(empty, f'href="{self.collection_url(row)}"')
+        self.assertContains(empty, f'value="{row["public_id"]}"')
         self.assertEqual(
             self.client.get("/library-preview/collections/", {"unknown": "value"}).status_code, 400
         )
@@ -556,3 +562,185 @@ class CollectionTests(CollectionFixture, TransactionTestCase):
             self.assertEqual(self.client.get(self.collection_url(row)).status_code, 404)
         with override_settings(FATWA_PUBLIC_COLLECTIONS_AUTHORITY=None):
             self.assertEqual(self.client.get(self.collection_url(row)).status_code, 404)
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+    FATWA_PUBLIC_COLLECTIONS_ENABLED=True,
+)
+class CollectionArabicSearchTests(SimpleTestCase):
+    """Render the public search using only a fabricated projected collection DTO."""
+
+    def setUp(self):
+        super().setUp()
+        policy = override_settings(
+            FATWA_LIBRARY_PREVIEW_POLICY=PreviewPolicy(
+                (), (), timezone.now() + timedelta(minutes=30), True
+            )
+        )
+        policy.enable()
+        self.addCleanup(policy.disable)
+        self.client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        self.url = reverse("public_collections:index")
+        self.rows = [
+            self.row("\u0623\u062d\u0643\u0627\u0645 \u0627\u0644\u0635\u0651\u064e\u0644\u0627\u0629", "TOPIC"),
+            self.row("other topic", "TOPIC", introduction="\u0622\u062f\u0627\u0628 \u0627\u0644\u0635\u0648\u0645"),
+            self.row("third topic", "TOPIC", members=[{"title": "\u0623\u0630\u0643\u0627\u0631"}]),
+        ]
+
+    def row(self, title, kind, *, introduction="", members=()):
+        public_id = str(uuid.uuid4())
+        return {
+            "id": public_id, "kind": kind, "title": title, "kind_label": "topic",
+            "introduction": introduction, "members": list(members),
+            "parent": None, "featured": False, "version": 1,
+            "url": reverse("public_collections:detail", args=[public_id]),
+        }
+
+    def page(self, **filters):
+        with patch.object(services, "public_projection", return_value=nullcontext(self.rows)):
+            return self.client.get(self.url, filters)
+
+    def test_arabic_search_normalizes_title_introduction_and_member_without_rewriting(self):
+        for query, target in (
+            ("\u0627\u062d\u0643\u0627\u0645 \u0627\u0644\u0635\u0644\u0627\u0629", 0),
+            ("\u0627\u062f\u0627\u0628 \u0627\u0644\u0635\u0648\u0645", 1),
+            ("\u0627\u0630\u0643\u0627\u0631", 2),
+        ):
+            with self.subTest(query=query):
+                response = self.page(q=query, kind="TOPIC")
+                for i, row in enumerate(self.rows):
+                    marker = f'data-collection="{row["id"]}"'
+                    if i == target:
+                        self.assertContains(response, marker)
+                        self.assertContains(response, row["title"])
+                        self.assertContains(response, f'href="{row["url"]}"')
+                    else:
+                        self.assertNotContains(response, marker)
+
+    def test_normalized_empty_query_retains_topic_filter(self):
+        page = self.page(q="\u064e\u0640", topic=self.rows[1]["id"])
+        self.assertContains(page, f'data-collection="{self.rows[1]["id"]}"')
+        self.assertNotContains(page, f'data-collection="{self.rows[0]["id"]}"')
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+    FATWA_PUBLIC_COLLECTIONS_ENABLED=True,
+)
+class CollectionTopicSelectionTests(SimpleTestCase):
+    """Guarded view/render with synthetic projected DTOs, no database use."""
+
+    topic_id = "11111111-1111-4111-8111-111111111111"
+    stale_id = "22222222-2222-4222-8222-222222222222"
+    unavailable_label = "موضوع غير متاح ضمن الخيارات الحالية"
+
+    def page(self, *, include_featured=False, **filters):
+        isolated = ModuleType("collection_topic_selection_urls")
+        isolated.urlpatterns = [
+            path("library-preview/", include("apps.library_preview.routes")),
+            path("library-preview/knowledge/", include("apps.public_knowledge.routes")),
+            path("library-preview/collections/", include("apps.public_collections.routes")),
+        ]
+        with override_settings(
+            ROOT_URLCONF=isolated,
+            FATWA_LIBRARY_PREVIEW_POLICY=PreviewPolicy(
+                (), (), timezone.now() + timedelta(minutes=30), True
+            ),
+        ):
+            row = {
+                "id": self.topic_id, "kind": "TOPIC", "title": "موضوع تجريبي",
+                "kind_label": "topic", "introduction": "بحث تجريبي", "members": [],
+                "parent": None, "featured": False, "version": 1,
+                "url": reverse("public_collections:detail", args=[self.topic_id]),
+            }
+            rows = [row]
+            if include_featured:
+                row["featured"] = True
+                other_id = "33333333-3333-4333-8333-333333333333"
+                rows.append({
+                    **row, "id": other_id, "title": "other synthetic topic",
+                    "url": reverse("public_collections:detail", args=[other_id]),
+                })
+            request = RequestFactory().get(
+                reverse("public_collections:index"), filters,
+                REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1",
+            )
+            with patch.object(services, "public_projection", return_value=nullcontext(rows)):
+                response = views.index(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+        return response
+
+    def test_featured_topic_links_respect_current_query_and_filters(self):
+        # Keep all selectable topic choices, but featured result links must
+        # not contradict the filtered page results or the empty state.
+        other_id = "33333333-3333-4333-8333-333333333333"
+        target_href = f'href="/library-preview/collections/items/{self.topic_id}/"'
+        unrelated_href = f'href="/library-preview/collections/items/{other_id}/"'
+        cases = (
+            ({}, 2, 2),
+            ({"q": "other synthetic topic"}, 0, 2),
+            ({"kind": "COLLECTION"}, 0, 0),
+            ({"topic": self.topic_id}, 2, 0),
+            ({"q": "not in any synthetic topic"}, 0, 0),
+            ({"topic": self.stale_id}, 0, 0),
+        )
+        for filters, target_count, unrelated_count in cases:
+            with self.subTest(filters=filters):
+                response = self.page(include_featured=True, **filters)
+                self.assertContains(response, target_href, count=target_count)
+                self.assertContains(response, unrelated_href, count=unrelated_count)
+                self.assertContains(response, f'value="{self.topic_id}"')
+                self.assertContains(response, f'value="{other_id}"')
+
+    def controls(self, response):
+        def walk(node):
+            yield node
+            for child in node.children:
+                if isinstance(child, Element):
+                    yield from walk(child)
+
+        nodes = list(walk(parse_html(response.content.decode())))
+        select, = (node for node in nodes if node.name == "select" and
+                   dict(node.attributes).get("id") == "pc-topic")
+        options = [node for node in select.children if isinstance(node, Element)]
+        return [(dict(node.attributes), "".join(node.children)) for node in options], nodes
+
+    def test_stale_topic_is_neutrally_selected_and_other_filters_persist(self):
+        response = self.page(q="بحث", kind="TOPIC", topic=self.stale_id)
+        options, nodes = self.controls(response)
+        selected = [(attrs["value"], label) for attrs, label in options if "selected" in attrs]
+        self.assertEqual(selected, [(self.stale_id, self.unavailable_label)])
+        self.assertIn(({"value": self.topic_id}, "موضوع تجريبي"), options)
+        self.assertContains(response, 'id="pc-q" name="q" value="بحث"')
+        self.assertContains(response, 'value="TOPIC" selected')
+        self.assertNotContains(response, "data-collection=")
+        self.assertTrue(any(dict(node.attributes).get("role") == "status" for node in nodes))
+
+    def test_blank_valid_and_escaped_unavailable_topic_values(self):
+        for topic, expected in (
+            ("", []),
+            (self.topic_id, [(self.topic_id, "موضوع تجريبي")]),
+            ('"><x>&', [('"><x>&', self.unavailable_label)]),
+        ):
+            with self.subTest(topic=topic):
+                response = self.page(topic=topic)
+                options, _ = self.controls(response)
+                self.assertEqual(
+                    [(attrs["value"], label) for attrs, label in options if "selected" in attrs],
+                    expected,
+                )
+                if topic in ("", self.topic_id):
+                    self.assertNotContains(response, self.unavailable_label)
+                    self.assertContains(response, f'data-collection="{self.topic_id}"')
+                else:
+                    self.assertNotContains(response, "data-collection=")
+                    self.assertContains(response, '&quot;&gt;&lt;x&gt;&amp;')
+                    self.assertNotContains(response, '<x>')

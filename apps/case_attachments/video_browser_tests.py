@@ -94,6 +94,22 @@ class RequesterVideoBrowserTests(LiveServerTestCase):
             page.wait_for_timeout(50)
         self.fail("Native video did not reach expected playback state: " + repr(state))
 
+    def assert_video_accessible_name(self, page, expected):
+        browser_session = page.context.new_cdp_session(page)
+        try:
+            browser_session.send("Accessibility.enable")
+            root = browser_session.send("DOM.getDocument")["root"]["nodeId"]
+            player = browser_session.send(
+                "DOM.querySelector", {"nodeId": root, "selector": "video[controls]"}
+            )["nodeId"]
+            nodes = browser_session.send(
+                "Accessibility.getPartialAXTree", {"nodeId": player, "fetchRelatives": False}
+            )["nodes"]
+            self.assertFalse(nodes[0]["ignored"])
+            self.assertEqual(nodes[0]["name"]["value"], expected)
+        finally:
+            browser_session.detach()
+
     def test_native_requester_upload_playback_original_download_and_revocation(self):
         from playwright.sync_api import sync_playwright
 
@@ -137,6 +153,7 @@ class RequesterVideoBrowserTests(LiveServerTestCase):
                     proof["original_sha256"] = row["sha256"]
                     self.submit(page, page.get_by_role("button", name="معاينة requester-video.webm", exact=True))
                     self.video_state(page, lambda state: state["ready"] >= 1 and state["width"] > 0 and state["duration"] > 0 and state["error"] is None)
+                    self.assert_video_accessible_name(page, "معاينة مرفق الفيديو: requester-video.webm")
                     # The native focused player receives a real user gesture.
                     page.locator("video[controls]").press("Space")
                     advanced = self.video_state(page, lambda state: state["time"] >= 0.15 and state["error"] is None)
@@ -160,6 +177,7 @@ class RequesterVideoBrowserTests(LiveServerTestCase):
                     self.submit(staff, staff.get_by_role("button", name="مرفقات القضية", exact=True))
                     self.submit(staff, staff.get_by_role("button", name="معاينة requester-video.webm", exact=True))
                     self.video_state(staff, lambda state: state["ready"] >= 1 and state["width"] > 0 and state["error"] is None)
+                    self.assert_video_accessible_name(staff, "معاينة مرفق الفيديو: requester-video.webm")
                     self.capture(staff, "staff-video", proof)
                     self.unlock(foreign, self.other)
                     requester_url = self.live_server_url + "/casework/status/attachments/" + str(row["id"]) + "/"

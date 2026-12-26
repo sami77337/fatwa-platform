@@ -13,6 +13,7 @@ from apps.casework_web.access import RequestDirectory, current_staff
 from apps.casework_web.guard import denied, private
 from apps.casework_web.views import InvalidForm, _integer, _provider
 from apps.delivery_queue.services import synthetic_queue_atomic
+from apps.editorial_search.query_terms import normalize_editorial_search
 from apps.intake_workflow.guards import SyntheticWriteDenied
 from apps.library_preview import services as preview
 from apps.library_preview.guard import safe_read
@@ -176,11 +177,53 @@ def _public_page(request, template, context, *, media=False):
     return response
 
 
+def _catalog_query(request):
+    if set(request.GET) - {"q"} or any(len(values) != 1 for _, values in request.GET.lists()):
+        raise preview.InvalidFilter()
+    query = request.GET.get("q", "")
+    if len(query) > 80 or any(ord(char) < 32 or ord(char) == 127 for char in query):
+        raise preview.InvalidFilter()
+    return query
+
+
+def _catalog_search(rows, query):
+    needle = normalize_editorial_search(query)
+    if not needle:
+        return {**rows, "query": query, "search_active": False}
+    fields = {
+        "lessons": ("title", "summary"),
+        "series": ("title", "topic", "summary"),
+        "scholars": ("name",),
+    }
+    matching = {
+        kind: [
+            row for row in rows[kind]
+            if any(needle in normalize_editorial_search(row[key]) for key in keys)
+            or (
+                kind == "series"
+                and any(
+                    needle in normalize_editorial_search(label)
+                    for label in row.get("teacher_labels", ())
+                )
+            )
+        ]
+        for kind, keys in fields.items()
+    }
+    return {
+        **matching,
+        "query": query,
+        "search_active": True,
+        "has_matches": any(matching.values()),
+    }
+
+
 @safe_read
 def catalog(request):
-    _query(request)
+    query = _catalog_query(request)
     with services.public_projection(search=True) as current:
-        return _public_page(request, "public_teaching/catalog.html", current.catalog())
+        return _public_page(
+            request, "public_teaching/catalog.html", _catalog_search(current.catalog(), query)
+        )
 
 
 @safe_read

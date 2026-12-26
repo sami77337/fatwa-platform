@@ -1,17 +1,18 @@
 {% extends "public_knowledge/base.html" %}{% block knowledge_content %}
-<nav aria-label="لغة المادة">{% for language in languages %}<a href="{{ language.url }}" lang="{{ language.code }}">{{ language.label }}{% if not language.available %} — لا توجد ترجمة مراجعة{% endif %}</a> {% endfor %}</nav>
+<nav aria-label="لغة المادة">{% for language in languages %}<a href="{{ language.url }}" lang="{{ language.code }}" dir="auto">{{ language.label }}{% if not language.available %} <span lang="ar" dir="rtl">— لا توجد ترجمة مراجعة</span>{% endif %}</a> {% endfor %}</nav>
 {% if missing_translation %}<p role="status">لا توجد ترجمة مراجعة ومصرح بها للغة المختارة. يُعرض الأصل العربي كما هو، دون توليد ترجمة بديلة.</p>{% endif %}
 <article itemscope itemtype="https://schema.org/CreativeWork" lang="{{ edition.language }}" dir="auto"><meta itemprop="inLanguage" content="{{ edition.language }}"><meta itemprop="version" content="{{ edition.version|default:edition.source_version }}">
-<h1 itemprop="name">{{ edition.title }}</h1>
-{% if edition.scholar %}<p>صاحب الجواب: <a itemprop="author" href="{{ edition.scholar.url }}">{{ edition.scholar.name }}</a></p>{% endif %}
-<p>نسخة المصدر العربي {{ edition.source_version }}{% if edition.version %} · نسخة العرض أو الترجمة {{ edition.version }}{% endif %}</p><p>تاريخ اعتماد نسخة النشر: <time dir="ltr" datetime="{{ published_at|date:'c' }}">{{ published_at|date:'Y-m-d H:i' }}</time></p>
-{% if edition.language != 'ar' %}<p>ترجمة منفصلة مرت بمراجعة واعتماد بشريين. <a itemprop="translationOfWork" href="{{ original_url }}">فتح الأصل العربي المحفوظ</a></p>{% endif %}
-{% if edition.question %}<section><h2>السؤال المنشور</h2><p class="body">{{ edition.question|linebreaksbr }}</p></section>{% endif %}
-<section><h2>الجواب{% if edition.language != 'ar' %} — الترجمة المراجعة{% endif %}</h2><div class="body" itemprop="text" id="public-answer">{{ edition.body|linebreaksbr }}</div></section></article>
+<h1 itemprop="name" dir="auto">{{ edition.title }}</h1>
+{% if edition.scholar %}<p lang="ar" dir="rtl">صاحب الجواب: <a itemprop="author" href="{{ edition.scholar.url }}" lang="" dir="auto">{{ edition.scholar.name }}</a></p>{% endif %}
+<p lang="ar" dir="rtl">نسخة المصدر العربي {{ edition.source_version }}{% if edition.version %} · نسخة العرض أو الترجمة {{ edition.version }}{% endif %}</p><p lang="ar" dir="rtl">تاريخ اعتماد نسخة النشر: <time dir="ltr" datetime="{{ published_at|date:'c' }}">{{ published_at|date:'Y-m-d H:i' }}</time></p>
+{% if edition.language != 'ar' %}<p lang="ar" dir="rtl">ترجمة منفصلة مرت بمراجعة واعتماد بشريين. <a itemprop="translationOfWork" href="{{ original_url }}">فتح الأصل العربي المحفوظ</a></p>{% endif %}
+<nav aria-label="الانتقال بين أقسام المادة" lang="ar" dir="rtl"><ul>{% if edition.question %}<li><a href="#public-question">السؤال المنشور</a></li>{% endif %}<li><a href="#public-answer">الجواب</a></li>{% if edition.topics %}<li><a href="#public-topics">الموضوعات</a></li>{% endif %}<li><a href="#public-references">الإحالات المصرح بها</a></li><li><a href="#public-related">الفتاوى المرتبطة</a></li><li><a href="#public-lessons">الدروس المرتبطة</a></li></ul></nav>
+{% if edition.question %}<section><h2 id="public-question" tabindex="-1" lang="ar" dir="rtl">السؤال المنشور</h2><p class="body" dir="auto">{{ edition.question|linebreaksbr }}</p></section>{% endif %}
+<section><h2 lang="ar" dir="rtl">الجواب{% if edition.language != 'ar' %} — الترجمة المراجعة{% endif %}</h2><div class="body" itemprop="text" id="public-answer" tabindex="-1" dir="auto">{{ edition.body|linebreaksbr }}</div></section></article>
 {% if recordings_url %}<p><a href="{{ recordings_url }}">فتح التسجيل والتفريغ المراجع</a></p>{% endif %}
 {% if reader_tools_url %}<p><a href="{{ reader_tools_url }}">حفظ ومشاركة وطباعة الجواب</a></p>{% endif %}
-{% if edition.topics %}<section><h2>الموضوعات</h2>{% for topic in edition.topics %}<p><a href="{{ topic.url }}">{{ topic.title }}</a></p>{% endfor %}</section>{% endif %}
-<section><h2>الإحالات المصرح بها</h2>{% for reference in edition.references %}<article><h3><a href="{{ reference.url }}">{{ reference.heading_title }}</a></h3><p>{{ reference.work_title }} · {{ reference.edition_title }} · الجزء {{ reference.printed_part }} · الصفحة {{ reference.printed_page }}</p></article>{% empty %}<p>لا توجد إحالات متاحة في هذه المعاينة.</p>{% endfor %}</section>
-<section><h2>فتاوى بعلاقات بشرية موثقة</h2>{% for target in related %}<p>{{ target.label }}: <a href="{{ target.url }}">{{ target.title }}</a></p>{% empty %}<p>لا توجد علاقات فتاوى متاحة حاليًا.</p>{% endfor %}</section>
-<section><h2>الدروس المرتبطة المعتمدة</h2>{% for lesson in lessons %}<p><a href="{{ lesson.url }}">{{ lesson.title }}</a></p>{% empty %}<p>لا توجد بيانات دروس مرتبطة مصرح بها حاليًا.</p>{% endfor %}</section>
+{% if edition.topics %}<section><h2 id="public-topics" tabindex="-1">الموضوعات</h2>{% for topic in edition.topics %}<p><a href="{{ topic.url }}">{{ topic.title }}</a></p>{% endfor %}</section>{% endif %}
+<section><h2 id="public-references" tabindex="-1">الإحالات المصرح بها</h2>{% for reference in edition.references %}<article><h3><a href="{{ reference.url }}">{{ reference.heading_title }}</a></h3><p>{{ reference.work_title }} · {{ reference.edition_title }} · الجزء {{ reference.printed_part }} · الصفحة {{ reference.printed_page }}</p></article>{% empty %}<p>لا توجد إحالات متاحة في هذه المعاينة.</p>{% endfor %}</section>
+<section><h2 id="public-related" tabindex="-1">فتاوى بعلاقات بشرية موثقة</h2>{% for target in related %}<p>{{ target.label }}: <a href="{{ target.url }}">{{ target.title }}</a></p>{% empty %}<p>لا توجد علاقات فتاوى متاحة حاليًا.</p>{% endfor %}</section>
+<section><h2 id="public-lessons" tabindex="-1">الدروس المرتبطة المعتمدة</h2>{% for lesson in lessons %}<p><a href="{{ lesson.url }}">{{ lesson.title }}</a></p>{% empty %}<p>لا توجد بيانات دروس مرتبطة مصرح بها حاليًا.</p>{% endfor %}</section>
 {% endblock %}

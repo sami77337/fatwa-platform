@@ -1,6 +1,7 @@
 """Current tool grants cannot extend publication scope or survive late callbacks."""
 
 import uuid
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
@@ -9,10 +10,12 @@ from django import urls
 from django.template.loader import render_to_string
 from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
+from django.utils.html import escape
 
 from apps.experimental_publication import services as publication
 from apps.experimental_publication.models import PublicationAction
 from apps.library_preview import services as preview
+from apps.library_preview.policy import PreviewPolicy
 from apps.public_answer_media.boundaries import core_state
 
 from . import services, views
@@ -31,14 +34,14 @@ urlpatterns = [
 class ReaderReferencePresentationTests(SimpleTestCase):
     """Render already-projected synthetic display metadata without service or DB access."""
 
-    def rendered_pages(self, references):
+    def rendered_pages(self, references, *, body="Fabricated answer text"):
         publication_id = uuid.UUID("00000000-0000-0000-0000-000000000001")
         context = {
             "publication": {
                 "title": "Fabricated answer",
                 "category": "Synthetic category",
                 "number": 1,
-                "body": "Fabricated answer text",
+                "body": body,
                 "references": references,
             },
             "descriptor": {
@@ -70,6 +73,69 @@ class ReaderReferencePresentationTests(SimpleTestCase):
         for name, html in self.rendered_pages([reference]):
             with self.subTest(template=name):
                 self.assertIn("<p>Synthetic chapter \u00b7 Synthetic work</p>", html)
+
+    def test_reader_and_print_preserve_literal_whitespace_and_escape_markup(self):
+        body = "  Synthetic <document> & text\n\n\tIndented second paragraph  "
+        for name, html in self.rendered_pages([], body=body):
+            with self.subTest(template=name):
+                self.assertIn(escape(body), html)
+                self.assertNotIn("<document>", html)
+
+
+@override_settings(**{**FEATURES, "ROOT_URLCONF": __name__})
+class ReaderSectionNavigationTests(SimpleTestCase):
+    """Synthetic projected answer with a long body and ordinary reader actions."""
+
+    def reader_page(self, actions, *, body=None, suffix=""):
+        publication_id = uuid.UUID("00000000-0000-0000-0000-000000000001")
+        if body is None:
+            body = "Fabricated long answer. " * 300
+        url = f"/library-preview/reading/{publication_id}/"
+        result = {
+            "publication": {"title": "Synthetic answer", "category": "Fixture", "number": 1,
+                            "body": body, "references": []},
+            "descriptor": {"publication_id": publication_id, "reader_url": url,
+                           "url": f"/library-preview/editions/{publication_id}/",
+                           "content_sha256": "a" * 64},
+            "actions": actions,
+        }
+        policy = PreviewPolicy((), (), timezone.now() + timedelta(minutes=30), True)
+        client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        with override_settings(FATWA_LIBRARY_PREVIEW_POLICY=policy):
+            with patch.object(services, "reader_projection", return_value=nullcontext(result)):
+                return client.get(url + suffix), body
+
+    def test_native_reader_and_print_routes_keep_projected_original_text(self):
+        body = "  Synthetic <document> & text\n\n\tIndented second paragraph  "
+        for suffix in ("", "print/"):
+            with self.subTest(suffix=suffix):
+                response, _ = self.reader_page(["PRINT"], body=body, suffix=suffix)
+                self.assertContains(response, escape(body), html=False)
+                self.assertNotContains(response, "<document>")
+                self.assertIn("no-store", response["Cache-Control"])
+
+    def test_reader_tools_and_answer_have_focusable_bidirectional_jump_links(self):
+        response, body = self.reader_page(["PRINT", "SHARE_LINK"])
+        self.assertContains(response, 'href="#reader-actions"', count=1)
+        self.assertContains(response, 'href="#reader-answer"', count=1)
+        self.assertContains(response, 'id="reader-actions" tabindex="-1"', count=1)
+        self.assertContains(response, 'id="reader-answer" tabindex="-1"', count=1)
+        self.assertContains(response, body)
+        html = response.content.decode()
+        self.assertLess(html.index('href="#reader-actions"'), html.index(body))
+        self.assertGreater(html.index('href="#reader-answer"'), html.index('id="reader-actions"'))
+        self.assertContains(response, 'data-share-link=')
+        self.assertContains(response, '/print/')
+        self.assertNotContains(response, 'data-save-reference=')
+
+    def test_navigation_does_not_create_unavailable_actions(self):
+        response, _ = self.reader_page([])
+        self.assertNotContains(response, 'href="#reader-actions"')
+        self.assertNotContains(response, 'href="#reader-answer"')
+        self.assertNotContains(response, 'data-share-link=')
+        self.assertNotContains(response, 'data-save-reference=')
+        self.assertNotContains(response, '/print/')
+        self.assertNotContains(response, '/download/')
 
 
 @override_settings(**FEATURES)

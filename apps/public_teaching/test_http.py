@@ -1,12 +1,16 @@
 """Real native forms, anonymous navigation, bytes and whole-response revocation."""
 
 import uuid
+from contextlib import nullcontext
 from dataclasses import replace
+from datetime import timedelta
 from unittest.mock import patch
 
-from django.test import Client, TransactionTestCase, override_settings
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
+from apps.library_preview.policy import PreviewPolicy
 from apps.public_answer_media.test_support import audio
 from apps.public_knowledge.models import PublicRevision
 from tests.casework.test_http import post
@@ -299,3 +303,229 @@ class TeachingHTTPTests(TeachingFixture, TransactionTestCase):
         self.assertEqual(page.status_code, 200, page.content)
         self.assertNotContains(page, services.selection(first))
         self.assertNotContains(page, "PRIVATE series title")
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+    FATWA_PUBLIC_TEACHING_ENABLED=True,
+    FATWA_PUBLIC_TEACHING_PUBLIC_ENABLED=True,
+)
+class TeachingCatalogSearchTests(SimpleTestCase):
+    """Exercise the public GET shell with a fabricated already-projected catalog."""
+
+    def setUp(self):
+        super().setUp()
+        policy = override_settings(
+            FATWA_LIBRARY_PREVIEW_POLICY=PreviewPolicy(
+                (), (), timezone.now() + timedelta(minutes=30), True
+            )
+        )
+        policy.enable()
+        self.addCleanup(policy.disable)
+        self.client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        self.url = reverse("teaching_catalog")
+        self.lesson_url = reverse("teaching_lesson", args=[uuid.uuid4()])
+        self.series_url = reverse("teaching_series", args=[uuid.uuid4()])
+        scholar_id = str(uuid.uuid4())
+        self.scholar_url = reverse("teaching_scholar", args=[scholar_id])
+        self.dto = {
+            "lessons": [
+                {"title": "أَحكامُ الصَّلاة", "summary": "شروط الصلاة", "url": self.lesson_url},
+                {"title": "درس الصيام", "summary": "آداب الصوم", "url": reverse("teaching_lesson", args=[uuid.uuid4()])},
+            ],
+            "series": [
+                {"title": "سلسلة العبادات", "topic": "أحكام الصلاة", "summary": "مباحث فقهية", "url": self.series_url},
+                {"title": "سلسلة المعاملات", "topic": "البيع", "summary": "فقه المعاملات", "url": reverse("teaching_series", args=[uuid.uuid4()])},
+            ],
+            "scholars": [{"id": scholar_id, "name": "أحمد المدرس"}],
+        }
+
+    def catalog_page(self, query=None):
+        class CatalogProjection:
+            def catalog(inner):
+                return self.dto
+
+        # Only the existing storage-backed DTO is substituted; exercise real HTTP,
+        # URL resolution, preview boundary, input handling and template rendering.
+        with patch.object(services, "public_projection", return_value=nullcontext(CatalogProjection())):
+            return self.client.get(self.url, {} if query is None else {"q": query})
+
+    def test_default_and_blank_show_original_catalog_and_links(self):
+        for query in (None, ""):
+            with self.subTest(query=query):
+                page = self.catalog_page(query)
+                self.assertContains(page, 'name="q"')
+                for title in ("أَحكامُ الصَّلاة", "درس الصيام", "سلسلة العبادات", "سلسلة المعاملات", "أحمد المدرس"):
+                    self.assertContains(page, title)
+                self.assertContains(page, f'href="{self.lesson_url}"')
+                self.assertContains(page, f'href="{self.series_url}"')
+                self.assertContains(page, f'href="{self.scholar_url}"')
+
+    def test_arabic_query_matches_title_and_series_topic_without_rewriting_links(self):
+        page = self.catalog_page("احكام الصلاة")
+        self.assertContains(page, 'value="احكام الصلاة"')
+        self.assertContains(page, "أَحكامُ الصَّلاة")
+        self.assertContains(page, "سلسلة العبادات")
+        self.assertContains(page, f'href="{self.lesson_url}"')
+        self.assertContains(page, f'href="{self.series_url}"')
+        self.assertNotContains(page, "درس الصيام")
+        self.assertNotContains(page, "سلسلة المعاملات")
+        self.assertNotContains(page, "أحمد المدرس")
+        self.assertContains(page, f'href="{self.url}"')
+
+    def test_summary_and_scholar_name_are_searchable(self):
+        summary = self.catalog_page("آداب الصوم")
+        self.assertContains(summary, "درس الصيام")
+        self.assertNotContains(summary, "أَحكامُ الصَّلاة")
+        scholar = self.catalog_page("احمد المدرس")
+        self.assertContains(scholar, "أحمد المدرس")
+        self.assertContains(scholar, f'href="{self.scholar_url}"')
+        self.assertNotContains(scholar, "درس الصيام")
+
+    def test_series_teacher_label_matches_normalized_query_without_expanding_lesson_attribution(self):
+        from django.template.loader import render_to_string
+
+        teacher = "\u0623\u064e\u062d\u0652\u0645\u064e\u062f \u0627\u0644\u0645\u062f\u0631\u0633"
+        query = "\u0627\u062d\u0645\u062f \u0627\u0644\u0645\u062f\u0631\u0633"
+        self.dto["series"][0]["teacher_labels"] = [teacher]
+        self.dto["series"][1]["teacher_labels"] = ["Unrelated teacher"]
+        self.dto["lessons"][0]["lesson"] = {"scholars": [{"name": teacher}]}
+        result = views._catalog_search(self.dto, query)
+        self.assertTrue(result["search_active"])
+        self.assertTrue(result["has_matches"])
+        self.assertEqual(result["query"], query)
+        self.assertEqual(result["series"], [self.dto["series"][0]])
+        self.assertEqual(result["series"][0]["teacher_labels"], [teacher])
+        self.assertEqual(result["lessons"], [])
+        self.assertEqual(result["scholars"], self.dto["scholars"])
+        html = render_to_string("public_teaching/catalog.html", result)
+        self.assertIn(f'href="{self.series_url}"', html)
+        self.assertNotIn(self.dto["series"][1]["url"], html)
+        self.assertNotIn(self.lesson_url, html)
+        self.dto["scholars"] = []
+        only_series = views._catalog_search(self.dto, query)
+        self.assertTrue(only_series["has_matches"])
+        self.assertEqual(only_series["series"], [self.dto["series"][0]])
+        self.assertEqual(only_series["scholars"], [])
+        self.assertEqual(views._catalog_search(self.dto, "")["series"], self.dto["series"])
+        self.assertEqual(views._catalog_search(self.dto, "\u064e")["series"], self.dto["series"])
+
+    def test_no_match_shows_query_empty_state_and_clear_link(self):
+        page = self.catalog_page("موضوع غير موجود")
+        self.assertContains(page, "لا توجد مواد مطابقة لهذا البحث")
+        self.assertContains(page, f'href="{self.url}"')
+        self.assertNotContains(page, "أَحكامُ الصَّلاة")
+        self.assertNotContains(page, "سلسلة المعاملات")
+        self.assertNotContains(page, "أحمد المدرس")
+
+    def test_catalog_query_does_not_change_other_query_contracts(self):
+        for query in ("?page=2", "?q=one&q=two", "?q=" + "a" * 81):
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get(self.url + query).status_code, 400)
+        self.assertEqual(self.client.get(self.lesson_url + "?q=one").status_code, 400)
+
+    def test_normalized_empty_queries_are_unfiltered(self):
+        for query in ("\u064e", "\u0640", " \u064e "):
+            with self.subTest(query=query):
+                page = self.catalog_page(query)
+                self.assertContains(page, f'value="{query}"')
+                self.assertContains(page, "أَحكامُ الصَّلاة")
+                self.assertContains(page, "درس الصيام")
+                self.assertContains(page, "سلسلة العبادات")
+                self.assertContains(page, "سلسلة المعاملات")
+                self.assertContains(page, "أحمد المدرس")
+                self.assertNotContains(page, "لا توجد مواد مطابقة لهذا البحث")
+
+    def test_lesson_recording_has_accessible_name_from_escaped_title(self):
+        title = '\u062f\u0631\u0633 "\u0627\u0644\u0641\u0642\u0647" & \u0634\u0631\u062d'
+        audio_url = self.lesson_url + 'audio/1/'
+
+        class LessonProjection:
+            def lesson(inner, public_id, series_id=None):
+                return {
+                    'title': title,
+                    'summary': 'Synthetic summary',
+                    'number': 1,
+                    'lesson': {'lesson_version': 1, 'publication_id': str(uuid.uuid4())},
+                    'audio_url': audio_url,
+                }
+
+        with patch.object(services, 'public_projection', return_value=nullcontext(LessonProjection())):
+            page = self.client.get(self.lesson_url)
+        from django.utils.html import escape
+
+        self.assertContains(page, f'aria-label="{escape(title)}"')
+        self.assertContains(page, '<audio class="library-player" controls preload="metadata"')
+        self.assertContains(page, f'src="{audio_url}"')
+
+    def test_scholar_links_each_current_recording_beside_its_metadata(self):
+        from types import SimpleNamespace
+
+        from django.template.loader import render_to_string
+
+        from .navigation import scholar_lessons_with_recordings
+
+        first_url, second_url, recording_url, unrelated_url = (
+            f"/synthetic/{uuid.uuid4()}/" for _ in range(4)
+        )
+        first = {"id": "first", "url": first_url, "title": "Metadata with audio"}
+        second = {"id": "second", "url": second_url, "title": "Metadata only"}
+        snapshot = SimpleNamespace(lessons={
+            "metadata-one": first, "metadata-two": second, "metadata-unrelated": {"id": "other"},
+        })
+        current = SimpleNamespace(
+            rows={"recording": (
+                SimpleNamespace(item=SimpleNamespace(kind="LESSON"), lesson_metadata_id="metadata-one"),
+                {"url": recording_url, "title": "Synthetic recording", "number": 1},
+            ), "unrelated": (
+                SimpleNamespace(item=SimpleNamespace(kind="LESSON"), lesson_metadata_id="metadata-unrelated"),
+                {"url": unrelated_url, "title": "Unrelated recording", "number": 1},
+            )}
+        )
+        enriched = scholar_lessons_with_recordings(snapshot, current, [first, second])
+        self.assertEqual(enriched[1]["recordings"], [])
+        self.assertNotIn("recordings", first)
+        self.assertEqual(
+            scholar_lessons_with_recordings(snapshot, None, [first, second])[0]["recordings"], []
+        )
+        html = render_to_string("public_knowledge/scholar.html", {
+            "scholar": {"name": "Synthetic scholar", "lessons": enriched},
+        })
+        for url in (first_url, second_url, recording_url):
+            self.assertIn(f'href="{url}"', html)
+        self.assertIn("Synthetic recording", html)
+        self.assertNotIn(unrelated_url, html)
+
+
+class TeachingSectionNavigationTests(SimpleTestCase):
+    def test_catalog_and_scholar_named_sections_have_keyboard_jump_targets(self):
+        from django.template.loader import render_to_string
+        from django.urls import include, path
+        from types import ModuleType
+
+        isolated = ModuleType("teaching_section_navigation_urls")
+        isolated.urlpatterns = [
+            path("library-preview/", include("apps.library_preview.routes")),
+            path("", include("apps.public_teaching.urls")),
+        ]
+        self.enterContext(override_settings(ROOT_URLCONF=isolated))
+
+        cases = (
+            ("public_teaching/catalog.html", {}, "الانتقال بين أقسام الدليل",
+             ("teaching-series", "teaching-lessons", "teaching-scholars")),
+            ("public_teaching/catalog.html", {"search_active": True, "query": "synthetic"}, "الانتقال بين أقسام الدليل",
+             ("teaching-series", "teaching-lessons", "teaching-scholars")),
+            ("public_teaching/scholar.html", {"scholar": {"name": "Synthetic scholar"}}, "الانتقال بين مواد العالم",
+             ("scholar-publications", "scholar-lessons", "scholar-general-materials")),
+        )
+        for template, context, name, sections in cases:
+            with self.subTest(template=template):
+                html = render_to_string(template, context)
+                self.assertIn(f'<nav aria-label="{name}">', html)
+                for section in sections:
+                    self.assertIn(f'href="#{section}"', html)
+                    self.assertIn(f'id="{section}" aria-labelledby="{section}-heading" tabindex="-1"', html)
+                    self.assertIn(f'<h2 id="{section}-heading">', html)

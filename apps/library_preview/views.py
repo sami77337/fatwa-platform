@@ -9,6 +9,8 @@ from django.http import HttpResponse
 from django.shortcuts import render
 from django.urls import reverse
 
+from apps.editorial_search.highlights import first_literal_phrase
+from apps.editorial_search.query_terms import normalize_editorial_search
 from apps.public_answer_media.navigation import publication_recordings_url
 from apps.public_reader_tools.navigation import publication_tools_url
 
@@ -79,10 +81,34 @@ def index(request):
     for row in result["items"]:
         row["url"] = reverse("library_preview:detail", args=[row["id"]]) + "?" + _query(chosen)
     result.update(_navigation(chosen))
+    # The service compares normalized category keys. Keep the native select in
+    # agreement with that predicate, using only the already-projected categories.
+    category = chosen["category"]
+    result["categories"] = sorted(
+        result["categories"], key=lambda value: (normalize_editorial_search(value), value)
+    )
+    category_key = normalize_editorial_search(category)
+    selected = ""
+    if category_key:
+        selected = (
+            category
+            if category in result["categories"]
+            else next(
+                (
+                    value
+                    for value in result["categories"]
+                    if normalize_editorial_search(value) == category_key
+                ),
+                "",
+            )
+        )
+    result["selected_category"] = selected
+    result["category_unavailable"] = bool(category_key and not selected)
     result["knowledge_url"] = _knowledge_url()
     result["teaching_url"] = teaching_catalog_url()
     result["collections_url"] = collections_catalog_url()
     result["reference_lookup_enabled"] = fatwa_references.enabled()
+    result["first_url"] = "?" + _query(chosen, page=1)
     result["previous_url"] = "?" + _query(chosen, page=chosen["page"] - 1)
     result["next_url"] = "?" + _query(chosen, page=chosen["page"] + 1)
     return render(request, "library_preview/index.html", result)
@@ -106,6 +132,7 @@ def _detail(request, publication_id, chosen, *, edition, fatwa_reference=""):
         "library_preview/detail.html",
         {
             "edition": edition,
+            "answer_match": first_literal_phrase(edition["body"], chosen["query"]),
             "fatwa_reference": fatwa_reference,
             "knowledge_url": _knowledge_url(publication_id),
             "recordings_url": publication_recordings_url(publication_id),

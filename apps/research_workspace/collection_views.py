@@ -90,6 +90,8 @@ def _load(raw, binding):
 def _page(request, *, code=200, **context):
     request._mufti_workspace_error = code >= 400
     get_token(request)
+    items = (context.get("result") or {}).get("items", [])
+    context["compare_available"] = sum(row["available"] is True for row in items) >= 2
     return private(render(request, "research_workspace/collections.html", context, status=code))
 
 

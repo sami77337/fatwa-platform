@@ -124,3 +124,35 @@ def highlight(text: str, query: str, match_kind: str) -> Highlight:
     if end < len(text):
         segments.append(Segment(text[end:]))
     return Highlight(tuple(segments) or plain, len(spans), len(found) > MAX_MATCHES)
+
+
+
+def first_literal_phrase(text: str, query: str) -> Highlight:
+    """Find the first whole normalized phrase, as the public library search does.
+
+    Return only checked source-code-point spans; do not guess or rewrite text.
+    This is separate from editorial word/synonym result highlighting.
+    """
+    plain = (Segment(text),)
+    if len(query) > 80:
+        return Highlight(plain, limited=True)
+    needle = normalize_editorial_search(query)
+    if not needle:
+        return Highlight(plain)
+    if len(text) > MAX_TEXT_LENGTH:
+        return Highlight(plain, limited=True)
+    value, positions = _normalized_map(text)
+    if value != normalize_title(text):
+        return Highlight(plain, limited=True)
+    value, positions = _alias_map(value, positions)
+    if value != normalize_editorial_search(text):
+        return Highlight(plain, limited=True)
+    start = value.find(needle)
+    if start < 0:
+        return Highlight(plain)
+    left, right = positions[start][0], positions[start + len(needle) - 1][1]
+    segments = tuple(
+        part for part in (Segment(text[:left]), Segment(text[left:right], True), Segment(text[right:]))
+        if part.text
+    )
+    return Highlight(segments, count=1)

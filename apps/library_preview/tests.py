@@ -8,8 +8,9 @@ from time import perf_counter
 from unittest.mock import patch
 
 from django.db import connection
-from django.test import Client, TransactionTestCase, override_settings
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from django.utils import timezone
 
 from apps.casework import services as cases
@@ -176,6 +177,43 @@ class PreviewTests(PreviewFixture, TransactionTestCase):
         for query in ("PRIVATE", self.transcript_text, self.transcript_source_id):
             self.assertEqual(services.browse(query=query)["total"], 0)
         self.assertEqual(services.browse()["categories"], ["تصنيف تجريبي"])
+
+    def test_catalog_displays_projected_match_reasons_without_body_or_link_changes(self):
+        query = "عنوان"
+        item = services.browse(query=query)["items"][0]
+        self.assertEqual(item["match_reasons"], ["title"])
+        self.assertNotIn("body", item)
+        page = self.client.get("/library-preview/", {"q": query})
+        self.assertContains(page, "تطابق في العنوان")
+        self.assertContains(page, self.detail_url)
+        self.assertNotContains(page, "نص محرر مسموح")
+        page = self.client.get("/library-preview/")
+        self.assertNotContains(page, 'class="match-reason"')
+
+    def test_native_published_fixture_recovers_stale_filtered_catalog_page(self):
+        from urllib.parse import urlencode
+
+        from django.utils.html import escape
+
+        filters = {"q": "عُنْوان", "category": "تَصنيف تجريبي", "material": "reference", "page": 9}
+        listing = self.client.get("/library-preview/", filters)
+        first_query = "?" + urlencode({**filters, "page": 1})
+        self.assertContains(listing, "عدد النتائج: 1")
+        self.assertEqual(listing.context["items"], [])
+        self.assertNotContains(listing, "لا توجد مواد متاحة مطابقة.")
+        self.assertContains(
+            listing, f'<a href="{escape(first_query)}">العودة إلى الصفحة الأولى</a>', html=True
+        )
+        recovered = self.client.get("/library-preview/" + first_query)
+        self.assertContains(recovered, "عدد النتائج: 1")
+        self.assertContains(recovered, self.detail_url)
+        self.assertEqual(recovered.context["items"][0]["id"], self.edition["id"])
+        self.assertNotContains(recovered, "العودة إلى الصفحة الأولى")
+        self.withdraw()
+        unavailable = self.client.get("/library-preview/", filters)
+        self.assertContains(unavailable, "عدد النتائج: 0")
+        self.assertContains(unavailable, "لا توجد مواد متاحة مطابقة.")
+        self.assertNotContains(unavailable, "العودة إلى الصفحة الأولى")
 
     def test_withdrawal_and_new_facts_close_listing_details_and_source(self):
         self.withdraw()
@@ -362,3 +400,234 @@ class PreviewTests(PreviewFixture, TransactionTestCase):
             f"LIBRARY_PREVIEW_READ publications=1 relations=2 queries={len(queries)} seconds={elapsed:.4f}"
         )
         self.assertLess(len(queries), 100)
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+)
+class AnswerMatchNavigationTests(SimpleTestCase):
+    """Real public HTTP templates with fabricated already-readable source DTOs."""
+
+    def setUp(self):
+        super().setUp()
+        policy = override_settings(
+            FATWA_LIBRARY_PREVIEW_POLICY=PreviewPolicy(
+                (), (), timezone.now() + timedelta(minutes=30), True
+            )
+        )
+        policy.enable()
+        self.addCleanup(policy.disable)
+        self.client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        self.publication_id = str(uuid.uuid4())
+        self.detail_url = reverse("library_preview:detail", args=[self.publication_id])
+        self.list_url = reverse("library_preview:index")
+        self.body = "أحكام منفردة ثم الصلاة. بداية <عبارة>\nأَحكامُ\r\nالصَّلاة ثم نهاية"
+
+    def edition(self, body=None):
+        return {
+            "id": self.publication_id,
+            "title": "جواب اصطناعي",
+            "category": "عبادات",
+            "number": 1,
+            "body": self.body if body is None else body,
+            "references": [],
+            "relations": {"references": [], "private_related": False},
+            "history": [],
+        }
+
+    def detail_page(self, query, body=None):
+        with patch.object(services, "read", return_value=self.edition(body)):
+            return self.client.get(self.detail_url, {"q": query})
+
+    def test_search_result_detail_jump_and_return_keep_exact_normalized_phrase(self):
+        item = self.edition()
+        item.pop("body")
+        item["match_reasons"] = ["body"]
+        with patch.object(services, "browse", return_value={
+            "items": [item], "categories": ["عبادات"], "total": 1,
+            "has_previous": False, "has_next": False,
+        }):
+            result = self.client.get(self.list_url, {"q": "احكام الصلاة", "category": "عبادات"})
+        self.assertContains(result, "تطابق في النص")
+        self.assertNotContains(result, "بداية")
+        with patch.object(services, "read", return_value=self.edition()):
+            page = self.client.get(result.context["items"][0]["url"])
+        self.assertContains(page, 'href="#answer-match"')
+        self.assertContains(page, '<mark id="answer-match" tabindex="-1">أَحكامُ<br>الصَّلاة</mark>')
+        self.assertContains(page, 'أحكام منفردة ثم الصلاة. بداية &lt;عبارة&gt;<br>')
+        self.assertContains(page, " ثم نهاية")
+        self.assertContains(page, "العودة إلى نتائج البحث والتصفية")
+        self.assertEqual(page.context["return_url"], result.context["items"][0]["url"].replace(self.detail_url, self.list_url, 1))
+
+    def test_blank_or_unmatched_query_keeps_plain_complete_original_body(self):
+        for query in ("", "غير موجود", "\u064e"):
+            with self.subTest(query=query):
+                page = self.detail_page(query)
+                self.assertNotContains(page, 'id="answer-match"')
+                self.assertNotContains(page, 'href="#answer-match"')
+                self.assertContains(page, 'أحكام منفردة ثم الصلاة. بداية &lt;عبارة&gt;<br>أَحكامُ<br>الصَّلاة ثم نهاية')
+
+    def test_overlong_answer_keeps_original_body_without_guessed_target(self):
+        from apps.editorial_search.highlights import MAX_TEXT_LENGTH
+
+        body = "ك" * (MAX_TEXT_LENGTH + 1) + " نهاية"
+        page = self.detail_page("نهاية", body)
+        self.assertNotContains(page, 'id="answer-match"')
+        self.assertNotContains(page, 'href="#answer-match"')
+        self.assertContains(page, body)
+
+    def test_normalized_category_selection_preserves_actual_filter_and_navigation(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        category = "عِبادات"
+        params = {"q": "أحكام", "category": category, "material": "reference", "page": 2}
+        item = self.edition()
+        item.pop("body")
+        with patch.object(
+            services,
+            "browse",
+            return_value={
+                "items": [item],
+                "categories": ["عبادات", "معاملات"],
+                "total": 25,
+                "has_previous": True,
+                "has_next": True,
+            },
+        ) as browse:
+            page = self.client.get(self.list_url, params)
+        browse.assert_called_once_with(
+            query="أحكام", category=category, material="reference", page=2
+        )
+        self.assertContains(page, '<option value="عبادات" selected>عبادات</option>', html=True)
+        self.assertNotContains(page, "التصنيف المختار غير متاح حاليًا")
+        self.assertContains(page, f'<a href="{self.list_url}">مسح البحث والتصفية</a>', html=True)
+        for link, target_page in (
+            (page.context["items"][0]["url"], 2),
+            (page.context["previous_url"], 1),
+            (page.context["next_url"], 3),
+        ):
+            self.assertEqual(
+                parse_qs(urlsplit(link).query),
+                {
+                    "q": ["أحكام"],
+                    "category": [category],
+                    "material": ["reference"],
+                    "page": [str(target_page)],
+                },
+            )
+
+    def test_unavailable_category_keeps_generic_selected_option_and_clear(self):
+        category = "تصنيف <قديم>"
+        with patch.object(
+            services,
+            "browse",
+            return_value={
+                "items": [],
+                "categories": ["عبادات"],
+                "total": 0,
+                "has_previous": False,
+                "has_next": False,
+            },
+        ) as browse:
+            page = self.client.get(self.list_url, {"category": category})
+        browse.assert_called_once_with(query="", category=category, material="", page=1)
+        self.assertContains(
+            page,
+            '<option value="تصنيف &lt;قديم&gt;" selected>التصنيف المختار غير متاح حاليًا</option>',
+            html=True,
+        )
+        self.assertContains(page, f'<a href="{self.list_url}">مسح البحث والتصفية</a>', html=True)
+        self.assertContains(page, "عدد النتائج: 0")
+        self.assertNotContains(page, '<option value="عبادات" selected>عبادات</option>', html=True)
+
+    def test_normalized_empty_category_displays_all_without_unavailable_option(self):
+        with patch.object(
+            services,
+            "browse",
+            return_value={
+                "items": [],
+                "categories": ["عبادات"],
+                "total": 0,
+                "has_previous": False,
+                "has_next": False,
+            },
+        ) as browse:
+            page = self.client.get(self.list_url, {"category": "َ"})
+        browse.assert_called_once_with(query="", category="َ", material="", page=1)
+        self.assertNotContains(page, "التصنيف المختار غير متاح حاليًا")
+        self.assertNotContains(page, '<option value="عبادات" selected>عبادات</option>', html=True)
+        self.assertContains(page, f'<a href="{self.list_url}">مسح البحث والتصفية</a>', html=True)
+
+    def test_equal_normalized_category_variants_keep_stable_choices_and_exact_preference(self):
+        variants = ["عبادات", "عِبادات"]
+        for projected in (variants, list(reversed(variants))):
+            for category, expected in (("عَبَادات", variants[0]), (variants[1], variants[1])):
+                with self.subTest(projected=projected, category=category):
+                    with patch.object(
+                        services,
+                        "browse",
+                        return_value={
+                            "items": [],
+                            "categories": projected,
+                            "total": 0,
+                            "has_previous": False,
+                            "has_next": False,
+                        },
+                    ) as browse:
+                        page = self.client.get(self.list_url, {"category": category})
+                    browse.assert_called_once_with(query="", category=category, material="", page=1)
+                    self.assertEqual(page.context["categories"], variants)
+                    self.assertEqual(page.context["selected_category"], expected)
+                    self.assertContains(
+                        page, f'<option value="{expected}" selected>{expected}</option>', html=True
+                    )
+                    other = next(value for value in variants if value != expected)
+                    self.assertNotContains(
+                        page, f'<option value="{other}" selected>{other}</option>', html=True
+                    )
+
+    def test_stale_page_with_matching_fatwas_has_exact_first_page_recovery(self):
+        from urllib.parse import urlencode
+
+        from django.utils.html import escape
+
+        filters = {"q": "أحكام & الصلاة", "category": "عِبادات", "material": "reference", "page": 9}
+        with patch.object(services, "browse", return_value={
+            "items": [], "categories": ["عبادات"], "total": 1,
+            "has_previous": True, "has_next": False,
+        }) as browse:
+            response = self.client.get(self.list_url, filters)
+        browse.assert_called_once_with(
+            query=filters["q"], category=filters["category"], material="reference", page=9
+        )
+        first_query = "?" + urlencode({**filters, "page": 1})
+        self.assertContains(response, "عدد النتائج: 1")
+        self.assertNotContains(response, "لا توجد مواد متاحة مطابقة.")
+        self.assertContains(
+            response, f'<a href="{escape(first_query)}">العودة إلى الصفحة الأولى</a>', html=True
+        )
+        item = self.edition()
+        item.pop("body")
+        with patch.object(services, "browse", return_value={
+            "items": [item], "categories": ["عبادات"], "total": 1,
+            "has_previous": False, "has_next": False,
+        }) as browse:
+            recovered = self.client.get(self.list_url + first_query)
+        browse.assert_called_once_with(
+            query=filters["q"], category=filters["category"], material="reference", page=1
+        )
+        self.assertContains(recovered, item["title"])
+        self.assertNotContains(recovered, "العودة إلى الصفحة الأولى")
+
+    def test_true_zero_matches_does_not_offer_stale_page_recovery(self):
+        with patch.object(services, "browse", return_value={
+            "items": [], "categories": [], "total": 0,
+            "has_previous": True, "has_next": False,
+        }):
+            response = self.client.get(self.list_url, {"q": "غير موجود", "page": 9})
+        self.assertContains(response, "عدد النتائج: 0")
+        self.assertContains(response, "لا توجد مواد متاحة مطابقة.")
+        self.assertNotContains(response, "العودة إلى الصفحة الأولى")

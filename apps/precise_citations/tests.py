@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from django.db import IntegrityError, transaction
 from django.template.loader import render_to_string
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.utils.html import escape
 
 from apps.casework import services as cases
 from apps.casework.models import AnswerRevision
@@ -92,6 +93,130 @@ class ExternalReferencePresentationTests(SimpleTestCase):
             ),
         )
         self.assertEqual(data["limitation"], text)
+
+
+class CitationSourceNavigationTests(SimpleTestCase):
+    """Exercise the actual source template using an already-projected synthetic locator."""
+
+    def test_original_link_keeps_exact_time_range_for_audio_and_video(self):
+        # Both native paths must retain the same locator after the existing media
+        # URL issuance step. This is presentation only, not an authorization test.
+        from django.test import RequestFactory
+
+        request = RequestFactory().get("/casework/precise-citations/sources/synthetic/")
+        source = {
+            "reference": 'Synthetic "exact" & source <fixture> — v1 — 1.234–1.235 ثانية',
+            "file": {"media_type": "audio/wav"},
+            "locator": {"mode": "TIME", "start": 1234, "end": 1235},
+            "media_fragment": "#t=1.234,1.235",
+        }
+        for tag, video in (("audio", False), ("video", True)):
+            for issued in ("file/", "/fixture/file/?access=fabricated"):
+                with (
+                    self.subTest(tag=tag, issued=issued),
+                    patch(
+                        "apps.answer_media.templatetags.private_media_links.issue",
+                        return_value=issued,
+                    ) as issue,
+                ):
+                    html = render_to_string(
+                        "precise_citations/source.html",
+                        {"source": {**source, "video": video}, "file_url": "file/"},
+                        request=request,
+                    )
+                    self.assertEqual(issue.call_count, 1)
+                    expected = issued + source["media_fragment"]
+                    prefix = "معاينة فيديو المصدر" if video else "استماع المصدر"
+                    label = escape(f'{prefix}: {source["reference"]}')
+                    self.assertIn(
+                        f'<{tag} controls preload="metadata" src="{expected}" aria-label="{label}">',
+                        html,
+                    )
+                    self.assertIn(f'<a href="{expected}">', html)
+
+    @override_settings(FATWA_PRIVATE_MEDIA_LINKS_ENABLED=False)
+    def test_native_unsigned_source_url_keeps_the_exact_projected_range(self):
+        from django.test import RequestFactory
+
+        request = RequestFactory().get("/casework/precise-citations/sources/synthetic/")
+        source = {
+            "reference": "Synthetic audio — v1 — 0.02–0.08 ثانية",
+            "file": {"media_type": "audio/wav"},
+            "locator": {"mode": "TIME", "start": 20, "end": 80},
+            "media_fragment": "#t=0.02,0.08",
+        }
+        before = deepcopy(source)
+        html = render_to_string(
+            "precise_citations/source.html",
+            {"source": source, "file_url": "file/"},
+            request=request,
+        )
+        self.assertIn(
+            '<audio controls preload="metadata" src="file/#t=0.02,0.08" '
+            'aria-label="استماع المصدر: Synthetic audio — v1 — 0.02–0.08 ثانية">',
+            html,
+        )
+        self.assertIn('<a href="file/#t=0.02,0.08">', html)
+        self.assertEqual(source, before)
+
+    @override_settings(FATWA_PRIVATE_MEDIA_LINKS_ENABLED=False)
+    def test_text_file_link_explains_that_the_marked_location_is_not_a_file_jump(self):
+        from django.test import RequestFactory
+
+        request = RequestFactory().get("/casework/precise-citations/sources/synthetic/")
+        note = "يُفتح الملف دون انتقال تلقائي إلى موضع الإحالة المميز أعلاه."
+        source = {
+            "reference": "Synthetic text — v1 — محارف المصدر 3–8",
+            "file": {"media_type": "text/plain; charset=utf-8"},
+            "locator": {"mode": "TEXT", "start": 2, "end": 8},
+            "before": "A ",
+            "selected": "marked",
+            "after": " segment",
+        }
+        for file in (source["file"], None):
+            with self.subTest(file=file):
+                html = render_to_string(
+                    "precise_citations/source.html",
+                    {"source": {**source, "file": file}, "file_url": "file/"},
+                    request=request,
+                )
+                self.assertIn("محارف المصدر 3–8", html)
+                self.assertIn('<mark id="cited-position">marked</mark>', html)
+                if file:
+                    self.assertIn(note, html)
+                    self.assertIn('<a href="file/">', html)
+                    self.assertNotIn("#:~:text=", html)
+                else:
+                    self.assertNotIn(note, html)
+                    self.assertNotIn('<a href="file/">', html)
+
+    def test_page_and_metadata_links_retain_existing_file_behavior(self):
+        from django.test import RequestFactory
+
+        request = RequestFactory().get("/casework/precise-citations/sources/synthetic/")
+        for mode, expected in (("PAGE", "file/#page=2"), ("METADATA", "file/")):
+            with (
+                self.subTest(mode=mode),
+                patch(
+                    "apps.answer_media.templatetags.private_media_links.issue", return_value="file/"
+                ),
+            ):
+                html = render_to_string(
+                    "precise_citations/source.html",
+                    {
+                        "source": {
+                            "file": {"media_type": "application/pdf"},
+                            "locator": {"mode": mode, "start": 2},
+                        },
+                        "file_url": "file/",
+                    },
+                    request=request,
+                )
+                self.assertIn(f'<a href="{expected}">', html)
+                self.assertNotIn("#t=", html)
+                self.assertNotIn("يُفتح الملف دون انتقال تلقائي", html)
+                self.assertNotIn("<audio", html)
+                self.assertNotIn("<video", html)
 
 
 @override_settings(**FEATURES)

@@ -131,3 +131,77 @@ class SavedCollectionStatePresentationTests(TestCase):
         self.assertIn("ملاحظتي الخاصة لا نص المصدر", article)
         self.assertIn("Synthetic private note", article)
         self.assertNotIn("<textarea", article)
+
+class ResearchSourceTextFidelityTests(TestCase):
+    """HTML pre elements must not discard actual leading line breaks."""
+
+    def setUp(self):
+        app_templates = Path(__file__).resolve().parent / "templates"
+        base_templates = Path(__file__).resolve().parents[2] / "templates"
+        self.engine = Engine(dirs=[app_templates, base_templates])
+        self.result = {"public_ref": "synthetic-case", "evidence_version": 1}
+        self.base = {"result": self.result, "csrf_token": "synthetic-token"}
+
+    def pre_texts(self, template_name, context):
+        html = self.engine.get_template(template_name).render(Context(
+            {**self.base, **context}, use_l10n=False, use_tz=False,
+        ))
+        # The HTML parser discards one LF immediately after a pre start tag.
+        return [unescape(raw).removeprefix("\n") for raw in
+                re.findall(r"<pre(?:\s[^>]*)?>(.*?)</pre>", html, re.DOTALL)]
+
+    def transcript(self, question, answer):
+        return {
+            "source_id": "synthetic-source", "source_sha256": "a" * 64,
+            "question": {"text": question, "start_ms": 10, "end_ms": 20},
+            "answer": {"text": answer, "start_ms": 30, "end_ms": 40},
+        }
+
+    def comparison(self, kind, opened):
+        return self.pre_texts("research_workspace/collection_material.html", {
+            "item": {"id": "synthetic-item", "title": "Synthetic item",
+                     "kind": kind, "opened": opened,
+                     "resource": {"identifier": "synthetic-source", "sha256": "a" * 64}},
+        })
+
+    def test_open_transcript_preserves_both_exact_text_values(self):
+        for question, answer in (("\n\nQuestion < &\nEnd", "\nAnswer\tEnd"),
+                                 ("Question", "Answer")):
+            with self.subTest(question=question):
+                opened = self.transcript(question, answer)
+                self.assertEqual(self.pre_texts("research_workspace/desk.html", {
+                    "opened_kind": "TRANSCRIPT", "opened": opened,
+                }), [question, answer])
+
+    def test_comparison_transcript_preserves_both_exact_text_values(self):
+        for question, answer in (("\nQuestion", "\n\nAnswer < &\tEnd"),
+                                 ("Question", "Answer")):
+            with self.subTest(question=question):
+                self.assertEqual(self.comparison(
+                    "TRANSCRIPT", self.transcript(question, answer)), [question, answer])
+
+    def test_open_knowledge_preserves_exact_linked_material(self):
+        for text in ("\n\nMaterial < &\nEnd", "Material"):
+            with self.subTest(text=text):
+                opened = {"title": "Synthetic relationship", "material": {
+                    "source_id": "synthetic-source", "start_ms": 10, "end_ms": 20,
+                    "text": text,
+                }}
+                self.assertEqual(self.pre_texts("research_workspace/desk.html", {
+                    "opened_kind": "KNOWLEDGE", "opened": opened,
+                }), [text])
+
+    def test_comparison_knowledge_preserves_exact_linked_material(self):
+        for text in ("\nMaterial < &\nEnd", "Material"):
+            with self.subTest(text=text):
+                self.assertEqual(self.comparison("KNOWLEDGE", {"material": {
+                    "source_id": "synthetic-source", "start_ms": 10, "end_ms": 20,
+                    "text": text,
+                }}), [text])
+
+    def test_comparison_approved_fatwa_preserves_exact_answer_text(self):
+        for text in ("\n\nApproved answer < &\nEnd", "Approved answer"):
+            with self.subTest(text=text):
+                self.assertEqual(self.comparison("APPROVED_FATWA", {
+                    "answer_revision": 3, "case_ref": "synthetic-case", "text": text,
+                }), [text])

@@ -7,7 +7,12 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, override_settings
 
 from apps.editorial_queue.services import build_queue_catalog
-from apps.editorial_search.highlights import MAX_MATCHES, MAX_TEXT_LENGTH, highlight
+from apps.editorial_search.highlights import (
+    MAX_MATCHES,
+    MAX_TEXT_LENGTH,
+    first_literal_phrase,
+    highlight,
+)
 from apps.editorial_search.services import search_catalog
 
 
@@ -192,3 +197,27 @@ class HighlightViewTests(SimpleTestCase):
         self.assertContains(response, "تمييز محدود في هذا الحقل")
         self.assertEqual(HighlightMarkup(response.content.decode()).code_texts, [original])
         self.assertEqual(response.context["rows"][0]["matched_fields"], ())
+
+
+class FirstLiteralPhraseTests(SimpleTestCase):
+    def test_exact_phrase_not_separate_terms_and_first_original_alias(self):
+        original = "صلاة منفردة، بلا منفردة. صَلَاةٌ بدون سفر؛ صلاة بلا سفر"
+        result = first_literal_phrase(original, "صلاة بلا سفر")
+        self.assertEqual(result.count, 1)
+        self.assertFalse(result.limited)
+        self.assertEqual([part.text for part in result.segments if part.matched], ["صَلَاةٌ بدون سفر"])
+        self.assertEqual("".join(part.text for part in result.segments), original)
+
+    def test_empty_overlong_and_unaligned_fall_back_to_exact_original(self):
+        examples = (
+            ("أَحكام", "\u064e", False),
+            ("x" * (MAX_TEXT_LENGTH + 1), "x", True),
+            ("\u1100\u1161 أحكام", "가", True),
+            ("أحكام", "x" * 81, True),
+        )
+        for original, query, limited in examples:
+            with self.subTest(query=query[:10]):
+                result = first_literal_phrase(original, query)
+                self.assertEqual(result.count, 0)
+                self.assertEqual(result.limited, limited)
+                self.assertEqual("".join(part.text for part in result.segments), original)

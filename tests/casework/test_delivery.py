@@ -9,9 +9,8 @@ from threading import Event
 from time import monotonic
 from unittest.mock import patch
 
-from django.core.management import call_command
 from django.db import IntegrityError, connection, connections, transaction
-from django.test import TransactionTestCase
+from django.test import SimpleTestCase, TransactionTestCase
 from django.utils import timezone
 
 from apps.casework import delivery as d
@@ -29,6 +28,101 @@ from apps.delivery_queue.models import (
 )
 from tests.casework.delivery_fixtures import CaseDeliveryFixture
 from tests.casework.test_core import TestDirectory
+
+
+class DeliveryProbeIdentityTests(SimpleTestCase):
+    def test_forward_probe_distinguishes_validated_client_and_observed_server(self):
+        from contextlib import ExitStack
+        from unittest.mock import MagicMock
+
+        from django.conf import settings
+
+        from apps.intake_workflow.contracts import DATABASE_ROLE
+        from apps.intake_workflow.guards import DatabaseTarget
+        from tests.casework.forward_migration_probe import read_database_identity
+
+        configured = {"HOST": "127.0.0.1", "PORT": "15432"}
+        expected = {
+            "database": "wave7_synthetic_probe_fixture",
+            "role": DATABASE_ROLE,
+            "owner": DATABASE_ROLE,
+            "version": 180007,
+            "oid": 12345,
+            "client_host": "127.0.0.1",
+            "client_port": 15432,
+            "server_host": "172.18.0.2",
+            "server_port": 5432,
+        }
+        target = DatabaseTarget(
+            "default", expected["database"], expected["database"], "test_" + expected["database"]
+        )
+        backend = MagicMock()
+        backend.settings_dict = dict(configured)
+        backend.cursor.return_value.__enter__.return_value.fetchone.return_value = (
+            expected["database"], DATABASE_ROLE, expected["version"], expected["oid"],
+            DATABASE_ROLE, expected["server_host"], expected["server_port"],
+        )
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(settings.DATABASES["default"], configured))
+            guard = stack.enter_context(patch(
+                "apps.intake_workflow.guards.validate_write_configuration", return_value=target
+            ))
+            stack.enter_context(patch("tests.casework.forward_migration_probe.connection", backend))
+            self.assertEqual(read_database_identity(), expected)
+            guard.assert_called_once_with(synthetic_fixtures_only=True)
+
+            # The observed settings must still match the approved client endpoint.
+            for key, bad in (("HOST", "172.18.0.2"), ("PORT", "5432")):
+                with self.subTest(key=key):
+                    backend.settings_dict = {**configured, key: bad}
+                    with self.assertRaises(AssertionError):
+                        read_database_identity()
+            backend.settings_dict = dict(configured)
+
+            # An observed external server address or invalid server port fails closed.
+            cursor = backend.cursor.return_value.__enter__.return_value
+            for host, port in (("8.8.8.8", 5432), ("172.18.0.2", 0)):
+                with self.subTest(host=host, port=port):
+                    cursor.fetchone.return_value = (
+                        expected["database"], DATABASE_ROLE, expected["version"], expected["oid"],
+                        DATABASE_ROLE, host, port,
+                    )
+                    with self.assertRaises(AssertionError):
+                        read_database_identity()
+
+
+class ProbeDropBudgetTests(SimpleTestCase):
+    def test_maintenance_drop_restores_previous_session_value_on_success_and_failure(self):
+        from unittest.mock import Mock, call
+
+        from psycopg import sql
+
+        from tests.casework.forward_migration_probe import maintenance_drop_budget
+
+        drop = sql.SQL("DROP DATABASE {}").format(sql.Identifier("wave7_synthetic_probe_fixture"))
+        set_timeout = "SELECT set_config('statement_timeout', %s, false)"
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                cursor = Mock()
+                cursor.fetchone.return_value = ("1709ms",)
+                if failed:
+                    def execute(query, *args):
+                        if query == drop:
+                            raise RuntimeError("synthetic DROP failure")
+
+                    cursor.execute.side_effect = execute
+                    with self.assertRaisesRegex(RuntimeError, "synthetic DROP failure"):
+                        with maintenance_drop_budget(cursor):
+                            cursor.execute(drop)
+                else:
+                    with maintenance_drop_budget(cursor):
+                        cursor.execute(drop)
+                self.assertEqual(cursor.execute.call_args_list, [
+                    call("SHOW statement_timeout"),
+                    call(set_timeout, ["30s"]),
+                    call(drop),
+                    call(set_timeout, ["1709ms"]),
+                ])
 
 
 class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
@@ -350,30 +444,107 @@ class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
         self.assertEqual(ApprovalClaim.objects.count(), 1)
 
     def test_guard_migration_preserves_populated_bindings_and_signed_evidence(self):
+        import json
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+        from uuid import uuid4
+
+        from django.conf import settings
+        from django.db.migrations.recorder import MigrationRecorder
+        from psycopg import sql
+
+        from apps.intake_workflow import guards
+        from tests.casework.forward_migration_probe import maintenance_drop_budget, read_database_identity
+
         self.approve()
         self.stage()
         self.deliver()
-        models = (
-            CaseDelivery,
-            ApprovalClaim,
-            DeliveryIntent,
-            ProviderReceipt,
-            ProviderSignatureEvidence,
-        )
+        self.assertTrue(self.status()["delivery_verified"])
+        parent = guards.require_synthetic_write(synthetic_fixtures_only=True)
+        self.assertEqual(parent.database_name, settings.WAVE7_TEST_DATABASE_NAME)
+        models = (CaseDelivery, ApprovalClaim, DeliveryIntent, ProviderReceipt, ProviderSignatureEvidence)
         before = [list(model.objects.order_by("pk").values()) for model in models]
-        try:
-            call_command("migrate", "casework", "0003", interactive=False, verbosity=0)
-            self.assertEqual(
-                before, [list(model.objects.order_by("pk").values()) for model in models]
+        migrations_before = set(MigrationRecorder(connection).applied_migrations())
+        # Same fixed synthetic role and server as the existing Foundation probe
+        # and runner. Pin the exact newly-created DB OID before a child can write;
+        # never reuse or force-drop an unknown/replaced/active database.
+        identity = read_database_identity()
+        self.assertEqual((identity["database"], identity["oid"]), (parent.database_name, parent.database_oid))
+        name = "wave7_synthetic_probe_" + uuid4().hex[:12]
+
+        def probe_identity(cursor):
+            cursor.execute(
+                "SELECT oid::bigint, pg_get_userbyid(datdba) FROM pg_database WHERE datname=%s",
+                [name],
             )
+            return cursor.fetchone()
+
+        with connection.cursor() as cursor:
+            self.assertIsNone(probe_identity(cursor))
+            cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+            created = probe_identity(cursor)
+        self.assertIsNotNone(created)
+        oid, owner = created
+        self.assertEqual(owner, identity["role"])
+        self.assertNotEqual(oid, parent.database_oid)
+        try:
+            env = dict(
+                os.environ, PGDATABASE=name, PGTESTDATABASE="test_" + name,
+                PGHOST=identity["client_host"], PGPORT=str(identity["client_port"]),
+                PGUSER=identity["role"],
+                DJANGO_SETTINGS_MODULE="config.settings.casework_test",
+            )
+            expected = {**identity, "database": name, "oid": oid, "owner": owner}
+            command = [sys.executable, "-m", "tests.casework.forward_migration_probe"]
+            root = Path(__file__).resolve().parents[2]
+            # A wrong OID or observed server endpoint must fail before the first write.
+            for wrong in (
+                {**expected, "oid": oid + 1},
+                {**expected, "server_port": expected["server_port"] % 65535 + 1},
+            ):
+                rejected = subprocess.run(
+                    [*command, settings.SETTINGS_MODULE], cwd=root, env=env,
+                    input=json.dumps(wrong), capture_output=True, text=True, timeout=30,
+                )
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("historical_probe_database_identity_mismatch", rejected.stderr)
+            empty = subprocess.run(
+                [*command, "--assert-empty"], cwd=root, env=env, input=json.dumps(expected),
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(empty.returncode, 0, empty.stderr)
+            self.assertIn("HISTORICAL_PROBE_EMPTY_VERIFIED", empty.stdout)
+
+            result = subprocess.run(
+                [*command, settings.SETTINGS_MODULE], cwd=root, env=env,
+                input=json.dumps(expected), capture_output=True, text=True,
+                # Enclosing limit exceeds the 120+60 second nested bounds and
+                # allows the bounded historical fixture and migration setup.
+                timeout=420,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("HISTORICAL_FORWARD_EVIDENCE_VERIFIED", result.stdout)
         finally:
-            # Reversing casework also reverses dependent apps; restore the
-            # complete current graph before any current service reads it.
-            call_command("migrate", interactive=False, verbosity=0)
+            self.assertEqual(guards.require_owned_database(synthetic_fixtures_only=True), parent)
+            self.assertEqual(read_database_identity(), identity)
+            with connection.cursor() as cursor:
+                self.assertEqual(probe_identity(cursor), created)
+                cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datid=%s", [oid])
+                self.assertEqual(cursor.fetchone()[0], 0)
+                # Do not cancel sessions or use FORCE. Refuse on identity drift.
+                with maintenance_drop_budget(cursor):
+                    cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+                self.assertIsNone(probe_identity(cursor))
+        self.assertEqual(guards.require_owned_database(synthetic_fixtures_only=True), parent)
         self.assertEqual(before, [list(model.objects.order_by("pk").values()) for model in models])
+        self.assertEqual(migrations_before, set(MigrationRecorder(connection).applied_migrations()))
+
         self.assertTrue(self.status()["delivery_verified"])
         with self.assertRaises(IntegrityError), transaction.atomic():
             CaseDelivery.objects.update(split=False)
+        self.assertEqual(before, [list(model.objects.order_by("pk").values()) for model in models])
 
     def test_synthetic_ack_required_and_preparation_does_not_write(self):
         self.approve()

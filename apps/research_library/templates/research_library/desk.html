@@ -17,8 +17,8 @@
 {% if selected.payload.recorded_text %}<h4>النص المحفوظ في هذه النسخة</h4><div class="original">{{ selected.payload.recorded_text }}</div>{% endif %}
 {% if selected.file %}<p>ملف هذه النسخة: <bdi>{{ selected.file.filename }}</bdi> · {{ selected.file.size }} بايت.</p>
 {% if 'READ' in selected.allowed_uses %}{% private_media_url '/casework/staff/library/'|add:selected.version_id|add:'/file/' as private_file_url %}
-{% if selected.payload.kind == 'AUDIO' %}<audio class="library-player" controls preload="metadata" src="{{ private_file_url }}"><a href="{{ private_file_url }}">فتح التسجيل</a></audio>
-{% elif selected.payload.kind == 'VIDEO' %}<video class="library-player" controls preload="metadata" width="280" src="{{ private_file_url }}"><a href="{{ private_file_url }}">فتح التسجيل المرئي</a></video>
+{% if selected.payload.kind == 'AUDIO' %}<audio class="library-player" controls preload="metadata" src="{{ private_file_url }}" aria-label="{{ selected.payload.title }}"><a href="{{ private_file_url }}">فتح التسجيل</a></audio>
+{% elif selected.payload.kind == 'VIDEO' %}<video class="library-player" controls preload="metadata" width="280" src="{{ private_file_url }}" aria-label="{{ selected.payload.title }}"><a href="{{ private_file_url }}">فتح التسجيل المرئي</a></video>
 {% elif selected.payload.kind == 'IMAGE' %}<img class="library-player" width="280" src="{{ private_file_url }}" alt="{{ selected.payload.title }}">
 {% else %}<p><a href="{{ private_file_url }}">فتح ملف النسخة المصرح بقراءتها</a></p>{% endif %}
 {% else %}<p>الملف محفوظ، ولم تُتح قراءة محتواه لهذه الهوية الآن.</p>{% endif %}

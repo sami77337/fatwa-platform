@@ -263,7 +263,11 @@ def journey(result):
     if result["clarification"]:
         next_step = dict(
             title="مطلوب توضيح منك",
-            text="أرسل ردك ويمكنك إرفاق ملف معه في الخطوة نفسها.",
+            text=(
+                "أرسل ردك ويمكنك إرفاق ملف معه في الخطوة نفسها."
+                if result["attachments_enabled"]
+                else "أرسل ردك في حقل النص أدناه. لا تتاح المرفقات في هذا الإعداد."
+            ),
             anchor="followup",
             action="الرد على الاستيضاح",
         )

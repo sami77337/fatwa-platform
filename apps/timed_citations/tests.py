@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from django.core import signing
 from django.db import IntegrityError, transaction
-from django.test import Client, TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import Client, RequestFactory, SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from apps.answer_media import services as media
@@ -37,6 +38,45 @@ SETTINGS = {
     "FATWA_CASE_ATTACHMENTS_ENABLED": True,
     "FATWA_SOURCE_RIGHTS_ENFORCED": True,
 }
+
+
+class TimedPlayerPresentationTests(SimpleTestCase):
+    """The already-projected recording and actual listening range name the player."""
+
+    @override_settings(FATWA_PRIVATE_MEDIA_LINKS_ENABLED=False)
+    def test_player_name_distinguishes_saved_and_expanded_listening_ranges(self):
+        request = RequestFactory().post("/casework/staff/")
+        for first, last, fragment in ((20, 60, "0.02,0.06"), (0, 100, "0,0.1")):
+            with self.subTest(first=first, last=last):
+                player_url = f"/casework/staff/timed-citations/fixture/review-audio/#t={fragment}"
+                html = render_to_string(
+                    "timed_citations/desk.html",
+                    {
+                        "player_url": player_url,
+                        "preview": {
+                            "filename": "synthetic-recording.wav",
+                            "source_version": 2,
+                            "start_ms": 20,
+                            "end_ms": 60,
+                            "preview_start_ms": first,
+                            "preview_end_ms": last,
+                        },
+                    },
+                    request=request,
+                )
+                label = (
+                    "استماع المصدر: synthetic-recording.wav — إصدار 2 — "
+                    f"من {first} إلى {last} مللي ثانية"
+                )
+                self.assertIn(
+                    f'<audio controls preload="none" src="{player_url}" aria-label="{label}">',
+                    html,
+                )
+                self.assertIn("الموضع المحفوظ: 20–60 مللي ثانية", html)
+
+    def test_no_player_is_rendered_when_only_history_is_projected(self):
+        html = render_to_string("timed_citations/desk.html", {})
+        self.assertNotIn("<audio", html)
 
 
 class ExactMediaRights(TimedMediaRights):
@@ -551,6 +591,11 @@ class TimedTests(Fixture, TransactionTestCase):
         }
         page = post(client, "/casework/staff/", player, page)
         self.assertContains(page, "#t=0.01,0.09")
+        self.assertContains(
+            page,
+            f'aria-label="استماع المصدر: {self.pin["filename"]} — إصدار '
+            f'{self.pin["version"]} — من 10 إلى 90 مللي ثانية"',
+        )
         review_url = f"/casework/staff/timed-citations/{row.pk}/review-audio/"
         self.assertEqual(client.get(review_url).content, self.audio["raw"])
         url = f"/casework/staff/timed-citations/{row.pk}/audio/"

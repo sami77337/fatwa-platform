@@ -22,14 +22,17 @@
 <form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="research_add"><input type="hidden" name="case_ref" value="{{ result.public_ref }}"><input type="hidden" name="state" value="{{ selection }}"><label for="note">ملاحظة تحريرية بشرية للإحالة</label><textarea id="note" name="note" maxlength="2000"></textarea><label><input type="checkbox" name="confirm" value="yes" required>راجعت المصدر وأطلب إضافته إلى نسخة جديدة من الجواب المحفوظ، مع إلغاء الاعتماد السابق. النص غير المحفوظ في محرر آخر لا يُنقل تلقائيًا.</label><button>إضافة إحالة دقيقة للجواب المحفوظ</button></form>
 {% elif opened_kind == "TRANSCRIPT" %}
 <h3>نص التفريغ المحفوظ</h3><p>مصدر الدرس: <bdi>{{ opened.source_id }}</bdi> · الموضع {{ opened.question.start_ms }}–{{ opened.question.end_ms }} مللي ثانية.</p>
-<h4>السؤال الأصلي</h4><pre>{{ opened.question.text }}</pre>
-{% if opened.answer %}<h4>جواب المصدر المحفوظ</h4><p>نقل من المصدر، وليس اعتمادًا لجواب القضية.</p><pre>{{ opened.answer.text }}</pre>{% endif %}
+<h4>السؤال الأصلي</h4><pre>
+{{ opened.question.text }}</pre>
+{% if opened.answer %}<h4>جواب المصدر المحفوظ</h4><p>الموضع {{ opened.answer.start_ms }}–{{ opened.answer.end_ms }} مللي ثانية.</p><p>نقل من المصدر، وليس اعتمادًا لجواب القضية.</p><pre>
+{{ opened.answer.text }}</pre>{% endif %}
 <p>بصمة المصدر: <bdi>{{ opened.source_sha256 }}</bdi></p><p>لا يتوافر ربط مثبت لملف تشغيل هذا الدرس هنا؛ لا يُنشأ رابط وسائط تخميني.</p>
 {% if reports_enabled %}<form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="report_prepare"><input type="hidden" name="case_ref" value="{{ result.public_ref }}"><input type="hidden" name="target_kind" value="TRANSCRIPT"><input type="hidden" name="target_id" value="{{ opened_resource_id }}"><button>الإبلاغ عن مشكلة في هذا التفريغ</button></form>{% endif %}
 {% elif opened_kind == "KNOWLEDGE" %}
 <h3>{{ opened.title }}</h3><p>علاقة علمية معتمدة بشريًا ضمن المنشور التجريبي المصرح.</p>
 {% if opened.source %}<p>{{ opened.source.work_title }} · {{ opened.source.edition_title }} · جزء {{ opened.source.printed_part }} صفحة {{ opened.source.printed_page }}</p><p>مرجع فهرسي، وليس متن الكتاب.</p>{% endif %}
-{% if opened.material %}<p>مصدر <bdi>{{ opened.material.source_id }}</bdi> · {{ opened.material.start_ms }}–{{ opened.material.end_ms }} مللي ثانية.</p><pre>{{ opened.material.text }}</pre>{% endif %}
+{% if opened.material %}<p>مصدر <bdi>{{ opened.material.source_id }}</bdi> · {{ opened.material.start_ms }}–{{ opened.material.end_ms }} مللي ثانية.</p><pre>
+{{ opened.material.text }}</pre>{% endif %}
 {% endif %}
 {% if collections_available %}<form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="research_collect"><input type="hidden" name="case_ref" value="{{ result.public_ref }}"><input type="hidden" name="source_state" value="{{ selection }}"><button>حفظ هذه المادة في مجموعة خاصة</button></form>{% endif %}
 <form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="research_back"><input type="hidden" name="case_ref" value="{{ result.public_ref }}"><input type="hidden" name="state" value="{{ back_state }}"><button>العودة إلى نتائج البحث نفسها</button></form>

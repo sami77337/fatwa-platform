@@ -1,11 +1,14 @@
 """V11 one-step requester replies, safe retry and canonical Mufti handoff."""
 
+import re
 import tempfile
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError
-from django.test import TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
 from apps.case_attachments import services as attachments
 from apps.case_attachments.models import CaseAttachment
@@ -169,6 +172,33 @@ class ReplyFormTests(PortalFixture, TransactionTestCase):
         self.assertEqual(self.reply(page, with_file=False).status_code, 303)
         self.assertContains(self.client.get(URL), "حُفظ ردك ضمن القضية")
 
+    def test_saved_reply_rows_show_their_exact_same_case_evidence_versions(self):
+        public_ref = services.snapshot(token=self.a["token"], synthetic_fixtures_only=True)[
+            "public_ref"
+        ]
+        for text in ("Version two <literal>", "Version three & literal"):
+            response = self.reply(with_file=False, text=text)
+            self.assertEqual(response.status_code, 303, response.content)
+        page = self.client.get(URL)
+        result = services.snapshot(token=self.a["token"], synthetic_fixtures_only=True)
+        self.assertEqual(result["public_ref"], public_ref)
+        self.assertEqual(result["evidence_version"], 3)
+        self.assertEqual(Case.objects.count(), 1)
+        self.assertEqual(CaseEvidence.objects.count(), 3)
+        self.assertEqual([entry["evidence_version"] for entry in result["history"]], [1, 2, 3])
+        self.assertContains(page, public_ref)
+        rows = re.findall(
+            r'<article data-history-kind="(question|followup)">(.*?)</article>',
+            page.content.decode(),
+            re.S,
+        )
+        self.assertEqual([kind for kind, _ in rows], ["question", "followup", "followup"])
+        self.assertEqual(result["history"][0]["text"], "  سؤال اصطناعي حرفي\na")
+        for version, (_, row) in enumerate(rows, 1):
+            self.assertIn(f"إصدار الوقائع {version}</p>", row)
+        self.assertIn("Version two &lt;literal&gt;", rows[1][1])
+        self.assertIn("Version three &amp; literal", rows[2][1])
+
     def test_native_empty_optional_file_is_text_reply_but_dual_file_fields_rejected(self):
         response = self.reply(with_file=False, reply_attachment="")
         self.assertEqual(response.status_code, 303, response.content)
@@ -244,3 +274,135 @@ class ReplyFormTests(PortalFixture, TransactionTestCase):
         response = self.client.get(URL)
         self.assertContains(response, 'id="portal-token"')
         self.assertNotContains(response, "سؤال اصطناعي حرفي")
+
+
+class FollowupVersionPresentationTests(SimpleTestCase):
+    def test_only_saved_question_and_reply_rows_show_exact_evidence_versions(self):
+        stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        result = {
+            "public_ref": "FT-TEST",
+            "revision": 6,
+            "evidence_version": 4,
+            "clarification": None,
+            "answer": None,
+            "history": [
+                dict(kind=kind, label=kind, text=text, created_at=stamp, evidence_version=version)
+                for kind, text, version in (
+                    ("question", "Original & question", 1),
+                    ("clarification", "Team message", 1),
+                    ("followup", "First <reply>", 2),
+                    ("followup", "Later reply", 4),
+                )
+            ],
+            "attachments": [],
+            "attachments_enabled": False,
+        }
+        journey = services.journey(result)
+        page = render_to_string(
+            "requester_portal/portal.html",
+            {"result": result, **journey, "csrf_token": "synthetic-render-only"},
+        )
+        rows = re.findall(r'<article data-history-kind="([^"]+)">(.*?)</article>', page, re.S)
+        self.assertEqual(
+            [kind for kind, _ in rows], ["question", "clarification", "followup", "followup"]
+        )
+        for index, version in ((0, 1), (2, 2), (3, 4)):
+            with self.subTest(version=version):
+                self.assertIn(f"إصدار الوقائع {version}</p>", rows[index][1])
+        self.assertNotIn("إصدار الوقائع", rows[1][1])
+        self.assertIn("Original &amp; question", rows[0][1])
+        self.assertIn("First &lt;reply&gt;", rows[2][1])
+        self.assertEqual([r["evidence_version"] for r in journey["timeline"]], [1, 1, 2, 4])
+
+
+class ClarificationGuidancePresentationTests(SimpleTestCase):
+    def test_clarification_guidance_matches_rendered_attachment_control(self):
+        for attachments_enabled in (False, True):
+            with self.subTest(attachments_enabled=attachments_enabled):
+                result = {
+                    "public_ref": "FT-TEST",
+                    "revision": 2,
+                    "evidence_version": 1,
+                    "clarification": "Synthetic clarification",
+                    "answer": None,
+                    "history": [],
+                    "attachments": [],
+                    "attachments_enabled": attachments_enabled,
+                }
+                journey = services.journey(result)
+                page = render_to_string(
+                    "requester_portal/portal.html",
+                    {"result": result, **journey, "csrf_token": "synthetic-render-only"},
+                )
+                self.assertIn('href="#followup"', page)
+                self.assertIn('id="portal-followup"', page)
+                self.assertEqual('id="reply-attachment"' in page, attachments_enabled)
+                self.assertEqual(
+                    "\u0625\u0631\u0641\u0627\u0642 \u0645\u0644\u0641" in journey["next_step"]["text"],
+                    attachments_enabled,
+                )
+                self.assertIn(journey["next_step"]["text"], page)
+
+
+class ReportChoicePresentationTests(SimpleTestCase):
+    def render_form(self, targets, **draft):
+        result = {
+            "public_ref": "FT-TEST",
+            "revision": 2,
+            "evidence_version": 1,
+            "clarification": None,
+            "answer": None,
+            "history": [],
+            "attachments": [],
+            "attachments_enabled": False,
+        }
+        return render_to_string(
+            "requester_portal/portal.html",
+            {
+                "result": result,
+                **services.journey(result),
+                "csrf_token": "synthetic-render-only",
+                "reporting": {
+                    "targets": targets,
+                    "reports": [],
+                    "reasons": {"BROKEN_LINK": "Link", "BROKEN_MEDIA": "Media"},
+                },
+                **draft,
+            },
+        )
+
+    def test_report_requires_explicit_target_and_reason_on_fresh_or_retry_form(self):
+        targets = [
+            {"key": "answer-v2", "label": "Synthetic answer"},
+            {"key": "part-v2", "label": "Part <2> & evidence"},
+        ]
+        for draft in (
+            {},
+            {"report_description": "<untouched> details", "report_evidence": "where & how"},
+        ):
+            with self.subTest(retry=bool(draft)):
+                page = self.render_form(targets, **draft)
+                self.assertIn(
+                    '<select id="report-target" name="selected_target" required>'
+                    '<option value="" selected disabled>',
+                    page,
+                )
+                self.assertIn(
+                    '<select id="report-reason" name="reason" required>'
+                    '<option value="" selected disabled>',
+                    page,
+                )
+                self.assertIn(
+                    '<option value="part-v2">Part &lt;2&gt; &amp; evidence</option>', page
+                )
+                self.assertNotIn('<option value="answer-v2" selected', page)
+                self.assertNotIn('<option value="BROKEN_LINK" selected', page)
+                if draft:
+                    self.assertIn("&lt;untouched&gt; details</textarea>", page)
+                    self.assertIn("where &amp; how</textarea>", page)
+
+    def test_no_current_targets_never_offer_report_choices(self):
+        page = self.render_form([], report_description="retained draft")
+        self.assertNotIn('id="report-target"', page)
+        self.assertNotIn('id="report-reason"', page)
+        self.assertNotIn('name="action" value="content_report"', page)

@@ -20,8 +20,8 @@
 {% empty %}<p>لا توجد مرفقات محفوظة.</p>{% endfor %}
 {% if preview %}<section><h2>معاينة الأصل: {{ preview.filename }}</h2><p>نص المصدر الأصلي دون تحرير — إصدار الوقائع {{ preview.evidence_version }}</p>{% if preview.kind == "text" %}<pre>{{ preview.text }}</pre>
 {% elif preview.kind == "image" %}<img src="{{ private_preview_url }}" alt="معاينة المرفق الاصطناعي {{ preview.filename }}" width="280">
-{% elif preview.kind == "audio" %}<audio controls preload="metadata" src="{{ private_preview_url }}">متصفحك لا يدعم تشغيل الصوت.</audio>
-{% elif preview.kind == "video" %}<video controls preload="metadata" width="280" src="{{ private_preview_url }}">متصفحك لا يدعم تشغيل الفيديو. استخدم تنزيل الأصل.</video>
+{% elif preview.kind == "audio" %}<audio controls preload="metadata" src="{{ private_preview_url }}" aria-label="معاينة المرفق الصوتي: {{ preview.filename }}">متصفحك لا يدعم تشغيل الصوت.</audio>
+{% elif preview.kind == "video" %}<video controls preload="metadata" width="280" src="{{ private_preview_url }}" aria-label="معاينة مرفق الفيديو: {{ preview.filename }}">متصفحك لا يدعم تشغيل الفيديو. استخدم تنزيل الأصل.</video>
 {% elif preview.kind == "pdf" %}<iframe title="معاينة PDF الخاصة" src="{{ private_preview_url }}" sandbox width="280" height="400"></iframe>
 {% endif %}</section>{% endif %}
 {% endblock %}

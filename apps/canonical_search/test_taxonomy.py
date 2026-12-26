@@ -128,26 +128,44 @@ class ReviewedTaxonomySearchTests(TaxonomyFixture, TransactionTestCase):
             {"action": "cs_open", "case_ref": self.receipt["public_ref"]}, page,
         )
         self.assertEqual(page.status_code, 200, page.content)
+        self.assertContains(page, 'id="canonical-taxonomy-search-form"')
+        taxonomy_page = post(
+            client, "/casework/staff/",
+            {"action": "dt_open", "case_ref": self.receipt["public_ref"],
+             "version_id": self.version["id"]}, page,
+        )
+        self.assertEqual(taxonomy_page.status_code, 200, taxonomy_page.content)
+        handoff = re.search(
+            r'<form\b[^>]*id="dt-search-handoff"[^>]*>(.*?)</form>',
+            taxonomy_page.content.decode(), re.S,
+        )
+        self.assertIsNotNone(handoff)
+        form = handoff.group(1)
         fields = {
-            "action": "cs_taxonomy_search",
-            "case_ref": self.receipt["public_ref"],
-            "query": "اصطناعي",
-            "mode": "FTS",
-            "kind": "ALL",
-            "scope": "CASE",
-            "page": "1",
-            "taxonomy_version": self.version["id"],
-            "taxonomy_node": self.nodes[1]["id"],
-            "taxonomy_children": "1",
+            key: unescape(value)
+            for key, value in re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', form)
         }
+        self.assertEqual(fields["taxonomy_version"], self.version["id"])
+        self.assertEqual(fields["case_ref"], self.receipt["public_ref"])
+        self.assertEqual(fields["action"], "cs_taxonomy_search")
+        self.assertIn(f'<option value="{self.nodes[1]["id"]}">', form)
+        fields.update(query="اصطناعي", scope="CASE", taxonomy_node=self.nodes[1]["id"],
+                      taxonomy_children="1")
         bad = post(
             client, "/casework/staff/",
-            {**fields, "taxonomy_children": "invalid"}, page,
+            {**fields, "taxonomy_children": "invalid"}, taxonomy_page,
         )
         self.assertEqual(bad.status_code, 400)
-        found = post(client, "/casework/staff/", fields, page)
+        found = post(client, "/casework/staff/", fields, taxonomy_page)
         self.assertEqual(found.status_code, 200, found.content)
         self.assertContains(found, "canonical-taxonomy-scope")
+        self.assertContains(
+            found, 'class="canonical-hit-reason">سبب ظهور النتيجة: مطابقة عبر الفهرس النصي.'
+        )
+        self.assertContains(
+            found,
+            'class="canonical-hit-classification">نطاق التصنيف: القضية ضمن المرشح التصنيفي',
+        )
         self.assertGreater(found.context["result"]["total"], 0)
         match = re.search(
             r'value="cs_source".*?name="state" value="([^"]+)"',

@@ -150,7 +150,7 @@ class PublicAnswerMediaBrowserTests(MediaFixture, LiveServerTestCase):
         self.fail(f"native control did not play the exact selected original: {state!r}")
 
     def test_native_transcript_revision_review_public_playback_seek_and_withdrawal(self):
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import expect, sync_playwright
 
         OUT.mkdir(parents=True, exist_ok=True)
         proof = {
@@ -266,6 +266,9 @@ class PublicAnswerMediaBrowserTests(MediaFixture, LiveServerTestCase):
                         source_response.value.headers.get("content-disposition", ""),
                     )
                     self.assertTrue(self.media_state(anonymous)["paused"])
+                    expect(anonymous.locator("audio[controls]")).to_have_accessible_name(
+                        "تسجيل الجواب الاصطناعي المراجع"
+                    )
                     self.assertEqual(anonymous.locator(".reviewed-transcript").inner_text(), TEXT)
                     self.assertNotIn(
                         self.receipt["public_ref"], anonymous.locator("main").inner_text()
@@ -279,6 +282,9 @@ class PublicAnswerMediaBrowserTests(MediaFixture, LiveServerTestCase):
                     self.assertEqual(navigation.value.status, 200)
                     self.assertIn("#t=1,2.5", anonymous.locator("audio").get_attribute("src"))
                     proof["public_seek"] = self.play_segment(anonymous)
+                    expect(anonymous.locator("audio[controls]")).to_have_accessible_name(
+                        "مقطع بتوقيت موثق: 1–2.5 ثانية"
+                    )
                     self.capture(anonymous, "public-documented-segment", proof)
 
                     self.open_desk(editor)

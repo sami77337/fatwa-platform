@@ -114,9 +114,29 @@ filenames, owner identity, filesystem location and storage backend/key.
 - JSONL has one complete record per LF-terminated line.
 - CSV uses UTF-8, quoted RFC4180 cells and CRLF records. Each data cell is canonical
   JSON, preserving nested relationships, types, diacritics and whitespace. Decode
-  it with `csv.DictReader` followed by `json.loads` for each cell. A source string
-  beginning with a spreadsheet operator remains a JSON string rather than a
-  formula instruction.
+  it with `csv.DictReader` followed by `json.loads` for each cell. A valid
+  encoded cell can exceed Python's default CSV field limit of 131,072 characters;
+  temporarily set the limit to the serializer's 2 MiB file bound and restore it
+  when finished. For already-read UTF-8 text from your own authorized export:
+
+  ```python
+  import csv
+  import io
+  import json
+
+  def decode_records_csv(text):
+      previous_limit = csv.field_size_limit(2 * 1024 * 1024)
+      try:
+          return [
+              {key: json.loads(value) for key, value in row.items()}
+              for row in csv.DictReader(io.StringIO(text, newline=""))
+          ]
+      finally:
+          csv.field_size_limit(previous_limit)
+  ```
+
+  A source string beginning with a spreadsheet operator remains a JSON string
+  rather than a formula instruction.
 - Requested media bytes come only from the existing validated private readers;
   hashes and sizes are verified. Archive paths are generated as
   `media/0001.wav`, never from original filenames or supplied paths. Metadata-only

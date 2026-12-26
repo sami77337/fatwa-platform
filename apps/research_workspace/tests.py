@@ -1,8 +1,11 @@
 """Real PostgreSQL contracts for rights, provenance and canonical citation writes."""
 
 from dataclasses import replace
+from pathlib import Path
+from unittest import TestCase
 from unittest.mock import patch
 
+from django.template import Context, Engine
 from django.test import Client, TransactionTestCase, override_settings
 
 from apps.answer_media import services as media
@@ -383,6 +386,58 @@ class ResearchHTTPTests(ResearchFixture, TransactionTestCase):
         stale = self.send(client, opened, "research_back", state=opened.context["back_state"])
         self.assertEqual(stale.status_code, 409)
 
+    def test_native_transcript_preview_preserves_original_leading_line_breaks(self):
+        import json
+        import re
+        from html import unescape
+
+        from apps.fast8_transcript_queue.workbench.services import export_bundle, open_document
+        from apps.transcript_case_links import services as transcript_links
+
+        # Attach a distinct synthetic transcript through canonical upload/binding
+        # services; do not substitute the final response context or stored text.
+        fixture_path = (
+            Path(__file__).resolve().parents[2]
+            / "tools/transcript_pipeline/examples/synthetic-manual.json"
+        )
+        fixture = json.loads(fixture_path.read_bytes())
+        question = "\n\nSynthetic question < &\nLast line"
+        answer = "\nSynthetic answer\tEnd"
+        for row, text in zip(fixture["items"], (question, answer), strict=True):
+            row["source_id"] = "synthetic-research-leading-lf"
+            row["text"] = text
+        document = open_document(
+            json.dumps(fixture).encode("utf-8"), ".json", synthetic_fixtures_only=True
+        )
+        preview = transcript_links.preview(**self.common, bundle=export_bundle(document))
+        entry = preview["entries"][0]
+        link = transcript_links.attach(
+            **self.common, upload_id=preview["upload_id"], external_id=entry.external_id
+        )
+        self.assertTrue(link["created"])
+
+        client, landing = self.login()
+        page = self.send(
+            client, landing, "research_search", query="", kind="TRANSCRIPT",
+            edition_id="", printed_part="", printed_page="",
+        )
+        self.assertEqual(page.status_code, 200)
+        row = next(
+            row for row in page.context["result"]["results"]
+            if row["resource"]["identifier"] == link["link_id"]
+        )
+        opened = self.send(client, page, "research_view", state=row["state"])
+        self.assertEqual(opened.status_code, 200)
+        self.assertEqual(opened.context["opened"]["question"]["text"], question)
+        self.assertEqual(opened.context["opened"]["answer"]["text"], answer)
+        previews = re.findall(r"<pre(?:\s[^>]*)?>(.*?)</pre>",
+                              opened.content.decode(), re.DOTALL)
+        # The native HTML parser consumes one LF immediately after <pre>.
+        self.assertEqual([unescape(text).removeprefix("\n") for text in previews],
+                         [question, answer])
+        self.assertIn("&lt; &amp;", previews[0])
+        self.assertIn("no-store", opened["Cache-Control"])
+
     def test_csrf_rights_revocation_and_scope_no_source_echo(self):
         client, landing = self.login()
         self.assertEqual(
@@ -435,3 +490,70 @@ class ResearchHTTPTests(ResearchFixture, TransactionTestCase):
             closed = self.send(client, page, "research_view", state=hidden(page, "state"))
         self.assertEqual(closed.status_code, 409)
         self.assertNotIn(self.transcript_text, closed.content.decode())
+
+
+class ResearchDeskTranscriptPresentationTests(TestCase):
+    def render_transcript(self, answer):
+        templates = Path(__file__).resolve().parent / "templates"
+        base_templates = Path(__file__).resolve().parents[2] / "templates"
+        template = Engine(dirs=[templates, base_templates]).get_template(
+            "research_workspace/desk.html"
+        )
+        return template.render(Context({
+            "result": {"public_ref": "synthetic", "evidence_version": 1},
+            "opened_kind": "TRANSCRIPT",
+            "opened": {
+                "source_id": "synthetic-source",
+                "question": {"start_ms": 0, "end_ms": 407, "text": "Original question"},
+                "answer": answer,
+                "source_sha256": "a" * 64,
+            },
+            "csrf_token": "synthetic-token",
+        }, use_l10n=False, use_tz=False))
+
+    def test_distinct_question_and_answer_ranges_are_preserved(self):
+        html = self.render_transcript({"start_ms": 520, "end_ms": 1143, "text": "Original answer"})
+        self.assertIn("0\u2013407", html)
+        self.assertIn("520\u20131143", html)
+        self.assertIn("Original question", html)
+        self.assertIn("Original answer", html)
+
+    def test_question_only_has_no_answer_range(self):
+        html = self.render_transcript(None)
+        self.assertIn("0\u2013407", html)
+        self.assertNotIn("520\u20131143", html)
+        self.assertEqual(html.count("\u0645\u0644\u0644\u064a \u062b\u0627\u0646\u064a\u0629"), 1)
+        self.assertNotIn("Original answer", html)
+
+
+class ResearchCollectionComparisonPresentationTests(TestCase):
+    def render_collection(self, availability):
+        from django.test import RequestFactory
+
+        from .collection_views import _page
+
+        items = [
+            {"id": str(i), "ordinal": i, "available": available,
+             "title": f"Synthetic item {i}", "note": "", "state": "synthetic-item"}
+            for i, available in enumerate(availability, start=1)
+        ]
+        response = _page(RequestFactory().get("/casework/staff/"), result={
+            "id": "synthetic-collection", "public_ref": "synthetic-case",
+            "title": "Synthetic collection", "collection_revision": 1,
+            "state": "synthetic-collection", "items": items, "searches": [],
+        })
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_compare_requires_two_available_materials(self):
+        for availability in ([], [False], [True], [True, False], [False, False]):
+            with self.subTest(availability=availability):
+                html = self.render_collection(availability)
+                self.assertNotIn('id="collection-compare-form"', html)
+                self.assertIn('name="action" value="research_open"', html)
+
+    def test_two_available_materials_keep_native_comparison(self):
+        html = self.render_collection([True, False, True])
+        self.assertIn('id="collection-compare-form"', html)
+        self.assertIn('name="first_id"', html)
+        self.assertIn('name="second_id"', html)

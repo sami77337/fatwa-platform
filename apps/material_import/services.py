@@ -27,6 +27,13 @@ from .models import (
 
 ZERO = "0" * 64
 MAX_BATCHES = 32
+PRESERVABLE_BLANK_FIELDS = {
+    "edition_label",
+    "creator",
+    "description",
+    "source_locator",
+    "recorded_text",
+}
 STATE_LABELS = {
     "STAGED": "حُفظ الأصل؛ لم يُطبّق على المكتبة",
     "MAPPED": "حُفظ ربط الحقول؛ أعد المعاينة",
@@ -289,7 +296,11 @@ def _build_report(batch, mapping, base):
                 raise formats.ImportInputError("material_kind_conflict")
             if current is not None:
                 for field, value in payload.items():
-                    if value == "" and current["payload"].get(field):
+                    if (
+                        field in PRESERVABLE_BLANK_FIELDS
+                        and value == ""
+                        and current["payload"].get(field)
+                    ):
                         payload[field] = current["payload"][field]
                         row["preserved_fields"].append(field)
                 if not mapping.mapping["language"]:

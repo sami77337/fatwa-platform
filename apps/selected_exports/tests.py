@@ -8,12 +8,15 @@ import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timezone as datetime_timezone
 from hashlib import sha256
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 from django.db import IntegrityError, connections, transaction
-from django.test import Client, TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
+from django.utils import timezone
 
 from apps.case_attachments import services as attachments
 from apps.casework import services as cases
@@ -24,6 +27,7 @@ from apps.research_workspace.rights import Resource
 from apps.research_workspace.tests import SETTINGS as RESEARCH_SETTINGS
 from apps.research_workspace.tests import ResearchFixture
 from tests.casework.test_http import hidden
+from tests.editorial_demo.test_comparison_accessibility import RenderedPage
 
 from . import policy, services
 from .authority import ExportAuthority
@@ -543,6 +547,50 @@ class ExportTests(ExportFixture, TransactionTestCase):
         preview = post(client, "/casework/staff/", fields)
         self.assertEqual(preview.status_code, 200, preview.content[:200])
         job = ExportJob.objects.get()
+        initial_scope = job.selection_sha256
+        initial_selection = job.selection
+        initial_events = ExportEvent.objects.count()
+        (initial_section,) = RenderedPage(preview.content.decode()).root.find(
+            "section", id="selected-export-job"
+        )
+        initial_codes = [node.text for node in initial_section.find("code")]
+        self.assertGreater(len(initial_codes), 1)
+        reopened_status = post(
+            client,
+            "/casework/staff/",
+            {
+                "action": "exports_job",
+                "case_ref": self.receipt["public_ref"],
+                "job_id": str(job.pk),
+            },
+        )
+        self.assertEqual(reopened_status.status_code, 200)
+        (status_section,) = RenderedPage(reopened_status.content.decode()).root.find(
+            "section", id="selected-export-job"
+        )
+        scope_forms = []
+        for form in status_section.find("form"):
+            form_fields = {
+                node.attrs["name"]: node.attrs["value"] for node in form.find("input")
+            }
+            if form_fields["action"] == "exports_preview":
+                scope_forms.append(form_fields)
+        self.assertEqual(len(scope_forms), 1)
+        (scope_fields,) = scope_forms
+        reopened_preview = post(client, "/casework/staff/", scope_fields)
+        self.assertEqual(reopened_preview.status_code, 200)
+        (reopened_section,) = RenderedPage(reopened_preview.content.decode()).root.find(
+            "section", id="selected-export-job"
+        )
+        self.assertEqual([node.text for node in reopened_section.find("code")], initial_codes)
+        self.assertIn(
+            "exports_queue",
+            [node.attrs["value"] for node in reopened_section.find("input", name="action")],
+        )
+        job.refresh_from_db()
+        self.assertEqual(job.selection_sha256, initial_scope)
+        self.assertEqual(job.selection, initial_selection)
+        self.assertEqual(ExportEvent.objects.count(), initial_events)
         queued = post(
             client,
             "/casework/staff/",
@@ -610,3 +658,325 @@ class ExportTests(ExportFixture, TransactionTestCase):
             )
         self.assertEqual(response.status_code, 409)
         self.assertNotIn(self.heading.title_original.encode(), response.content)
+
+
+class ExportControlContextTests(SimpleTestCase):
+    def test_selected_and_history_controls_keep_distinct_context_and_original_forms(self):
+        first = {
+            "id": "synthetic-job-1",
+            "state_label": "synthetic state",
+            "state": "PARTIAL",
+            "attempt": 1,
+            "revision": 4,
+            "request_key": "synthetic-request-1",
+            "can_queue": True,
+            "can_build": False,
+            "can_download": True,
+            "can_cancel": True,
+        }
+        selected = {**first, "request_key": "synthetic-selected-request"}
+        other = {
+            **first,
+            "id": "synthetic-job-2",
+            "request_key": "synthetic-request-2",
+            "attempt": 1,
+            "state": "QUEUED",
+            "revision": 7,
+            "can_queue": False,
+            "can_build": True,
+            "can_download": False,
+        }
+        html = render_to_string(
+            "selected_exports/desk.html",
+            {
+                "case_ref": "synthetic-case",
+                "selected_job": selected,
+                "jobs": [first, other],
+                "csrf_token": "synthetic-csrf",
+            },
+        )
+        page = RenderedPage(html).root
+        groups = page.find("div", **{"class": "job-actions"})
+        self.assertEqual(len(groups), 3)
+        (selected_section,) = page.find("section", id="selected-export-job")
+        self.assertIn(selected["id"], selected_section.text)
+        action_fields = {
+            "exports_job": (),
+            "exports_queue": ("revision", "request_key"),
+            "exports_build": ("request_key",),
+            "exports_download": ("request_key",),
+            "exports_cancel": ("revision", "request_key"),
+        }
+        action_names = set()
+        group_labels = set()
+        for group, job, context in zip(
+            groups,
+            (selected, first, other),
+            ("المهمة المحددة", "المهام المحفوظة", "المهام المحفوظة"),
+        ):
+            self.assertEqual(group.attrs.get("role"), "group")
+            self.assertIn(context, group.attrs["aria-label"])
+            self.assertIn(job["id"], group.attrs["aria-label"])
+            group_labels.add(group.attrs["aria-label"])
+            seen = set()
+            for form in group.find("form"):
+                self.assertEqual(form.attrs, {"method": "post", "action": "/casework/staff/"})
+                fields = {node.attrs["name"]: node.attrs["value"] for node in form.find("input")}
+                action = fields["action"]
+                seen.add(action)
+                expected = {
+                    "action": action,
+                    "case_ref": "synthetic-case",
+                    "job_id": job["id"],
+                    "csrfmiddlewaretoken": "synthetic-csrf",
+                    **{field: str(job[field]) for field in action_fields[action]},
+                }
+                self.assertEqual(fields, expected)
+                (button,) = form.find("button", type="submit")
+                name = button.attrs["aria-label"]
+                self.assertTrue(name.startswith(button.text.strip()))
+                self.assertIn(context, name)
+                self.assertIn(job["id"], name)
+                action_names.add(name)
+            self.assertEqual(
+                seen,
+                {"exports_job", "exports_cancel"}
+                | {
+                    action
+                    for action, flag in (
+                        ("exports_queue", "can_queue"),
+                        ("exports_build", "can_build"),
+                        ("exports_download", "can_download"),
+                    )
+                    if job[flag]
+                },
+            )
+        self.assertEqual(len(group_labels), 3)
+        self.assertEqual(len(action_names), 11)
+        ids = [node.attrs["id"] for node in page.find() if "id" in node.attrs]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_prepared_jobs_can_reopen_the_existing_preview_without_changing_scope(self):
+        prepared = {
+            "id": "prepared-job",
+            "state": "PREPARED",
+            "can_queue": True,
+            "revision": 1,
+            "request_key": "synthetic-key",
+        }
+        states = ("FAILED", "PARTIAL", "QUEUED", "RUNNING", "READY", "CANCELLED", "EXPIRED")
+        other_jobs = [{**prepared, "id": state.lower(), "state": state} for state in states]
+        blocked = {**prepared, "id": "not-confirmable", "can_queue": False}
+        html = render_to_string(
+            "selected_exports/desk.html",
+            {
+                "case_ref": "synthetic-case",
+                "selected_job": prepared,
+                "jobs": [prepared, *other_jobs, blocked],
+                "csrf_token": "synthetic-csrf",
+            },
+        )
+        groups = RenderedPage(html).root.find("div", **{"class": "job-actions"})
+        self.assertEqual(len(groups), 10)
+        labels = set()
+        for position, group in enumerate(groups):
+            previews = []
+            for form in group.find("form"):
+                fields = {
+                    node.attrs["name"]: node.attrs["value"] for node in form.find("input")
+                }
+                if fields["action"] == "exports_preview":
+                    previews.append((form, fields))
+            if position not in (0, 1):
+                self.assertEqual(previews, [])
+                continue
+            self.assertEqual(len(previews), 1)
+            ((form, fields),) = previews
+            self.assertEqual(form.attrs, {"method": "post", "action": "/casework/staff/"})
+            self.assertEqual(
+                fields,
+                {
+                    "action": "exports_preview",
+                    "case_ref": "synthetic-case",
+                    "job_id": "prepared-job",
+                    "csrfmiddlewaretoken": "synthetic-csrf",
+                },
+            )
+            (button,) = form.find("button", type="submit")
+            label = button.attrs["aria-label"]
+            self.assertTrue(label.startswith(button.text.strip()))
+            self.assertIn(prepared["id"], label)
+            labels.add(label)
+        self.assertEqual(len(labels), 2)
+
+    def test_selected_job_displays_its_own_format_and_requested_files_mode(self):
+        for format_name in ("JSON", "CSV", "JSONL"):
+            for requested_files in (True, False):
+                with self.subTest(format_name=format_name, requested_files=requested_files):
+                    job = {
+                        "id": "synthetic-selected-job",
+                        "format": format_name,
+                        "include_files": requested_files,
+                    }
+                    html = render_to_string(
+                        "selected_exports/desk.html",
+                        {"case_ref": "synthetic-case", "selected_job": job},
+                    )
+                    (section,) = RenderedPage(html).root.find("section", id="selected-export-job")
+                    format_nodes = section.find("p", id="export-selected-format")
+                    self.assertEqual(len(format_nodes), 1)
+                    format_node = format_nodes[0]
+                    (format_value,) = format_node.find("bdi")
+                    self.assertEqual(format_value.text, format_name)
+                    files_nodes = section.find("p", id="export-selected-files")
+                    self.assertEqual(len(files_nodes), 1)
+                    files_node = files_nodes[0]
+                    expected = (
+                        "طُلب تضمين الملفات المرتبطة؛ لا يعني ذلك أنها أدرجت فعلًا."
+                        if requested_files
+                        else "لم يُطلب تضمين الملفات المرتبطة."
+                    )
+                    self.assertEqual(expected, files_node.text)
+
+
+    def test_saved_jobs_distinguish_requested_files_and_expiry_before_reopening(self):
+        jobs = [
+            {
+                "id": "synthetic-with-files", "state_label": "prepared",
+                "format": "CSV", "include_files": True, "attempt": 0,
+                "completed": 0, "requested": 3,
+                "expires_at": datetime(2030, 1, 2, 8, 15, tzinfo=datetime_timezone.utc),
+            },
+            {
+                "id": "synthetic-data-only", "state_label": "partial",
+                "format": "CSV", "include_files": False, "attempt": 1,
+                "completed": 2, "requested": 3,
+                "expires_at": datetime(2030, 1, 3, 10, 45, tzinfo=datetime_timezone.utc),
+            },
+        ]
+        with timezone.override("UTC"):
+            html = render_to_string(
+                "selected_exports/desk.html",
+                {"case_ref": "synthetic-case", "jobs": jobs},
+            )
+        articles = RenderedPage(html).root.find("article")
+        self.assertEqual(len(articles), 2)
+        for article, job, expected_mode in zip(
+            articles, jobs,
+            ("طُلب تضمين الملفات المرتبطة؛ لا يعني ذلك أنها أدرجت فعلًا.",
+             "لم يُطلب تضمين الملفات المرتبطة."),
+        ):
+            with self.subTest(job=job["id"]):
+                (identifier,) = article.find("code")
+                self.assertEqual(identifier.text, job["id"])
+                modes = article.find("p", **{"class": "export-history-files"})
+                self.assertEqual(len(modes), 1)
+                (mode,) = modes
+                self.assertEqual(mode.text, expected_mode)
+                deadlines = article.find("time")
+                self.assertEqual(len(deadlines), 1)
+                (deadline,) = deadlines
+                self.assertEqual(deadline.attrs["datetime"], job["expires_at"].isoformat())
+                self.assertEqual(deadline.attrs["dir"], "ltr")
+                self.assertEqual(deadline.text, job["expires_at"].strftime("%Y-%m-%d %H:%M UTC"))
+                self.assertIn(
+                    f"مواد مكتملة فعليًا: {job['completed']} / {job['requested']}",
+                    article.text,
+                )
+
+    def test_native_reset_keeps_tentative_selection_defaults_and_original_form_context(self):
+        html = render_to_string(
+            "selected_exports/desk.html",
+            {
+                "case_ref": "synthetic-case", "state": "opaque-synthetic-state",
+                "csrf_token": "synthetic-csrf", "query": "original search",
+                "rows": [{"title": "Same title", "kind": "REFERENCE"},
+                         {"title": "Same title", "kind": "REFERENCE"}],
+            },
+        )
+        page = RenderedPage(html).root
+        (form,) = page.find("form", id="export-selection-form")
+        self.assertEqual(form.attrs, {"method": "post", "action": "/casework/staff/", "id": "export-selection-form"})
+        self.assertEqual(len(form.find("button", type="reset")), 1)
+        (reset,) = form.find("button", type="reset")
+        self.assertEqual(reset.text.strip(), "إعادة ضبط اختيار المواد والصيغة والملفات")
+        self.assertEqual(reset.attrs, {"type": "reset"})
+        self.assertEqual(len(form.find("button", type="submit")), 1)
+        hidden_fields = {node.attrs["name"]: node.attrs["value"] for node in form.find("input", type="hidden")}
+        self.assertEqual(hidden_fields, {"csrfmiddlewaretoken": "synthetic-csrf", "action": "exports_prepare",
+                                        "case_ref": "synthetic-case", "state": "opaque-synthetic-state"})
+        selections = form.find("input", type="checkbox")
+        self.assertEqual([node.attrs for node in selections], [
+            {"type": "checkbox", "name": "selection", "value": "0"},
+            {"type": "checkbox", "name": "selection", "value": "1"},
+        ])
+        (formats,) = form.find("select", id="export-format")
+        (files,) = form.find("select", id="export-files")
+        self.assertEqual([node.attrs["value"] for node in formats.find("option")], ["JSON", "CSV", "JSONL"])
+        self.assertEqual([node.attrs["value"] for node in files.find("option")], ["no", "yes"])
+        self.assertTrue(all("selected" not in node.attrs for node in formats.find("option") + files.find("option")))
+        self.assertEqual(len(page.find("button", type="reset")), 1)
+        (query,) = page.find("input", id="export-query")
+        self.assertEqual(query.attrs["value"], "original search")
+        self.assertNotIn(query, form.find("input"))
+
+    def test_no_tentative_rows_has_no_reset_control(self):
+        html = render_to_string("selected_exports/desk.html", {"case_ref": "synthetic-case", "rows": []})
+        page = RenderedPage(html).root
+        self.assertEqual(page.find("form", id="export-selection-form"), [])
+        self.assertEqual(page.find("button", type="reset"), [])
+
+class ExportFormatRoundtripTests(SimpleTestCase):
+    def test_all_formats_preserve_exact_nested_neutral_records(self):
+        from .serialization import data_file
+
+        rows = [
+            dict(
+                ordinal=i,
+                kind="REFERENCE",
+                identifier=f"synthetic-{i}",
+                version_sha256="a" * 64,
+                metadata={
+                    "title": "\u0639\u064e\u0631\u064e\u0628\u0650\u064a\u064c",
+                    "lines": "\r\n\r\n  text\rnext\nlast\u2028tail",
+                    "empty": "",
+                },
+                content={"values": [None, True, False, 0, -42, [], {}, ["x", ""]]},
+                relationships=[{"link": "synthetic"}],
+                files=[],
+            )
+            for i in range(2)
+        ]
+
+        def strict_json(value):
+            return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+        for format_name in ("JSON", "JSONL", "CSV"):
+            with self.subTest(format=format_name):
+                name, raw = data_file(format_name, rows)
+                self.assertEqual((name, raw), data_file(format_name, rows))
+                if format_name == "JSON":
+                    payload = json.loads(raw)
+                    self.assertEqual(payload["schema"], "selected-export-records.v1")
+                    decoded = payload["records"]
+                elif format_name == "JSONL":
+                    lines = raw.split(b"\n")
+                    self.assertEqual(lines[-1], b"")
+                    self.assertEqual(len(lines), len(rows) + 1)
+                    decoded = [json.loads(line) for line in lines[:-1]]
+                else:
+                    previous_limit = csv.field_size_limit(2 * 1024 * 1024)
+                    try:
+                        decoded = [
+                            {key: json.loads(value) for key, value in record.items()}
+                            for record in csv.DictReader(io.StringIO(raw.decode("utf-8"), newline=""))
+                        ]
+                    finally:
+                        csv.field_size_limit(previous_limit)
+                self.assertEqual(strict_json(decoded), strict_json(rows))
+                for record in decoded:
+                    values = record["content"]["values"]
+                    self.assertIs(type(values[1]), bool)
+                    self.assertIs(type(values[2]), bool)
+                    self.assertIs(type(values[3]), int)
+                    self.assertIs(type(values[4]), int)

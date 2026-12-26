@@ -7,14 +7,26 @@ from django.shortcuts import render
 from apps.casework.services import CaseConflict
 from apps.library_preview import services as preview
 from apps.library_preview.guard import safe_read
+from apps.reference.normalization import normalize_title
 
 from . import public, services
 from .editor import LABELS
+
+MAX_CATALOG_PAGE = 8
 
 
 def _media(response):
     response._allow_library_media = True
     return response
+
+
+def _catalog_query_matches(query, row):
+    if not query:
+        return True
+    normalized = normalize_title(query)
+    return bool(normalized) and normalized in normalize_title(
+        row["title"] + " " + row["work_title"] + " " + row["creator"]
+    )
 
 
 @safe_read
@@ -28,7 +40,7 @@ def index(request):
         or kind not in {"", *services.KINDS}
         or not page.isascii()
         or not page.isdigit()
-        or not 1 <= int(page) <= 8
+        or not 1 <= int(page) <= MAX_CATALOG_PAGE
     ):
         raise preview.InvalidFilter()
     with public.public_projection() as snapshot:
@@ -41,11 +53,7 @@ def index(request):
                 r
                 for r in latest.values()
                 if (not kind or r["kind"] == kind)
-                and (
-                    not query
-                    or query.casefold()
-                    in (r["title"] + " " + r["work_title"] + " " + r["creator"]).casefold()
-                )
+                and _catalog_query_matches(query, r)
             ),
             key=lambda r: (r["title"], r["id"]),
         )
@@ -59,7 +67,9 @@ def index(request):
                 "kind": kind,
                 "kinds": LABELS,
                 "page": int(page),
-                "has_next": len(rows) > offset + 8,
+                "has_next": int(page) < MAX_CATALOG_PAGE and len(rows) > offset + 8,
+                "page_empty_with_matches": bool(rows) and offset >= len(rows),
+                "page_limit_reached": int(page) == MAX_CATALOG_PAGE and len(rows) > offset + 8,
                 "previous": int(page) - 1,
                 "next": int(page) + 1,
                 "offline_enabled": getattr(settings, "FATWA_RESEARCH_LIBRARY_OFFLINE_ENABLED", False) is True,

@@ -14,7 +14,9 @@ from urllib.parse import urlencode
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection, connections, transaction
-from django.test import Client, TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
+from django.utils.html import escape
 
 from apps.casework import services as cases
 from apps.casework.models import AnswerRevision, CaseEvent, CaseSource
@@ -351,6 +353,74 @@ class ImportTests(ImportFixture, TransactionTestCase):
             old["payload"]["title"],
         )
 
+    def test_blank_required_source_values_block_existing_material_without_substitution(self):
+        old = self.write(namespace="synthetic-import", external_id="book-a", payload=payload())
+        for field in ("title", "work_title", "source_version"):
+            for blank in ("", "  "):
+                with self.subTest(field=field, blank=blank):
+                    batch = self.prepared([source_row(**{field: blank}, description="changed")])
+                    row = batch["plan"]["report"]["rows"][0]
+                    self.assertEqual(
+                        (batch["state"], row["action"], row["reason"]),
+                        ("BLOCKED", "BLOCK", "material_or_file_invalid"),
+                    )
+                    self.assertFalse(batch["plan"]["report"]["ready"])
+                    self.assertNotIn(field, row["preserved_fields"])
+                    with self.assertRaises(cases.CaseConflict):
+                        self.review(batch)
+                    with self.assertRaisesRegex(cases.CaseConflict, "import_conflict_changed"):
+                        services.resolve_conflict(
+                            **self.common,
+                            batch_id=batch["id"],
+                            external_id="book-a",
+                            choice="NEW_VERSION",
+                            expected_target=row["target"],
+                            expected_sequence=batch["sequence"],
+                            request_key=uuid.uuid4(),
+                        )
+        self.assertEqual(LibraryVersion.objects.count(), 1)
+        self.assertEqual(GroupResult.objects.count(), 0)
+        self.assertEqual(ImportDecision.objects.count(), 0)
+        self.assertEqual(LibraryVersion.objects.get(pk=old["version_id"]).payload, old["payload"])
+
+    def test_nonblank_required_updates_and_optional_blank_preservation(self):
+        optional = ("edition_label", "creator", "description", "source_locator", "recorded_text")
+        old = self.write(
+            namespace="synthetic-import",
+            external_id="book-a",
+            payload=payload(recorded_text="recorded original"),
+        )
+        changes = dict(title="new title", work_title="new work title", source_version="fixture-v2")
+        batch = self.prepared([source_row(**changes, **dict.fromkeys(optional, ""))])
+        row = batch["plan"]["report"]["rows"][0]
+        self.assertEqual(row["reason"], "human_conflict")
+        self.assertEqual(set(row["preserved_fields"]), set(optional))
+        self.assertEqual(set(row["changed_fields"]), set(changes))
+        for field in optional:
+            self.assertEqual(row["payload"][field], old["payload"][field])
+        for field, value in changes.items():
+            self.assertEqual(row["payload"][field], value)
+        resolved = services.resolve_conflict(
+            **self.common,
+            batch_id=batch["id"],
+            external_id="book-a",
+            choice="NEW_VERSION",
+            expected_target=row["target"],
+            expected_sequence=batch["sequence"],
+            request_key=uuid.uuid4(),
+        )
+        applied = self.apply(self.review(self.plan(resolved)))
+        self.assertEqual(applied["state"], "APPLIED")
+        current = library.current_material(
+            **self.common, namespace="synthetic-import", external_id="book-a"
+        )
+        self.assertEqual(current["number"], 2)
+        for field in optional:
+            self.assertEqual(current["payload"][field], old["payload"][field])
+        for field, value in changes.items():
+            self.assertEqual(current["payload"][field], value)
+        self.assertEqual(LibraryVersion.objects.get(pk=old["version_id"]).payload, old["payload"])
+
     def test_live_human_edit_after_approval_never_overwritten_and_stale_values_not_projected(self):
         batch = self.review(self.prepared())
         self.write(
@@ -594,7 +664,9 @@ class ImportNativeTests(ImportFixture, TransactionTestCase):
         client = self.login()
         page = post(client, {"action": "mi_open", "case_ref": self.receipt["public_ref"]})
         self.assertEqual(page.status_code, 200)
-        page = self.upload(client, page, [source_row()])
+        recorded_text = "  Neutral <document> & text\n\n\tSecond paragraph  "
+        row = source_row(recorded_text=recorded_text)
+        page = self.upload(client, page, [row])
         self.assertEqual(page.status_code, 200)
         batch = ImportBatch.objects.get()
         common = {"case_ref": self.receipt["public_ref"], "batch_id": str(batch.pk)}
@@ -612,8 +684,11 @@ class ImportNativeTests(ImportFixture, TransactionTestCase):
         self.assertEqual(page.status_code, 200)
         page = post(client, {**common, "action": "mi_plan", "state": hidden(page, "state")}, page)
         self.assertEqual(page.status_code, 200)
+        expected = f'<dd class="original">{escape(recorded_text)}</dd>'
+        self.assertContains(page, expected)
         reviewer = self.login("other")
         reviewed = post(reviewer, {**common, "action": "mi_batch"})
+        self.assertContains(reviewed, expected)
         reviewed = post(
             reviewer,
             {
@@ -632,6 +707,7 @@ class ImportNativeTests(ImportFixture, TransactionTestCase):
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, "اكتمل النطاق المعتمد")
         self.assertEqual(LibraryVersion.objects.count(), 1)
+        self.assertEqual(LibraryVersion.objects.get().payload["recorded_text"], recorded_text)
         opened = post(
             client,
             {
@@ -737,3 +813,42 @@ class ImportNativeTests(ImportFixture, TransactionTestCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(ImportBatch.objects.count(), 0)
         self.assertEqual(ImportEvent.objects.count(), 0)
+
+
+class ImportPreviewPresentationTests(SimpleTestCase):
+    def test_incoming_and_current_payload_values_keep_exact_whitespace_and_escape_markup(self):
+        # Neutral JSONL represents an incoming document with indentation, a blank
+        # line, and markup-like text. Reviewers must see the exact text layout
+        # for both the proposed and existing versions before deciding a conflict.
+        proposed_text = "  Neutral <document> & text\n\n\tSecond paragraph  "
+        current_text = "  Existing <document> & text\n\n\tOld paragraph  "
+        record = {"_synthetic": True, "recorded_text": proposed_text}
+        parsed = formats.parse(json.dumps(record).encode(), "records.jsonl")
+        proposed = {"recorded_text": parsed.rows[0]["recorded_text"]}
+        current = {"recorded_text": current_text}
+        row = {
+            "ordinal": 1,
+            "external_id": "neutral-a",
+            "action": "CONFLICT",
+            "reason": "human_conflict",
+            "group": "neutral-a",
+            "payload": proposed,
+            "current": {"number": 1, "payload": current},
+            "changed_fields": ["recorded_text"],
+        }
+        context = {
+            "case_ref": "synthetic-case",
+            "csrf_token": "synthetic-csrf",
+            "batch": {
+                "id": "synthetic-batch",
+                "state": "BLOCKED",
+                "plan": {"number": 1, "report": {"rows": [row]}},
+            },
+        }
+        html = render_to_string("material_import/desk.html", context)
+        for value in (proposed_text, current_text):
+            with self.subTest(value=value):
+                self.assertIn(f'<dd class="original">{escape(value)}</dd>', html)
+        self.assertNotIn("<document>", html)
+        self.assertEqual(proposed["recorded_text"], proposed_text)
+        self.assertEqual(current["recorded_text"], current_text)

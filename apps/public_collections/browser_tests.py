@@ -197,10 +197,31 @@ class PublicCollectionsBrowserTests(CollectionFixture, LiveServerTestCase):
                 self.assertEqual(
                     reader.goto(self.live_server_url + "/library-preview/collections/").status, 200
                 )
-                reader.locator("#pc-q").fill("موضوع عابر")
-                self.submit(reader, reader.locator('form[role="search"]'))
-                self.assertIn("موضوع عابر للقضايا", reader.locator("main").inner_text())
+                search = reader.locator('form[role="search"]')
+                collection_id = str(record["series__public_id"])
+                result = reader.locator(f'article[data-collection="{collection_id}"]')
+                query = "مَوْضُوع عَابِر"
+                reader.locator("#pc-topic").select_option(collection_id)
+                reader.locator("#pc-q").fill(query)
+                self.submit(reader, search)
+                self.assertEqual(result.count(), 1)
+                self.assertIn("موضوع عابر للقضايا", result.locator("h3").inner_text())
+                self.assertEqual(reader.locator("#pc-q").input_value(), query)
+                self.assertEqual(reader.locator("#pc-topic").input_value(), collection_id)
                 self.capture(reader, "filtered")
+                reader.locator("#pc-q").fill("غير موجود اصطناعيًا")
+                self.submit(reader, search)
+                self.assertEqual(reader.locator("article[data-collection]").count(), 0)
+                self.assertIn(
+                    "لا توجد صفحات منتقاة",
+                    reader.locator('[role="status"]').inner_text(),
+                )
+                self.assertEqual(reader.locator("#pc-topic").input_value(), collection_id)
+                reader.locator("#pc-q").fill("")
+                self.submit(reader, search)
+                self.assertEqual(reader.locator("#pc-q").input_value(), "")
+                self.assertEqual(reader.locator("#pc-topic").input_value(), collection_id)
+                self.assertEqual(result.count(), 1)
                 self.act(publisher, str(record["id"]), "REVOKE")
                 self.assertEqual(reader.goto(public_url).status, 404)
                 self.assertEqual(
@@ -218,7 +239,7 @@ class PublicCollectionsBrowserTests(CollectionFixture, LiveServerTestCase):
                             "status": "PASS",
                             "sandbox": True,
                             "widths": [320, 1280],
-                            "journey": "native cross-case selection, reorder, independent review/approval, explicit release, query, revocation",
+                            "journey": "native cross-case selection, reorder, independent review/approval, explicit release, vocalized query, retained topic filter, empty result and clear, revocation",
                             "independent_staff_contexts": 3,
                             "anonymous_contexts": 1,
                             "external_requests": external,

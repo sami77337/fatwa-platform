@@ -2,12 +2,14 @@
 
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection, connections, transaction
 from django.db.migrations.executor import MigrationExecutor
-from django.test import Client, TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import Client, RequestFactory, SimpleTestCase, TransactionTestCase, override_settings
 
 from apps.casework import services as cases
 from apps.casework.models import Case, CaseEvidence
@@ -51,6 +53,52 @@ def upload(receipt, **changes):
     )
     args.update(changes)
     return services.upload(**args)
+
+
+class AttachmentPreviewPresentationTests(SimpleTestCase):
+    """Names belong to the existing projected media, not to an unrelated attachment."""
+
+    def test_media_preview_players_have_exact_projected_filename_names(self):
+        class MediaElements(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.players = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag in {"audio", "video"}:
+                    self.players.append((tag, dict(attrs)))
+
+        for is_staff in (True, False):
+            audience = "staff" if is_staff else "status"
+            url = f"/casework/{audience}/attachments/00000000-0000-0000-0000-000000000001/"
+            request = RequestFactory().post(f"/casework/{audience}/")
+            for kind, filename, prefix in (
+                ("audio", "recording one.wav", "معاينة المرفق الصوتي"),
+                ("video", "recording two.webm", "معاينة مرفق الفيديو"),
+            ):
+                with self.subTest(is_staff=is_staff, kind=kind):
+                    html = render_to_string(
+                        "case_attachments/desk.html",
+                        {
+                            "is_staff": is_staff,
+                            "result": {"public_ref": "SYNTHETIC", "revision": 2, "attachments": []},
+                            "preview": {
+                                "kind": kind,
+                                "filename": filename,
+                                "evidence_version": 2,
+                                "media_url": url,
+                            },
+                        },
+                        request=request,
+                    )
+                    parsed = MediaElements()
+                    parsed.feed(html)
+                    self.assertEqual(len(parsed.players), 1)
+                    tag, attrs = parsed.players[0]
+                    self.assertEqual(tag, kind)
+                    self.assertIn("controls", attrs)
+                    self.assertEqual(attrs["src"], url)
+                    self.assertEqual(attrs.get("aria-label"), f"{prefix}: {filename}")
 
 
 @override_settings(FATWA_CASE_ATTACHMENTS_ENABLED=True)

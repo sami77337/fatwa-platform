@@ -1,16 +1,28 @@
 """Integrated forms, actual byte routes and complete rendered-response boundaries."""
 
 import uuid
+from contextlib import nullcontext
+from datetime import timedelta
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
-from django.test import Client, TransactionTestCase, override_settings
+from django.template.loader import render_to_string
+from django.test import (
+    Client,
+    RequestFactory,
+    SimpleTestCase,
+    TransactionTestCase,
+    override_settings,
+)
 from django.test.client import encode_multipart
+from django.urls import reverse
+from django.utils import timezone
 
 from apps.delivery_queue.services import synthetic_queue_atomic
 from apps.library_preview import services as preview
+from apps.library_preview.policy import PreviewPolicy
 from tests.casework.test_http import hidden, post
 
 from . import editor, public, services, views
@@ -237,6 +249,54 @@ class LibraryHTTPTests(LibraryFixture, TransactionTestCase):
         self.assertEqual(client.get(url).status_code, 200)
         self.assertEqual(client.get(url + "?download=1").status_code, 404)
 
+    def test_native_staff_audio_name_tracks_exact_readable_version(self):
+        from apps.answer_media.tests import audio_fixture
+
+        audio = audio_fixture()
+        title = 'تسجيل "مراجع" & مستقل'
+        row = self.write(
+            payload=payload("AUDIO", title=title),
+            file_bytes=audio["raw"],
+            filename="library-audio.wav",
+            media_type=audio["media_type"],
+        )
+        client, page = self.login()
+        selected = self.action(client, page, "rl_item", version_id=row["version_id"])
+        self.assertNotContains(selected, "<audio ")
+        self.approve(row, uses=["READ"])
+        selected = self.action(client, page, "rl_item", version_id=row["version_id"])
+        self.assertContains(selected, 'aria-label="تسجيل &quot;مراجع&quot; &amp; مستقل"')
+        audio_response = client.get(f"/casework/staff/library/{row['version_id']}/file/")
+        self.assertEqual(audio_response.status_code, 200)
+        self.assertEqual(audio_response.content, audio["raw"])
+        self.assertEqual(
+            client.get(f"/casework/staff/library/{row['version_id']}/download/").status_code,
+            404,
+        )
+
+    def test_native_staff_video_name_tracks_exact_readable_version(self):
+        raw = video()
+        title = 'تسجيل مرئي "مراجع" & مستقل'
+        row = self.write(
+            payload=payload("VIDEO", title=title),
+            file_bytes=raw,
+            filename="library-video.webm",
+            media_type="video/webm",
+        )
+        client, page = self.login()
+        selected = self.action(client, page, "rl_item", version_id=row["version_id"])
+        self.assertNotContains(selected, "<video ")
+        self.approve(row, uses=["READ"])
+        selected = self.action(client, page, "rl_item", version_id=row["version_id"])
+        self.assertContains(selected, 'aria-label="تسجيل مرئي &quot;مراجع&quot; &amp; مستقل"')
+        response = client.get(f"/casework/staff/library/{row['version_id']}/file/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, raw)
+        self.assertEqual(
+            client.get(f"/casework/staff/library/{row['version_id']}/download/").status_code,
+            404,
+        )
+
     def test_csrf_unknown_fields_disable_and_remote_boundaries(self):
         client, page = self.login()
         self.assertEqual(
@@ -318,3 +378,256 @@ class LibraryHTTPTests(LibraryFixture, TransactionTestCase):
             with self.assertRaises(preview.PreviewUnavailable):
                 with public.public_projection():
                     self.fail("arbitrary transaction must not bypass ownership preflight")
+
+
+class LibraryCatalogEmptyPagePresentationTests(SimpleTestCase):
+    def test_empty_page_with_matches_has_first_page_link_not_no_match_message(self):
+        context = {
+            "rows": [], "query": "Material", "kind": "BOOK", "page": 8,
+            "previous": 7, "page_empty_with_matches": True,
+        }
+        no_match = "\u0644\u0627 \u062a\u0648\u062c\u062f \u0645\u0648\u0627\u062f \u0645\u062a\u0627\u062d\u0629 \u0636\u0645\u0646 \u0647\u0630\u0627 \u0627\u0644\u0628\u062d\u062b \u0627\u0644\u0622\u0646."
+        html = render_to_string("research_library/public_index.html", context)
+        self.assertIn('id="library-page-empty"', html)
+        self.assertIn('href="?q=Material&amp;kind=BOOK&amp;page=1"', html)
+        self.assertNotIn(no_match, html)
+        context["page_empty_with_matches"] = False
+        html = render_to_string("research_library/public_index.html", context)
+        self.assertIn(no_match, html)
+        self.assertNotIn('id="library-page-empty"', html)
+        self.assertNotIn('href="?q=Material&amp;kind=BOOK&amp;page=1"', html)
+
+
+class LibraryCatalogQueryTests(SimpleTestCase):
+    """Pure search on fabricated material cards, with no source mutation."""
+
+    def test_arabic_search_is_equivalent_without_mutation(self):
+        title = "\u0623\u064e\u0628\u0652\u0648\u064e\u0627\u0628 \u0627\u0644\u0640\u0645\u064e\u0643\u0652\u062a\u064e\u0628\u064e\u0629"
+        row = {"title": title, "work_title": "Synthetic Corpus", "creator": "Example Person"}
+        original = row.copy()
+        for query in ("\u0627\u0628\u0648\u0627\u0628 \u0627\u0644\u0645\u0643\u062a\u0628\u0629", "synthetic CORPUS", "example person", ""):
+            with self.subTest(query=query):
+                self.assertTrue(views._catalog_query_matches(query, row))
+        for query in ("\u064e\u0640", "   ", "unrelated"):
+            with self.subTest(query=query):
+                self.assertFalse(views._catalog_query_matches(query, row))
+        self.assertEqual(row, original)
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+    FATWA_RESEARCH_LIBRARY_ENABLED=True,
+    FATWA_RESEARCH_LIBRARY_PUBLIC_ENABLED=True,
+)
+class LibraryCatalogPaginationTests(SimpleTestCase):
+    """Exercise rendered navigation using fabricated projected material cards."""
+
+    def catalog_page(self, total, page, query="Material", titles=None, kind=""):
+        rows = [
+            {
+                "id": str(i),
+                "number": 1,
+                "kind": "BOOK",
+                "title": titles[i] if titles else f"Material {i:03}",
+                "work_title": "Synthetic corpus",
+                "creator": "Synthetic creator",
+                "url": f"/library-preview/materials/{uuid.uuid4()}/1/",
+                "file": None,
+            }
+            for i in range(total)
+        ]
+
+        class Projection:
+            def search_records(inner):
+                return iter(rows)
+
+        policy = PreviewPolicy((), (), timezone.now() + timedelta(minutes=30), True)
+        client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        with override_settings(FATWA_LIBRARY_PREVIEW_POLICY=policy):
+            with patch.object(public, "public_projection", return_value=nullcontext(Projection())):
+                return client.get(reverse("research_library:index"), {"q": query, "page": page, "kind": kind})
+
+    def test_arabic_search_equivalence_preserves_display_and_filters(self):
+        original = "\u0623\u064e\u0628\u0652\u0648\u064e\u0627\u0628 \u0627\u0644\u0640\u0645\u064e\u0643\u0652\u062a\u064e\u0628\u064e\u0629"
+        unrelated = "Unrelated neutral item"
+        titles = [original, unrelated]
+        response = self.catalog_page(2, 1, "\u0627\u0628\u0648\u0627\u0628 \u0627\u0644\u0645\u0643\u062a\u0628\u0629", titles, "BOOK")
+        self.assertContains(response, original)
+        self.assertNotContains(response, unrelated)
+        self.assertContains(response, 'value="BOOK" selected')
+        response = self.catalog_page(2, 1, "unrelated NEUTRAL", titles)
+        self.assertContains(response, unrelated)
+        self.assertNotContains(response, original)
+        response = self.catalog_page(2, 1, "\u064e\u0640", titles)
+        self.assertNotContains(response, original)
+        self.assertNotContains(response, unrelated)
+        response = self.catalog_page(2, 1, "", titles)
+        self.assertContains(response, original)
+        self.assertContains(response, unrelated)
+
+    def test_stale_page_with_matches_offers_first_page_with_preserved_filters(self):
+        response = self.catalog_page(1, 8, "Material", kind="BOOK")
+        self.assertNotContains(response, "Material 000")
+        self.assertContains(response, 'id="library-page-empty"')
+        self.assertContains(response, 'href="?q=Material&amp;kind=BOOK&amp;page=1"')
+        self.assertNotContains(response, 'id="library-page-limit"')
+        response = self.catalog_page(1, 1, "Material", kind="BOOK")
+        self.assertContains(response, "Material 000")
+        self.assertNotContains(response, 'id="library-page-empty"')
+        response = self.catalog_page(1, 8, "Unmatched", kind="BOOK")
+        self.assertNotContains(response, 'id="library-page-empty"')
+
+    def test_final_allowed_page_has_no_dead_next_link_and_explains_limit(self):
+        response = self.catalog_page(65, 8)
+        self.assertContains(response, "Material 056")
+        self.assertContains(response, "Material 063")
+        self.assertNotContains(response, "Material 064")
+        self.assertContains(response, 'href="?q=Material&amp;kind=&amp;page=7"')
+        self.assertNotContains(response, "page=9")
+        self.assertContains(response, 'id="library-page-limit"')
+
+    def test_earlier_page_retains_next_link_and_exact_end_has_no_limit_notice(self):
+        response = self.catalog_page(65, 7)
+        self.assertContains(response, 'href="?q=Material&amp;kind=&amp;page=8"')
+        self.assertNotContains(response, 'id="library-page-limit"')
+        response = self.catalog_page(64, 8)
+        self.assertNotContains(response, "page=9")
+        self.assertNotContains(response, 'id="library-page-limit"')
+
+
+@override_settings(
+    FATWA_LIBRARY_PREVIEW_ENABLED=True,
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_CASE_CITATIONS_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+    FATWA_RESEARCH_LIBRARY_ENABLED=True,
+    FATWA_RESEARCH_LIBRARY_PUBLIC_ENABLED=True,
+)
+class LibraryMediaPresentationTests(SimpleTestCase):
+    """Exercise names of native controls with fabricated projected material."""
+
+    def material_page(self, kind, file_available=True):
+        public_id = uuid.uuid4()
+        url = f"/library-preview/materials/{public_id}/1/"
+        row = {
+            "title": 'Neutral <recording> & "topic"',
+            "kind": kind,
+            "url": url,
+            "number": 1,
+            "file": {"type": "synthetic"} if file_available else None,
+            "uses": [],
+        }
+
+        class Projection:
+            def locate(inner, material_id, number):
+                self.assertEqual(material_id, public_id)
+                self.assertEqual(number, 1)
+                return row
+
+        policy = PreviewPolicy((), (), timezone.now() + timedelta(minutes=30), True)
+        client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        with override_settings(FATWA_LIBRARY_PREVIEW_POLICY=policy):
+            with patch.object(public, "public_projection", return_value=nullcontext(Projection())):
+                return client.get(url), url
+
+    def test_visible_native_audio_and_video_controls_have_escaped_names(self):
+        for kind, tag in (("AUDIO", "audio"), ("VIDEO", "video")):
+            with self.subTest(kind=kind):
+                response, url = self.material_page(kind)
+                self.assertContains(response, f'<{tag} class="library-player"')
+                self.assertContains(response, 'aria-label="Neutral &lt;recording&gt; &amp; &quot;topic&quot;"')
+                self.assertContains(response, f'src="{url}file/"')
+                self.assertContains(response, 'controls preload="metadata"')
+
+    def test_metadata_only_material_has_no_media_player(self):
+        for kind, tag in (("AUDIO", "audio"), ("VIDEO", "video")):
+            with self.subTest(kind=kind):
+                response, _ = self.material_page(kind, file_available=False)
+                self.assertNotContains(response, f"<{tag} ")
+
+    def test_recorded_source_preserves_line_breaks_and_escaping(self):
+        from types import ModuleType
+        from django.urls import include, path
+
+        isolated = ModuleType("library_recorded_text_urls")
+        isolated.urlpatterns = [
+            path("library-preview/", include("apps.library_preview.routes")),
+            path("library-preview/materials/", include("apps.research_library.routes")),
+        ]
+        recorded = "Neutral <source> & text\n\nSecond line\nThird line"
+        material = {
+            "title": "Synthetic material", "number": 1, "recorded_text": recorded,
+            "url": "/library-preview/materials/synthetic/1/", "file": None,
+        }
+        with override_settings(ROOT_URLCONF=isolated):
+            html = render_to_string("research_library/public_detail.html", {"material": material})
+            self.assertIn("Neutral &lt;source&gt; &amp; text<br><br>Second line<br>Third line", html)
+            self.assertNotIn("<source>", html)
+            self.assertEqual(material["recorded_text"], recorded)
+            empty = render_to_string(
+                "research_library/public_detail.html",
+                {"material": {**material, "recorded_text": ""}},
+            )
+            self.assertNotIn('<div class="original">', empty)
+
+
+class LibraryStaffAudioPresentationTests(SimpleTestCase):
+    def desk_page(self, *, kind="AUDIO", file_available=True, allowed_uses=("READ",)):
+        version_id = "00000000-0000-0000-0000-000000000001"
+        title = 'تسجيل "مراجع" & مستقل'
+        if kind == "VIDEO":
+            title = 'تسجيل مرئي "مراجع" & مستقل'
+            filename = "synthetic.webm"
+        else:
+            filename = "synthetic.wav"
+        selected = {
+            "version_id": version_id,
+            "number": 2,
+            "payload": payload(kind, title=title),
+            "file": {"filename": filename, "size": 96044} if file_available else None,
+            "allowed_uses": allowed_uses,
+            "options": [],
+            "versions": [],
+            "history": [],
+        }
+        result = {
+            "case_ref": "SYNTHETIC-CASE",
+            "revision": 1,
+            "evidence_version": 1,
+            "page": 1,
+            "rows": [],
+            "total": 0,
+        }
+        request = RequestFactory().post("/casework/staff/")
+        html = render_to_string(
+            "research_library/desk.html", {"selected": selected, "result": result}, request=request
+        )
+        return html, f"/casework/staff/library/{version_id}/file/"
+
+    def test_staff_audio_has_escaped_projected_title_and_exact_source(self):
+        html, url = self.desk_page()
+        self.assertIn(
+            f'<audio class="library-player" controls preload="metadata" src="{url}" '
+            'aria-label="تسجيل &quot;مراجع&quot; &amp; مستقل">',
+            html,
+        )
+        self.assertNotIn("autoplay", html)
+
+    def test_staff_video_has_escaped_projected_title_and_exact_source(self):
+        html, url = self.desk_page(kind="VIDEO")
+        self.assertIn(
+            f'<video class="library-player" controls preload="metadata" width="280" src="{url}" '
+            'aria-label="تسجيل مرئي &quot;مراجع&quot; &amp; مستقل">',
+            html,
+        )
+        self.assertNotIn("autoplay", html)
+
+    def test_no_player_without_file_or_read_use(self):
+        for kind, tag in (("AUDIO", "audio"), ("VIDEO", "video")):
+            for args in ({"file_available": False}, {"allowed_uses": ("DOWNLOAD",)}):
+                with self.subTest(kind=kind, args=args):
+                    html, _ = self.desk_page(kind=kind, **args)
+                    self.assertNotIn(f"<{tag} ", html)
