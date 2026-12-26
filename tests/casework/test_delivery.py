@@ -91,6 +91,40 @@ class DeliveryProbeIdentityTests(SimpleTestCase):
                         read_database_identity()
 
 
+class ProbeDropBudgetTests(SimpleTestCase):
+    def test_maintenance_drop_restores_previous_session_value_on_success_and_failure(self):
+        from unittest.mock import Mock, call
+
+        from psycopg import sql
+
+        from tests.casework.forward_migration_probe import maintenance_drop_budget
+
+        drop = sql.SQL("DROP DATABASE {}").format(sql.Identifier("wave7_synthetic_probe_fixture"))
+        set_timeout = "SELECT set_config('statement_timeout', %s, false)"
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                cursor = Mock()
+                cursor.fetchone.return_value = ("1709ms",)
+                if failed:
+                    def execute(query, *args):
+                        if query == drop:
+                            raise RuntimeError("synthetic DROP failure")
+
+                    cursor.execute.side_effect = execute
+                    with self.assertRaisesRegex(RuntimeError, "synthetic DROP failure"):
+                        with maintenance_drop_budget(cursor):
+                            cursor.execute(drop)
+                else:
+                    with maintenance_drop_budget(cursor):
+                        cursor.execute(drop)
+                self.assertEqual(cursor.execute.call_args_list, [
+                    call("SHOW statement_timeout"),
+                    call(set_timeout, ["30s"]),
+                    call(drop),
+                    call(set_timeout, ["1709ms"]),
+                ])
+
+
 class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
     def test_composed_fixture_intakes_stay_separate_and_preserve_each_seed_replay(self):
         self.approve()
@@ -422,7 +456,7 @@ class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
         from psycopg import sql
 
         from apps.intake_workflow import guards
-        from tests.casework.forward_migration_probe import read_database_identity
+        from tests.casework.forward_migration_probe import maintenance_drop_budget, read_database_identity
 
         self.approve()
         self.stage()
@@ -500,7 +534,8 @@ class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
                 cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datid=%s", [oid])
                 self.assertEqual(cursor.fetchone()[0], 0)
                 # Do not cancel sessions or use FORCE. Refuse on identity drift.
-                cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+                with maintenance_drop_budget(cursor):
+                    cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
                 self.assertIsNone(probe_identity(cursor))
         self.assertEqual(guards.require_owned_database(synthetic_fixtures_only=True), parent)
         self.assertEqual(before, [list(model.objects.order_by("pk").values()) for model in models])

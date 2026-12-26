@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import asdict
 from unittest import TestCase
 
@@ -58,6 +59,18 @@ def read_database_identity():
         client_host=client_host, client_port=client_port,
         server_host=server_host, server_port=server_port,
     )
+
+
+@contextmanager
+def maintenance_drop_budget(cursor):
+    """Bound only the invocation's maintenance DROP, matching the Wave7 runner."""
+    cursor.execute("SHOW statement_timeout")
+    previous_timeout = cursor.fetchone()[0]
+    try:
+        cursor.execute("SELECT set_config('statement_timeout', %s, false)", ["30s"])
+        yield
+    finally:
+        cursor.execute("SELECT set_config('statement_timeout', %s, false)", [previous_timeout])
 
 
 def verify_forward(current_profile):
