@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>قائمة الاستلام والمراجعة التجريبية</title>
+  <link rel="stylesheet" href="{% url 'editorial_demo_style' %}">
+</head>
+<body>
+<a class="skip" href="#main-content">انتقل إلى المحتوى</a>
+<header>
+  <p class="banner"><strong>بيانات اصطناعية فقط — لا تدخل بيانات حقيقية</strong></p>
+  <p>DEVELOPMENT ONLY · SYNTHETIC · NOT_DEPLOYED / GATES_HOLD</p>
+  <nav aria-label="التنقل">
+    <a href="{% url 'home' %}">الرئيسية</a>
+    <a href="{% url 'catalog' %}?basic=1">الفهرس المرجعي</a>
+    <a href="{% url 'editorial_pipeline' %}">سجلات المسار المتصل</a>
+    <a href="{% url 'editorial_demo' %}">الأمثلة التحريرية القديمة</a>
+  </nav>
+</header>
+<main id="main-content" tabindex="-1">
+{% if stored %}
+  <section id="wave7-persisted" aria-label="المراجعة الاصطناعية المحفوظة">
+    <h1>مراجعة سجلات اصطناعية محفوظة</h1>
+    {% url 'wave7_workflow_audit' as audit_url %}{% if audit_url %}<p><a href="{{ audit_url }}?{{ stored_audit_query }}">الخط الزمني لتدقيق المسار الاصطناعي المحفوظ</a></p>{% endif %}
+    <p>قراءة فقط. تتغير حالة المراجعة الداخلية من أمر التطوير المخصص؛ لا توجد إجابة أو اعتماد شرعي أو نشر.</p>
+    <p>جاهزية الاستلام ومطابقة المرجع والمراجعة الداخلية حالات منفصلة، ولا تمنح أي منها اعتمادًا شرعيًا.</p>
+    {% if stored.row %}
+      <a href="{{ stored_return_url }}">العودة إلى القائمة المصفاة</a>
+      <article>
+        <h2>سجل {{ stored.row.external_id|default_if_none:"دون معرّف صالح" }}</h2>
+        <p>جاهزية الاستلام: {{ stored.row.intake_status }}؛ المراجعة الداخلية: {{ stored.row.review_status }}</p>
+        <h3>السؤال الأصلي</h3>
+        <p class="original-text">{{ stored.row.question|default_if_none:"لا يوجد سؤال نصي صالح" }}</p>
+        <h3>النص الأصلي للسجل كما ورد</h3>
+        <pre class="original-text">{{ stored.row.original_row }}</pre>
+        <h3>رابط المقطع الجاهز — نص فقط، دون تحميل</h3>
+        <code dir="ltr">{{ stored.row.prepared_clip_url|default_if_none:"غير مرفق" }}</code>
+        <h3>الإحالات المحفوظة</h3>
+        {% for reference in stored.row.references %}
+          <p>حالة التحقق: {{ reference.reference_status }} — فهرس اصطناعي فقط</p>
+          <pre class="original-text">{{ reference.original_pointer }}</pre>
+          {% if reference.citation_text %}<p>{{ reference.citation_text }}</p>
+          {% else %}<p>إحالة غير محسومة؛ لا يوجد استشهاد موثق.</p>{% endif %}
+        {% empty %}<p>لا توجد إحالات مرفقة.</p>{% endfor %}
+        <h3>سجل المراجعة الداخلية</h3>
+        {% for event in stored.row.events %}
+          <p>{{ event.from_status }} → {{ event.to_status }} — {{ event.created_at }}</p>
+          <p class="original-text">{{ event.reason }}</p>
+        {% empty %}<p>لم تبدأ المراجعة الداخلية.</p>{% endfor %}
+        {% if stored.row.events_truncated %}<p>تُعرض آخر ١٠٠ واقعة فقط؛ الوقائع الأقدم محفوظة.</p>{% endif %}
+      </article>
+    {% else %}
+      <form method="get" action="{{ stored_list_url }}" role="search" aria-label="تصفية السجلات المحفوظة">
+        <div><label for="stored-batch">دفعة اصطناعية محفوظة</label><select id="stored-batch" name="batch">
+          {% for option in stored.batches %}<option value="{{ option.id }}"{% if option.id == stored.batch_id %} selected{% endif %}>دفعة {{ option.created_at }}</option>{% endfor %}
+        </select></div>
+        <div><label for="stored-q">بحث في السؤال الأصلي</label><input id="stored-q" name="q" maxlength="80" value="{{ stored.q }}"></div>
+        <div><label for="stored-mode">طريقة البحث</label><select id="stored-mode" name="mode">
+          <option value="exact"{% if stored.mode == 'exact' %} selected{% endif %}>مطابقة السؤال كاملًا</option>
+          <option value="literal"{% if stored.mode == 'literal' %} selected{% endif %}>كلمات حرفية</option>
+          <option value="normalized"{% if stored.mode == 'normalized' %} selected{% endif %}>كلمات مع تسوية البحث</option>
+        </select></div>
+        <div><label for="stored-intake">جاهزية الاستلام</label><select id="stored-intake" name="intake_status"><option value="">الجميع</option>
+          {% for key,label in stored_intake_statuses.items %}<option value="{{ key }}"{% if key == stored.intake_status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></div>
+        <div><label for="stored-review">المراجعة الداخلية</label><select id="stored-review" name="review_status"><option value="">الجميع</option>
+          {% for key,label in stored_review_statuses.items %}<option value="{{ key }}"{% if key == stored.review_status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></div>
+        <div><label for="stored-page-size">سجلات في الصفحة</label><input id="stored-page-size" name="page_size" type="number" min="1" max="50" value="{{ stored.page_size }}"></div>
+        <button type="submit">عرض النتائج</button>
+      </form>
+      <p role="status">إجمالي الدفعة: {{ stored.total_count }}؛ مطابق للتصفية: {{ stored.matched_count }}.</p>
+      {% for entry in stored_display_rows %}<article>
+        <h2><a href="{{ entry.detail_url }}">{{ entry.item.external_id|default_if_none:"سجل دون معرّف صالح" }}</a></h2>
+        <p class="original-text">{{ entry.item.question|default_if_none:"لا يوجد سؤال نصي صالح" }}</p>
+        <p>جاهزية الاستلام: {{ entry.item.intake_status }}؛ المراجعة الداخلية: {{ entry.item.review_status }}</p>
+      </article>{% empty %}<p>لا توجد سجلات مطابقة</p>{% endfor %}
+      <nav aria-label="صفحات السجلات المحفوظة">
+        {% if stored_previous_url %}<a href="{{ stored_previous_url }}" rel="prev">الصفحة السابقة</a>{% endif %}
+        <span aria-current="page">الصفحة {{ stored.page }} من {{ stored.page_count }}</span>
+        {% if stored_next_url %}<a href="{{ stored_next_url }}" rel="next">الصفحة التالية</a>{% endif %}
+      </nav>
+    {% endif %}
+  </section>
+{% else %}
+  <h1>قائمة الاستلام والفحص والمراجعة — بيانات اصطناعية</h1>
+  <p>{{ batch_label }}</p>
+  <p>الصفحة للقراءة فقط. تُعالج المدخلات الاصطناعية الثابتة في الذاكرة عبر D1،
+  وتطابق إحالاتها عبر D3. لا توجد إجابة شرعية ولا إقرار أو إرسال أو حفظ أو رفع أو قص مقاطع.</p>
+  <section aria-label="ملخص الدفعة">
+    <h2>ملخص الدفعة كاملة</h2>
+    <dl>
+      <dt>إجمالي سجلات الاستلام</dt><dd>{{ summary.total }}</dd>
+      <dt>جاهزة للعرض على المحرر، دون اعتماد</dt><dd>{{ summary.ready }}</dd>
+      <dt>تحتاج استكمالًا أو مراجعة</dt><dd>{{ summary.needs_review }}</dd>
+      <dt>مدخلات مرفوضة</dt><dd>{{ summary.blocked }}</dd>
+      <dt>سجلات مسودة مؤقتة في الذاكرة</dt><dd>{{ summary.drafts }}</dd>
+      <dt>إحالات متطابقة الهوية تجريبيًا</dt><dd>{{ summary.verified_references }}</dd>
+      <dt>إحالات مرفقة غير محسومة</dt><dd>{{ summary.unverified_references }}</dd>
+    </dl>
+    <p>هذه أعداد الدفعة كاملة؛ أعداد نتائج التصفية والصفحة تظهر بشكل منفصل.
+    تطابق هوية الإحالة ليس اعتمادًا شرعيًا.</p>
+  </section>
+  {% if row %}
+    <a href="{% url 'editorial_pipeline' %}?{{ filter_query }}">العودة إلى القائمة المصفاة</a>
+    <article>
+      <h2>سجل {{ row.external_id }}</h2>
+      <p>{{ row.status_label }} — غير منشورة</p>
+      <h3>ما الذي يحتاج استكمالًا؟</h3>
+      {% if row.issue_labels %}
+        <ul>{% for label in row.issue_labels %}<li>{{ label }}</li>{% endfor %}</ul>
+      {% else %}
+        <p>لا نواقص آلية ظاهرة في هذا المثال؛ لا يعني ذلك حصوله على مراجعة أو اعتماد بشري.</p>
+      {% endif %}
+      <h3>السؤال الاصطناعي الأصلي كما ورد</h3>
+      <p class="original-text">{{ row.question }}</p>
+      <h3>رابط المقطع الجاهز</h3>
+      <p>{{ row.media_status }}</p>
+      {% if row.prepared_clip_url %}<p><code dir="ltr">{{ row.prepared_clip_url }}</code></p>{% endif %}
+      <p>روابط المقاطع نص غير قابل للنقر؛ لا تحميل ولا وصول إلى الإنترنت.</p>
+      <h3>إنشاء مسودة استلام</h3>
+      {% if row.draft_created %}
+        <p>أُنشئ سجل استلام اصطناعي مؤقت في الذاكرة، ولم تحدث مراجعة بشرية أو كتابة جواب.</p>
+      {% else %}
+        <p>لم يُنشأ سجل مسودة؛ يلزم تصحيح الإدخال أو استكمال رابط المقطع قبل المتابعة.</p>
+      {% endif %}
+      <h3>الإحالات إلى الفهرس المرجعي</h3>
+      {% for reference in row.references %}
+        <p>{{ reference.status_label }}</p>
+        {% if reference.citation %}
+          <p>{{ reference.citation }}</p>
+          <p>المطابقة تخص هوية عنوان في الفهرس الاصطناعي، وليست اعتمادًا لاستشهاد شرعي.</p>
+        {% else %}
+          <p>المراجع غير محسومة؛ لا يحق للمنصة استنتاج مصدر من السؤال.</p>
+        {% endif %}
+      {% empty %}
+        <p>المراجع غير محسومة؛ لم تُرفق إحالة مصدر قابلة للتحقق.</p>
+      {% endfor %}
+      <h3>الجواب</h3>
+      <p>لا توجد إجابة أو اعتماد شرعي أو نشر. النتائج للاختبار فقط.</p>
+    </article>
+  {% else %}
+    <form method="get" action="{% url 'editorial_pipeline' %}" role="search" aria-label="البحث في سجلات الاختبار">
+      <div>
+        <label for="batch">دفعة الاختبار</label>
+        <select id="batch" name="batch">
+          {% for key,label in batches.items %}
+            <option value="{{ key }}"{% if batch == key %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="q">بحث في السجلات الاصطناعية</label>
+        <input id="q" name="q" type="search" maxlength="80" autocomplete="off" value="{{ q }}">
+      </div>
+      <div>
+        <label for="status">حالة المعالجة</label>
+        <select id="status" name="status"><option value="">جميع الحالات</option>
+          {% for key,label in statuses.items %}
+            <option value="{{ key }}"{% if status == key %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="issue">سبب الاستكمال</label>
+        <select id="issue" name="issue"><option value="">جميع الأسباب</option>
+          {% for key,label in issues.items %}
+            <option value="{{ key }}"{% if issue == key %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="page-size">سجلات في كل صفحة (١–٥٠)</label>
+        <input id="page-size" name="page_size" type="number" min="1" max="50" step="1" value="{{ page_size }}">
+      </div>
+      <button type="submit">عرض النتائج</button>
+      <a href="{% url 'editorial_pipeline' %}?batch={{ batch|urlencode }}">مسح التصفية</a>
+    </form>
+    <p role="status">مطابق للتصفية: {{ matched_count }}؛ معروض في الصفحة: {{ rows|length }}.</p>
+    {% for entry in display_rows %}{% with item=entry.item %}
+      <article>
+        <h2><a href="{{ entry.detail_url }}">{% if item.external_id %}{{ item.external_id }}{% else %}سجل محجوب دون معرّف صالح{% endif %}</a></h2>
+        <p>{{ item.status_label }} — غير منشورة</p>
+        <p class="original-text">{{ item.question }}</p>
+        <p>{{ item.media_status }}</p>
+        {% if item.issue_labels %}
+          <ul>{% for label in item.issue_labels %}<li>{{ label }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% if item.draft_created %}<p>سجل الاستلام في الذاكرة فقط</p>
+        {% else %}<p>لم يُنشأ سجل مسودة</p>{% endif %}
+      </article>
+    {% endwith %}{% empty %}<p>لا توجد سجلات مطابقة</p>{% endfor %}
+    <nav aria-label="صفحات سجلات المراجعة">
+      {% if previous_url %}<a href="{{ previous_url }}" rel="prev">الصفحة السابقة</a>{% endif %}
+      <span aria-current="page">الصفحة {{ page }} من {{ page_count }}</span>
+      {% if next_url %}<a href="{{ next_url }}" rel="next">الصفحة التالية</a>{% endif %}
+    </nav>
+  {% endif %}
+{% endif %}
+</main>
+<footer>
+  <p>فهرس المصدر التجريبي ليس فتوى منشورة. تبقى بيانات الهوية التقنية والطبعة داخل التحقق فقط.</p>
+  <p>Gate B NOT_PASSED · C/D/E HOLD · Phase01 BLOCKED · Figma مؤجل.</p>
+</footer>
+</body>
+</html>

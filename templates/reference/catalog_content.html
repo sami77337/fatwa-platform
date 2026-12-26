@@ -1,0 +1,59 @@
+<main id="catalog-content" tabindex="-1">
+  <h1 tabindex="-1">{% if node %}{{ node.title }}{% elif searching or query %}نتائج البحث في العناوين{% else %}فهرس المرجع{% endif %}</h1>
+  {% if edition %}
+  <p class="attribution">{{ edition.work.title_original }}.</p>
+  <form method="get" action="{% url 'catalog' %}" role="search">
+    <input type="hidden" name="edition" value="{{ edition.id }}">
+    {% if basic %}<input type="hidden" name="basic" value="1">{% endif %}
+    <label for="query">ابحث في العنوان الأصلي</label>
+    <input id="query" name="q" type="search" value="{{ query }}" maxlength="160" aria-describedby="basic-search-help">
+    <p id="basic-search-help">حتى ١٦٠ حرفًا وعشر كلمات. البحث في العناوين المرجعية فقط.</p>
+    <label for="mode">طريقة البحث</label>
+    <select id="mode" name="mode">
+      <option value="normalized"{% if mode == 'normalized' %} selected{% endif %}>بحث عربي مبسّط</option>
+      <option value="literal"{% if mode == 'literal' %} selected{% endif %}>كلمات كما كُتبت</option>
+      <option value="exact"{% if mode == 'exact' %} selected{% endif %}>مطابقة العنوان كاملًا</option>
+    </select>
+    <label for="page-limit">عدد العناوين في الصفحة</label>
+    <input id="page-limit" name="limit" type="number" min="1" max="100" value="{{ page.limit }}" required>
+    <button type="submit">بحث</button>
+  <label for="basic-depth">عمق العنوان</label>
+<select id="basic-depth" name="depth">
+<option value=""{% if depth == '' %} selected{% endif %}>جميع المستويات</option>
+<option value="1"{% if depth == '1' %} selected{% endif %}>المستوى 1</option>
+<option value="2"{% if depth == '2' %} selected{% endif %}>المستوى 2</option>
+<option value="3"{% if depth == '3' %} selected{% endif %}>المستوى 3</option>
+<option value="4"{% if depth == '4' %} selected{% endif %}>المستوى 4</option>
+<option value="5"{% if depth == '5' %} selected{% endif %}>المستوى 5</option>
+</select>
+<label for="basic-has_children">العناوين الفرعية</label>
+<select id="basic-has_children" name="has_children">
+<option value=""{% if has_children == '' %} selected{% endif %}>جميع العناوين</option>
+<option value="true"{% if has_children == 'true' %} selected{% endif %}>له عناوين فرعية</option>
+<option value="false"{% if has_children == 'false' %} selected{% endif %}>بلا عناوين فرعية</option>
+</select>
+{% if root %}<input type="hidden" name="root" value="{{ root }}">{% endif %}
+</form>
+  <nav aria-label="مسار العنوان"><ol class="breadcrumbs">
+    <li><a href="{{ roots_url }}">جذور الفهرس</a></li>
+    {% for ancestor in ancestors %}<li>{% if forloop.last %}<span aria-current="page">{{ ancestor.title }}</span>{% else %}<a href="{{ ancestor.url }}">{{ ancestor.title }}</a>{% endif %}</li>{% endfor %}
+  </ol></nav>
+  {% if node and search_return_url %}<p><a href="{{ search_return_url }}">العودة إلى نتائج البحث</a></p>{% endif %}
+  {% if clear_root_url %}<p>البحث مقيّد بالجذر رقم {{ root }}. <a id="clear-root-scope" href="{{ clear_root_url }}">البحث في جميع الجذور</a></p>{% endif %}
+  {% if searching %}<p><a href="{% url 'catalog' %}?edition={{ edition.id }}&amp;basic=1">مسح البحث والمرشحات</a></p>{% endif %}
+  {% if node %}
+  <p><a href="{{ root_search_url }}">البحث داخل هذا الجذر</a></p>
+  <section class="basic-reference" aria-label="الاستشهاد المرجعي">
+    <p class="selected-title">{{ node.title }}</p>
+    <p>{{ edition.work.title_original }}؛ الجزء: {{ node.part|default_if_none:"غير متاح" }}، الصفحة المطبوعة: {{ node.page|default_if_none:"غير متاحة" }}.</p>
+    <p><a href="{% url 'heading' node.id %}?edition={{ edition.id }}{% if basic %}&amp;basic=1{% endif %}">رابط هذا العنوان</a></p>
+    <p>عنوان أصلي من فهرس مرجع، وليس فتوى منشورة.</p>
+    <p class="basic-reading-help">يمكنك تحديد بيانات المرجع ونسخها يدويًا، أو استخدام أمر الطباعة في المتصفح.</p>
+  </section>
+  {% endif %}
+  <h2>{% if node %}العناوين الفرعية{% elif searching or query %}العناوين المطابقة{% else %}جذور الفهرس{% endif %}</h2>
+  <p>عدد العناوين في هذه القائمة: {{ results.total }}</p>
+  <div class="branch-contents">{% include 'reference/heading_list.html' %}</div>
+  {% elif books %}<p role="status">الفهرس غير متاح للتصفح حاليًا.</p>
+  {% else %}<p role="status">لم يُحمّل فهرس مرجعي بعد.</p>{% endif %}
+</main>
