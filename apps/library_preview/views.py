@@ -108,6 +108,7 @@ def index(request):
     result["teaching_url"] = teaching_catalog_url()
     result["collections_url"] = collections_catalog_url()
     result["reference_lookup_enabled"] = fatwa_references.enabled()
+    result["first_url"] = "?" + _query(chosen, page=1)
     result["previous_url"] = "?" + _query(chosen, page=chosen["page"] - 1)
     result["next_url"] = "?" + _query(chosen, page=chosen["page"] + 1)
     return render(request, "library_preview/index.html", result)

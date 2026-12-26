@@ -563,3 +563,46 @@ class AnswerMatchNavigationTests(SimpleTestCase):
                     self.assertNotContains(
                         page, f'<option value="{other}" selected>{other}</option>', html=True
                     )
+
+    def test_stale_page_with_matching_fatwas_has_exact_first_page_recovery(self):
+        from urllib.parse import urlencode
+
+        from django.utils.html import escape
+
+        filters = {"q": "أحكام & الصلاة", "category": "عِبادات", "material": "reference", "page": 9}
+        with patch.object(services, "browse", return_value={
+            "items": [], "categories": ["عبادات"], "total": 1,
+            "has_previous": True, "has_next": False,
+        }) as browse:
+            response = self.client.get(self.list_url, filters)
+        browse.assert_called_once_with(
+            query=filters["q"], category=filters["category"], material="reference", page=9
+        )
+        first_query = "?" + urlencode({**filters, "page": 1})
+        self.assertContains(response, "عدد النتائج: 1")
+        self.assertNotContains(response, "لا توجد مواد متاحة مطابقة.")
+        self.assertContains(
+            response, f'<a href="{escape(first_query)}">العودة إلى الصفحة الأولى</a>', html=True
+        )
+        item = self.edition()
+        item.pop("body")
+        with patch.object(services, "browse", return_value={
+            "items": [item], "categories": ["عبادات"], "total": 1,
+            "has_previous": False, "has_next": False,
+        }) as browse:
+            recovered = self.client.get(self.list_url + first_query)
+        browse.assert_called_once_with(
+            query=filters["q"], category=filters["category"], material="reference", page=1
+        )
+        self.assertContains(recovered, item["title"])
+        self.assertNotContains(recovered, "العودة إلى الصفحة الأولى")
+
+    def test_true_zero_matches_does_not_offer_stale_page_recovery(self):
+        with patch.object(services, "browse", return_value={
+            "items": [], "categories": [], "total": 0,
+            "has_previous": True, "has_next": False,
+        }):
+            response = self.client.get(self.list_url, {"q": "غير موجود", "page": 9})
+        self.assertContains(response, "عدد النتائج: 0")
+        self.assertContains(response, "لا توجد مواد متاحة مطابقة.")
+        self.assertNotContains(response, "العودة إلى الصفحة الأولى")
