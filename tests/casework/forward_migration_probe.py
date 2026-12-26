@@ -21,10 +21,20 @@ from django.db.migrations.recorder import MigrationRecorder
 
 def read_database_identity():
     """Read-only identity check using the original synthetic connection contract."""
+    from ipaddress import ip_address
+
+    from django.conf import settings
+
     from apps.intake_workflow.contracts import DATABASE_ROLE
     from apps.intake_workflow.guards import validate_write_configuration
 
     target = validate_write_configuration(synthetic_fixtures_only=True)
+    configured = settings.DATABASES[target.using]
+    client_host, client_port = configured["HOST"], int(configured["PORT"])
+    check = TestCase()
+    check.assertEqual(client_host, "127.0.0.1")
+    check.assertEqual(connection.settings_dict["HOST"], client_host)
+    check.assertEqual(int(connection.settings_dict["PORT"]), client_port)
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT current_database(), current_user, current_setting('server_version_num')::int, "
@@ -32,16 +42,21 @@ def read_database_identity():
             "FROM pg_database d WHERE d.datname=current_database()"
         )
         row = cursor.fetchone()
-    check = TestCase()
     check.assertIsNotNone(row)
-    name, role, version, oid, owner, host, port = row
+    name, role, version, oid, owner, server_host, server_port = row
     check.assertEqual(name, target.database_name)
     check.assertEqual((role, owner), (DATABASE_ROLE, DATABASE_ROLE))
-    check.assertEqual(host, "127.0.0.1")
-    check.assertEqual(port, int(connection.settings_dict["PORT"]))
+    # Docker port mappings and loopback proxies can expose a different
+    # server-side address/port. Pin both observed values without redirecting
+    # the child away from the original guarded loopback client endpoint.
+    address = ip_address(server_host)
+    check.assertTrue((address.is_loopback or address.is_private) and not address.is_unspecified)
+    check.assertTrue(type(server_port) is int and 1 <= server_port <= 65535)
     check.assertIn(version // 10000, (17, 18))
     return dict(
-        database=name, role=role, version=version, oid=oid, owner=owner, host=host, port=port
+        database=name, role=role, version=version, oid=oid, owner=owner,
+        client_host=client_host, client_port=client_port,
+        server_host=server_host, server_port=server_port,
     )
 
 

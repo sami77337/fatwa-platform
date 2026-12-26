@@ -10,7 +10,7 @@ from time import monotonic
 from unittest.mock import patch
 
 from django.db import IntegrityError, connection, connections, transaction
-from django.test import TransactionTestCase
+from django.test import SimpleTestCase, TransactionTestCase
 from django.utils import timezone
 
 from apps.casework import delivery as d
@@ -28,6 +28,67 @@ from apps.delivery_queue.models import (
 )
 from tests.casework.delivery_fixtures import CaseDeliveryFixture
 from tests.casework.test_core import TestDirectory
+
+
+class DeliveryProbeIdentityTests(SimpleTestCase):
+    def test_forward_probe_distinguishes_validated_client_and_observed_server(self):
+        from contextlib import ExitStack
+        from unittest.mock import MagicMock
+
+        from django.conf import settings
+
+        from apps.intake_workflow.contracts import DATABASE_ROLE
+        from apps.intake_workflow.guards import DatabaseTarget
+        from tests.casework.forward_migration_probe import read_database_identity
+
+        configured = {"HOST": "127.0.0.1", "PORT": "15432"}
+        expected = {
+            "database": "wave7_synthetic_probe_fixture",
+            "role": DATABASE_ROLE,
+            "owner": DATABASE_ROLE,
+            "version": 180007,
+            "oid": 12345,
+            "client_host": "127.0.0.1",
+            "client_port": 15432,
+            "server_host": "172.18.0.2",
+            "server_port": 5432,
+        }
+        target = DatabaseTarget(
+            "default", expected["database"], expected["database"], "test_" + expected["database"]
+        )
+        backend = MagicMock()
+        backend.settings_dict = dict(configured)
+        backend.cursor.return_value.__enter__.return_value.fetchone.return_value = (
+            expected["database"], DATABASE_ROLE, expected["version"], expected["oid"],
+            DATABASE_ROLE, expected["server_host"], expected["server_port"],
+        )
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(settings.DATABASES["default"], configured))
+            guard = stack.enter_context(patch(
+                "apps.intake_workflow.guards.validate_write_configuration", return_value=target
+            ))
+            stack.enter_context(patch("tests.casework.forward_migration_probe.connection", backend))
+            self.assertEqual(read_database_identity(), expected)
+            guard.assert_called_once_with(synthetic_fixtures_only=True)
+
+            # The observed settings must still match the approved client endpoint.
+            for key, bad in (("HOST", "172.18.0.2"), ("PORT", "5432")):
+                with self.subTest(key=key):
+                    backend.settings_dict = {**configured, key: bad}
+                    with self.assertRaises(AssertionError):
+                        read_database_identity()
+            backend.settings_dict = dict(configured)
+
+            # An observed external server address or invalid server port fails closed.
+            cursor = backend.cursor.return_value.__enter__.return_value
+            for host, port in (("8.8.8.8", 5432), ("172.18.0.2", 0)):
+                with self.subTest(host=host, port=port):
+                    cursor.fetchone.return_value = (
+                        expected["database"], DATABASE_ROLE, expected["version"], expected["oid"],
+                        DATABASE_ROLE, host, port,
+                    )
+                    with self.assertRaises(AssertionError):
+                        read_database_identity()
 
 
 class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
@@ -397,20 +458,24 @@ class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
         try:
             env = dict(
                 os.environ, PGDATABASE=name, PGTESTDATABASE="test_" + name,
-                PGHOST=identity["host"], PGPORT=str(identity["port"]), PGUSER=identity["role"],
+                PGHOST=identity["client_host"], PGPORT=str(identity["client_port"]),
+                PGUSER=identity["role"],
                 DJANGO_SETTINGS_MODULE="config.settings.casework_test",
             )
             expected = {**identity, "database": name, "oid": oid, "owner": owner}
             command = [sys.executable, "-m", "tests.casework.forward_migration_probe"]
             root = Path(__file__).resolve().parents[2]
-            # A deliberately wrong OID must fail before the first write.
-            rejected = subprocess.run(
-                [*command, settings.SETTINGS_MODULE], cwd=root, env=env,
-                input=json.dumps({**expected, "oid": oid + 1}),
-                capture_output=True, text=True, timeout=30,
-            )
-            self.assertNotEqual(rejected.returncode, 0)
-            self.assertIn("historical_probe_database_identity_mismatch", rejected.stderr)
+            # A wrong OID or observed server endpoint must fail before the first write.
+            for wrong in (
+                {**expected, "oid": oid + 1},
+                {**expected, "server_port": expected["server_port"] % 65535 + 1},
+            ):
+                rejected = subprocess.run(
+                    [*command, settings.SETTINGS_MODULE], cwd=root, env=env,
+                    input=json.dumps(wrong), capture_output=True, text=True, timeout=30,
+                )
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("historical_probe_database_identity_mismatch", rejected.stderr)
             empty = subprocess.run(
                 [*command, "--assert-empty"], cwd=root, env=env, input=json.dumps(expected),
                 capture_output=True, text=True, timeout=30,
