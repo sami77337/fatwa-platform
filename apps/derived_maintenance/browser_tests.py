@@ -228,6 +228,7 @@ class DerivedMaintenanceBrowserTests(Fixture, LiveServerTestCase):
             json.dumps(
                 {
                     "status": "PASS",
+                    "sandbox": True,
                     "native_journeys": 1,
                     "actual_role": "MUFTI",
                     "independent_administrative_mandate": True,

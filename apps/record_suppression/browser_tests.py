@@ -199,6 +199,7 @@ class RecordSuppressionBrowserTests(Fixture, LiveServerTestCase):
             json.dumps(
                 {
                     "status": "PASS",
+                    "sandbox": True,
                     "native_journeys": 1,
                     "actual_admin_role": "ORGANIZER_ADMIN",
                     "audit_revisions": 2,
