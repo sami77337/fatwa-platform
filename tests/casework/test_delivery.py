@@ -9,7 +9,6 @@ from threading import Event
 from time import monotonic
 from unittest.mock import patch
 
-from django.core.management import call_command
 from django.db import IntegrityError, connection, connections, transaction
 from django.test import TransactionTestCase
 from django.utils import timezone
@@ -350,30 +349,48 @@ class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
         self.assertEqual(ApprovalClaim.objects.count(), 1)
 
     def test_guard_migration_preserves_populated_bindings_and_signed_evidence(self):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        from django.conf import settings
+        from django.db.migrations.recorder import MigrationRecorder
+
+        from apps.intake_workflow import guards
+        from tests.wave7_foundation import test_database as foundation
+
         self.approve()
         self.stage()
         self.deliver()
-        models = (
-            CaseDelivery,
-            ApprovalClaim,
-            DeliveryIntent,
-            ProviderReceipt,
-            ProviderSignatureEvidence,
-        )
+        self.assertTrue(self.status()["delivery_verified"])
+        parent = guards.require_synthetic_write(synthetic_fixtures_only=True)
+        self.assertEqual(parent.database_name, settings.WAVE7_TEST_DATABASE_NAME)
+        models = (CaseDelivery, ApprovalClaim, DeliveryIntent, ProviderReceipt, ProviderSignatureEvidence)
         before = [list(model.objects.order_by("pk").values()) for model in models]
-        try:
-            call_command("migrate", "casework", "0003", interactive=False, verbosity=0)
-            self.assertEqual(
-                before, [list(model.objects.order_by("pk").values()) for model in models]
+        migrations_before = set(MigrationRecorder(connection).applied_migrations())
+        with foundation.FoundationDatabaseTests.probe(self) as probe:
+            name = probe.settings_dict["NAME"]
+            self.assertNotEqual(parent.database_name, name)
+            env = dict(
+                os.environ, PGDATABASE=name, PGTESTDATABASE="test_" + name,
+                DJANGO_SETTINGS_MODULE="config.settings.casework_test",
             )
-        finally:
-            # Reversing casework also reverses dependent apps; restore the
-            # complete current graph before any current service reads it.
-            call_command("migrate", interactive=False, verbosity=0)
+            result = subprocess.run(
+                [sys.executable, "-m", "tests.casework.forward_migration_probe", settings.SETTINGS_MODULE],
+                cwd=Path(__file__).resolve().parents[2], env=env,
+                capture_output=True, text=True, timeout=180,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("HISTORICAL_FORWARD_EVIDENCE_VERIFIED", result.stdout)
+        self.assertEqual(guards.require_owned_database(synthetic_fixtures_only=True), parent)
         self.assertEqual(before, [list(model.objects.order_by("pk").values()) for model in models])
+        self.assertEqual(migrations_before, set(MigrationRecorder(connection).applied_migrations()))
+
         self.assertTrue(self.status()["delivery_verified"])
         with self.assertRaises(IntegrityError), transaction.atomic():
             CaseDelivery.objects.update(split=False)
+        self.assertEqual(before, [list(model.objects.order_by("pk").values()) for model in models])
 
     def test_synthetic_ack_required_and_preparation_does_not_write(self):
         self.approve()
