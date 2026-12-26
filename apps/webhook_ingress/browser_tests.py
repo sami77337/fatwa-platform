@@ -112,6 +112,22 @@ class SignedMetaBrowserTests(LiveServerTestCase):
                     self.assertEqual(nav.value.status, 200)
                     self.assertIn("no-store", nav.value.headers["cache-control"])
 
+                def assert_exact_source_question():
+                    # DOMContentLoaded does not guarantee external CSS is ready.
+                    # Wait for this page's real same-origin stylesheet, not for
+                    # the expected text, and then verify DOM and rendered fidelity.
+                    page.wait_for_function("""() => [...document.styleSheets].some(sheet =>
+                        sheet.href && new URL(sheet.href).origin === location.origin
+                        && new URL(sheet.href).pathname === '/casework/casework.css'
+                        && sheet.cssRules.length > 0)""")
+                    question = page.locator("#source-question")
+                    self.assertEqual(question.text_content(), QUESTION)
+                    self.assertEqual(
+                        question.evaluate("(element) => getComputedStyle(element).whiteSpace"),
+                        "pre-wrap",
+                    )
+                    self.assertEqual(question.inner_text(), QUESTION)
+
                 click("دخول المكتب")
                 # Campaign login lands at the team workspace. Enter the real
                 # source desk with its CSRF-protected native action first;
@@ -124,7 +140,7 @@ class SignedMetaBrowserTests(LiveServerTestCase):
                 self.assertIn("synthetic-ig-comment-1", page.content())
                 self.assertNotIn(QUESTION, page.content())
                 click("فتح الحدث synthetic-ig-comment-1 من instagram")
-                self.assertEqual(page.locator("#source-question").inner_text(), QUESTION)
+                assert_exact_source_question()
                 with page.expect_download() as instagram_download:
                     page.get_by_role(
                         "button", name="تنزيل الأصل الخام", exact=True
@@ -139,7 +155,7 @@ class SignedMetaBrowserTests(LiveServerTestCase):
                 self.assertIn("synthetic-mid-1", page.content())
                 self.assertNotIn(QUESTION, page.content())  # previews never contain question body
                 click("فتح الحدث synthetic-mid-1 من messenger")
-                self.assertEqual(page.locator("#source-question").inner_text(), QUESTION)
+                assert_exact_source_question()
                 self.assertNotIn("rt_", page.content())
 
                 with page.expect_download() as download:
