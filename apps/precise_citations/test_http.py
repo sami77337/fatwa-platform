@@ -126,6 +126,8 @@ class CitationHTTPTests(CitationFixture, TransactionTestCase):
         anchor = row.anchors.get()
         source = client.get(f"/casework/precise-citations/sources/{anchor.pk}/")
         self.assertContains(source, '<mark id="cited-position">مصدر اصطناعي')
+        self.assertContains(source, "محارف المصدر 1–12")
+        self.assertContains(source, "يُفتح الملف دون انتقال تلقائي إلى موضع الإحالة المميز أعلاه.")
         original = client.get(f"/casework/precise-citations/sources/{anchor.pk}/file/")
         expected_bytes = "مصدر اصطناعي دقيق محفوظ للإحالة".encode("utf-8")
         self.assertEqual(original.content, expected_bytes)

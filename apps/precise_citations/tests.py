@@ -159,6 +159,37 @@ class CitationSourceNavigationTests(SimpleTestCase):
         self.assertIn('<a href="file/#t=0.02,0.08">', html)
         self.assertEqual(source, before)
 
+    @override_settings(FATWA_PRIVATE_MEDIA_LINKS_ENABLED=False)
+    def test_text_file_link_explains_that_the_marked_location_is_not_a_file_jump(self):
+        from django.test import RequestFactory
+
+        request = RequestFactory().get("/casework/precise-citations/sources/synthetic/")
+        note = "يُفتح الملف دون انتقال تلقائي إلى موضع الإحالة المميز أعلاه."
+        source = {
+            "reference": "Synthetic text — v1 — محارف المصدر 3–8",
+            "file": {"media_type": "text/plain; charset=utf-8"},
+            "locator": {"mode": "TEXT", "start": 2, "end": 8},
+            "before": "A ",
+            "selected": "marked",
+            "after": " segment",
+        }
+        for file in (source["file"], None):
+            with self.subTest(file=file):
+                html = render_to_string(
+                    "precise_citations/source.html",
+                    {"source": {**source, "file": file}, "file_url": "file/"},
+                    request=request,
+                )
+                self.assertIn("محارف المصدر 3–8", html)
+                self.assertIn('<mark id="cited-position">marked</mark>', html)
+                if file:
+                    self.assertIn(note, html)
+                    self.assertIn('<a href="file/">', html)
+                    self.assertNotIn("#:~:text=", html)
+                else:
+                    self.assertNotIn(note, html)
+                    self.assertNotIn('<a href="file/">', html)
+
     def test_page_and_metadata_links_retain_existing_file_behavior(self):
         from django.test import RequestFactory
 
@@ -183,6 +214,7 @@ class CitationSourceNavigationTests(SimpleTestCase):
                 )
                 self.assertIn(f'<a href="{expected}">', html)
                 self.assertNotIn("#t=", html)
+                self.assertNotIn("يُفتح الملف دون انتقال تلقائي", html)
                 self.assertNotIn("<audio", html)
                 self.assertNotIn("<video", html)
 
