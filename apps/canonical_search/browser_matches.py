@@ -25,19 +25,19 @@ class SearchMatchBrowserTests(SearchFixture, LiveServerTestCase):
     submit = native_search.CanonicalSearchBrowserTests.submit
     query = native_search.CanonicalSearchBrowserTests.query
 
-    def capture(self, page, name):
+    def capture(self, page, name, *, target="#canonical-active-match"):
         for width in (320, 1280):
             page.set_viewport_size({"width": width, "height": 900})
             self.assertEqual(page.locator("html").get_attribute("dir"), "rtl")
             self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width)
-            page.locator("#canonical-active-match").scroll_into_view_if_needed()
-            active = page.locator("#canonical-active-match").bounding_box()
+            page.locator(target).scroll_into_view_if_needed()
+            active = page.locator(target).bounding_box()
             self.assertGreater(active["height"], 0)
             self.assertGreaterEqual(active["y"], 0)
             self.assertLess(active["y"], 900)
             page.screenshot(path=str(OUT / f"{name}-{width}.png"), full_page=True)
 
-    def source(self, page, response, original, *, count):
+    def source(self, page, response, original, *, count, initial=False):
         self.assertEqual("".join(native_html.SourceText(response.body().decode()).parts), original)
         self.assertEqual(
             page.locator("#canonical-source-text").text_content(),
@@ -48,7 +48,11 @@ class SearchMatchBrowserTests(SearchFixture, LiveServerTestCase):
         self.assertEqual(
             page.locator("#canonical-active-match").get_attribute("aria-current"), "true"
         )
-        self.assertTrue(page.url.endswith("#canonical-active-match"))
+        fragment = "canonical-opened-position" if initial else "canonical-active-match"
+        self.assertTrue(page.url.endswith("#" + fragment))
+        if initial:
+            self.assertEqual(page.locator("#canonical-opened-position #canonical-active-match").count(), 1)
+            self.assertEqual(page.locator("#canonical-opened-position").get_attribute("tabindex"), "-1")
         # This assertion precedes any screenshot scrolling: the actual native
         # form fragment must bring the selected passage into the viewport.
         page.wait_for_function(
@@ -103,10 +107,36 @@ class SearchMatchBrowserTests(SearchFixture, LiveServerTestCase):
                 self.submit(page, "open")
                 self.submit(page, "cs_open")
                 self.submit(page, "cs_rebuild")
+                self.query(page, "المعاملاتت", "FUZZY")
+                question_form = page.locator('.canonical-hit[data-kind="QUESTION"] form').first
+                response = self.submit(page, "cs_source", form=question_form)
+                self.assertEqual(
+                    "".join(native_html.SourceText(response.body().decode()).parts), self.question
+                )
+                self.assertTrue(page.url.endswith("#canonical-opened-position"))
+                self.assertEqual(page.locator("#canonical-source-text mark").count(), 0)
+                self.assertEqual(page.locator("#canonical-active-match").count(), 0)
+                self.assertEqual(page.locator("#canonical-source-text [aria-current]").count(), 0)
+                status = page.locator("#canonical-opened-position")
+                self.assertEqual(status.count(), 1)
+                self.assertEqual(status.get_attribute("role"), "status")
+                self.assertEqual(status.get_attribute("tabindex"), "-1")
+                self.assertIn("نتيجة تقريبية ولا تتضمن مقطعًا مطابقًا", status.inner_text())
+                # The native keyboard submit, not an explicit scroll, must reach the honest fallback.
+                page.wait_for_function(
+                    """() => {
+                      const target = document.getElementById('canonical-opened-position');
+                      const box = target && target.getBoundingClientRect();
+                      return box && box.height > 0 && box.top >= 0 && box.top < window.innerHeight
+                        && document.activeElement === target;
+                    }""",
+                    timeout=5000,
+                )
+                self.capture(page, "approximate-opened-source", target="#canonical-opened-position")
                 self.query(page, "المعاملات", "FTS")
                 question_form = page.locator('.canonical-hit[data-kind="QUESTION"] form').first
                 response = self.submit(page, "cs_source", form=question_form)
-                self.source(page, response, self.question, count=1)
+                self.source(page, response, self.question, count=1, initial=True)
                 self.assertEqual(
                     page.locator("#canonical-active-match").text_content(), "المُعاملاتِ"
                 )
@@ -114,7 +144,7 @@ class SearchMatchBrowserTests(SearchFixture, LiveServerTestCase):
                 self.query(page, "المعاملات", "FTS")
                 answer_form = page.locator('.canonical-hit[data-kind="ANSWER"] form').first
                 response = self.submit(page, "cs_source", form=answer_form)
-                self.source(page, response, answer, count=3)
+                self.source(page, response, answer, count=3, initial=True)
                 self.assertEqual(page.evaluate("typeof window.privateMatchSentinel"), "undefined")
                 self.assertIn(
                     "الموضع 1 من 3", page.locator("#canonical-match-position").inner_text()
@@ -177,6 +207,7 @@ class SearchMatchBrowserTests(SearchFixture, LiveServerTestCase):
                             "exact_answer_match": True,
                             "native_previous_and_next": True,
                             "native_fragment_navigation": True,
+                            "approximate_native_fragment_focus": True,
                             "original_text_bytes_preserved": True,
                             "question_sha256": text_digest(self.question),
                             "answer_sha256": text_digest(answer),

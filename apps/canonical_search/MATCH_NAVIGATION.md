@@ -11,8 +11,11 @@ canonical search. It does not claim the whole wider specification complete.
 The ordinary canonical-search result now signs its exact case, generation,
 document, query, matching mode and initial position. Opening it renders the
 currently allowed original with escaped `<mark>` elements around matching
-passages. The first passage and the native previous/next forms use the static
-`#canonical-active-match` fragment. Each movement is an authenticated CSRF-checked
+passages. Initial result forms use the stable `#canonical-opened-position`
+fragment, targeting the real active mark's focusable wrapper when an exact span
+exists or the truthful focusable full-source status when no span can be mapped.
+Previous/next forms retain the static `#canonical-active-match` fragment and move
+between real marked spans only. Each movement is an authenticated CSRF-checked
 POST through the existing `/casework/staff/` dispatcher; there is no private GET
 URL, added JavaScript, client-computed source offset, or shared route change.
 

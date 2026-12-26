@@ -272,8 +272,11 @@ class ReaderToolsBrowserTests(ReaderFixture, LiveServerTestCase):
                         self.publication.title, page.locator("#saved-references").inner_text()
                     )
                     self.capture(page, "withdrawn-reference", proof)
-                    page.get_by_role("button", name="حذف هذا المرجع من الجهاز", exact=True).click()
+                    remove = page.get_by_role("button", name="حذف هذا المرجع من الجهاز", exact=True)
+                    remove.focus()
+                    remove.press("Enter")
                     expect(page.locator("#saved-references article")).to_have_count(0)
+                    expect(page.locator("#saved-references-heading")).to_be_focused()
                     self.assertIsNone(page.evaluate("key => localStorage.getItem(key)", KEY))
                     for tail in ("", "share-link/", "print/", "download/"):
                         response = page.request.get(origin + tools_url + tail)

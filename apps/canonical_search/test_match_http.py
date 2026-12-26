@@ -70,9 +70,14 @@ class MatchHTTPTests(SearchFixture, TransactionTestCase):
 
     def test_native_next_and_previous_preserve_source_bytes_and_escape_html(self):
         original, found = self.selected_answer()
+        self.assertContains(found, 'action="/casework/staff/#canonical-opened-position"')
         before = CaseEvent.objects.count()
         first = self.submit("cs_source", found, state=self.result_state(found))
         self.assertEqual(first.status_code, 200, first.content)
+        self.assertContains(first, 'id="canonical-opened-position"', count=1)
+        self.assertContains(first, '<span id="canonical-opened-position" tabindex="-1"><mark')
+        self.assertContains(first, 'id="canonical-active-match" tabindex="-1" aria-current="true"', count=1)
+        self.assertContains(first, 'action="/casework/staff/#canonical-active-match" id="canonical-next-match"')
         self.assertEqual("".join(SourceText(first.content.decode()).parts), original)
         self.assertContains(first, "&lt;script&gt;private()&lt;/script&gt;")
         self.assertNotContains(first, "<script>private()")
@@ -150,8 +155,15 @@ class MatchHTTPTests(SearchFixture, TransactionTestCase):
 
     def test_approximate_result_without_literal_span_keeps_the_exact_original(self):
         page = self.query(self.indexed(), "المعاملاتت", "FUZZY")
+        self.assertContains(page, 'action="/casework/staff/#canonical-opened-position"')
         opened = self.submit("cs_source", page, state=self.result_state(page))
         self.assertEqual(opened.status_code, 200, opened.content)
         self.assertEqual("".join(SourceText(opened.content.decode()).parts), self.question)
         self.assertContains(opened, "نتيجة تقريبية ولا تتضمن مقطعًا مطابقًا")
+        self.assertContains(opened, 'role="status" id="canonical-opened-position" tabindex="-1"', count=1)
         self.assertNotContains(opened, 'id="canonical-active-match"')
+        self.assertNotContains(opened, 'aria-current="true"')
+        self.assertNotContains(opened, '<mark')
+        self.assertNotContains(opened, 'id="canonical-next-match"')
+        self.assertNotContains(opened, 'id="canonical-previous-match"')
+        self.assertIn("no-store", opened["Cache-Control"])

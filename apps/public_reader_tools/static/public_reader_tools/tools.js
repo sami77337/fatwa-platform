@@ -92,8 +92,15 @@
       let removed = false;
       const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "حذف هذا المرجع من الجهاز";
       remove.addEventListener("click", () => {
-        try { write(stored().filter(row => row.publication_id !== saved.publication_id)); removed = true; article.remove(); say("حُذف المرجع المحلي."); }
-        catch (_) { say("تعذر حذف المرجع من التخزين المحلي."); }
+        try { write(stored().filter(row => row.publication_id !== saved.publication_id)); }
+        catch (_) { say("تعذر حذف المرجع من التخزين المحلي."); return; }
+        const destination = document.activeElement === remove
+          ? (article.nextElementSibling || article.previousElementSibling)?.querySelector("button")
+            || document.getElementById("saved-references-heading")
+          : null;
+        removed = true; article.remove();
+        say("حُذف المرجع المحلي.");
+        if (destination) destination.focus();
       });
       article.append(label, remove); list.append(article);
       return {saved, label, wasRemoved: () => removed};
