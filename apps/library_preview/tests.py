@@ -190,6 +190,31 @@ class PreviewTests(PreviewFixture, TransactionTestCase):
         page = self.client.get("/library-preview/")
         self.assertNotContains(page, 'class="match-reason"')
 
+    def test_native_published_fixture_recovers_stale_filtered_catalog_page(self):
+        from urllib.parse import urlencode
+
+        from django.utils.html import escape
+
+        filters = {"q": "عُنْوان", "category": "تَصنيف تجريبي", "material": "reference", "page": 9}
+        listing = self.client.get("/library-preview/", filters)
+        first_query = "?" + urlencode({**filters, "page": 1})
+        self.assertContains(listing, "عدد النتائج: 1")
+        self.assertEqual(listing.context["items"], [])
+        self.assertNotContains(listing, "لا توجد مواد متاحة مطابقة.")
+        self.assertContains(
+            listing, f'<a href="{escape(first_query)}">العودة إلى الصفحة الأولى</a>', html=True
+        )
+        recovered = self.client.get("/library-preview/" + first_query)
+        self.assertContains(recovered, "عدد النتائج: 1")
+        self.assertContains(recovered, self.detail_url)
+        self.assertEqual(recovered.context["items"][0]["id"], self.edition["id"])
+        self.assertNotContains(recovered, "العودة إلى الصفحة الأولى")
+        self.withdraw()
+        unavailable = self.client.get("/library-preview/", filters)
+        self.assertContains(unavailable, "عدد النتائج: 0")
+        self.assertContains(unavailable, "لا توجد مواد متاحة مطابقة.")
+        self.assertNotContains(unavailable, "العودة إلى الصفحة الأولى")
+
     def test_withdrawal_and_new_facts_close_listing_details_and_source(self):
         self.withdraw()
         self.assertEqual(services.browse()["categories"], [])
