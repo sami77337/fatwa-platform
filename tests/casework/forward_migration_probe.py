@@ -19,6 +19,32 @@ from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.recorder import MigrationRecorder
 
 
+def read_database_identity():
+    """Read-only identity check using the original synthetic connection contract."""
+    from apps.intake_workflow.contracts import DATABASE_ROLE
+    from apps.intake_workflow.guards import validate_write_configuration
+
+    target = validate_write_configuration(synthetic_fixtures_only=True)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT current_database(), current_user, current_setting('server_version_num')::int, "
+            "d.oid::bigint, pg_get_userbyid(d.datdba), host(inet_server_addr()), inet_server_port() "
+            "FROM pg_database d WHERE d.datname=current_database()"
+        )
+        row = cursor.fetchone()
+    check = TestCase()
+    check.assertIsNotNone(row)
+    name, role, version, oid, owner, host, port = row
+    check.assertEqual(name, target.database_name)
+    check.assertEqual((role, owner), (DATABASE_ROLE, DATABASE_ROLE))
+    check.assertEqual(host, "127.0.0.1")
+    check.assertEqual(port, int(connection.settings_dict["PORT"]))
+    check.assertIn(version // 10000, (17, 18))
+    return dict(
+        database=name, role=role, version=version, oid=oid, owner=owner, host=host, port=port
+    )
+
+
 def verify_forward(current_profile):
     from apps.casework import delivery as d
     from apps.casework import services as s
@@ -45,11 +71,16 @@ def verify_forward(current_profile):
     from tests.casework.delivery_fixtures import CaseDeliveryFixture
 
     check = TestCase()
+    expected_identity = json.load(sys.stdin)
+    if read_database_identity() != expected_identity:
+        raise AssertionError("historical_probe_database_identity_mismatch")
     db_name = os.environ["PGDATABASE"]
     check.assertTrue(db_name.startswith("wave7_synthetic_probe_"))
     check.assertEqual(os.environ["PGTESTDATABASE"], "test_" + db_name)
     owned = initialize_synthetic_database(synthetic_fixtures_only=True)
-    check.assertEqual(owned.database_name, db_name)
+    check.assertEqual(
+        (owned.database_name, owned.database_oid), (db_name, expected_identity["oid"])
+    )
     call_command("migrate", "intake_workflow", interactive=False, verbosity=0)
     call_command("migrate", "casework", "0003", interactive=False, verbosity=0)
     check.assertEqual(require_synthetic_write(synthetic_fixtures_only=True), owned)
@@ -222,7 +253,7 @@ def verify_forward(current_profile):
     result = subprocess.run(
         [sys.executable, "-m", "tests.casework.forward_migration_probe", "--forward-current"],
         env=env,
-        input=json.dumps({"database": owned.database_name, "oid": owned.database_oid}),
+        input=json.dumps(expected_identity),
         capture_output=True,
         text=True,
         timeout=120,
@@ -239,8 +270,7 @@ def verify_forward(current_profile):
             "public_key": fixture.channel_key.public_key().public_bytes_raw().hex(),
             "clock": fixture.now.isoformat(),
             "parts": expected_parts,
-            "database": owned.database_name,
-            "oid": owned.database_oid,
+            "identity": expected_identity,
         }
     )
     result = subprocess.run(
@@ -261,12 +291,23 @@ def verify_forward(current_profile):
     print("HISTORICAL_FORWARD_EVIDENCE_VERIFIED")
 
 
+def assert_empty():
+    check = TestCase()
+    check.assertEqual(read_database_identity(), json.load(sys.stdin))
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT to_regclass('public.wave7_synthetic_ownership')")
+        check.assertIsNone(cursor.fetchone()[0])
+    check.assertEqual(connection.introspection.table_names(), [])
+    print("HISTORICAL_PROBE_EMPTY_VERIFIED")
+
+
 def forward_current():
     """Verify the enclosing composition's complete forward-only plan on the exact child DB."""
     from apps.intake_workflow.guards import require_owned_database
 
     check = TestCase()
     data = json.load(sys.stdin)
+    check.assertEqual(read_database_identity(), data)
     owned = require_owned_database(synthetic_fixtures_only=True)
     check.assertEqual((owned.database_name, owned.database_oid), (data["database"], data["oid"]))
     executor = MigrationExecutor(connection)
@@ -298,8 +339,13 @@ def verify_current():
 
     check = TestCase()
     data = json.load(sys.stdin)
+    expected_identity = data["identity"]
+    check.assertEqual(read_database_identity(), expected_identity)
     owned = require_owned_database(synthetic_fixtures_only=True)
-    check.assertEqual((owned.database_name, owned.database_oid), (data["database"], data["oid"]))
+    check.assertEqual(
+        (owned.database_name, owned.database_oid),
+        (expected_identity["database"], expected_identity["oid"]),
+    )
     executor = MigrationExecutor(connection)
     check.assertFalse(executor.migration_plan(executor.loader.graph.leaf_nodes()))
     verifier = Ed25519ProviderEventVerifier(
@@ -322,7 +368,9 @@ def verify_current():
 
 if __name__ == "__main__":
     django.setup()
-    if sys.argv[1:] == ["--forward-current"]:
+    if sys.argv[1:] == ["--assert-empty"]:
+        assert_empty()
+    elif sys.argv[1:] == ["--forward-current"]:
         forward_current()
     elif sys.argv[1:] == ["--verify-current"]:
         verify_current()

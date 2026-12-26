@@ -349,16 +349,19 @@ class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
         self.assertEqual(ApprovalClaim.objects.count(), 1)
 
     def test_guard_migration_preserves_populated_bindings_and_signed_evidence(self):
+        import json
         import os
         import subprocess
         import sys
         from pathlib import Path
+        from uuid import uuid4
 
         from django.conf import settings
         from django.db.migrations.recorder import MigrationRecorder
+        from psycopg import sql
 
         from apps.intake_workflow import guards
-        from tests.wave7_foundation import test_database as foundation
+        from tests.casework.forward_migration_probe import read_database_identity
 
         self.approve()
         self.stage()
@@ -369,20 +372,71 @@ class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
         models = (CaseDelivery, ApprovalClaim, DeliveryIntent, ProviderReceipt, ProviderSignatureEvidence)
         before = [list(model.objects.order_by("pk").values()) for model in models]
         migrations_before = set(MigrationRecorder(connection).applied_migrations())
-        with foundation.FoundationDatabaseTests.probe(self) as probe:
-            name = probe.settings_dict["NAME"]
-            self.assertNotEqual(parent.database_name, name)
+        # Same fixed synthetic role and server as the existing Foundation probe
+        # and runner. Pin the exact newly-created DB OID before a child can write;
+        # never reuse or force-drop an unknown/replaced/active database.
+        identity = read_database_identity()
+        self.assertEqual((identity["database"], identity["oid"]), (parent.database_name, parent.database_oid))
+        name = "wave7_synthetic_probe_" + uuid4().hex[:12]
+
+        def probe_identity(cursor):
+            cursor.execute(
+                "SELECT oid::bigint, pg_get_userbyid(datdba) FROM pg_database WHERE datname=%s",
+                [name],
+            )
+            return cursor.fetchone()
+
+        with connection.cursor() as cursor:
+            self.assertIsNone(probe_identity(cursor))
+            cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+            created = probe_identity(cursor)
+        self.assertIsNotNone(created)
+        oid, owner = created
+        self.assertEqual(owner, identity["role"])
+        self.assertNotEqual(oid, parent.database_oid)
+        try:
             env = dict(
                 os.environ, PGDATABASE=name, PGTESTDATABASE="test_" + name,
+                PGHOST=identity["host"], PGPORT=str(identity["port"]), PGUSER=identity["role"],
                 DJANGO_SETTINGS_MODULE="config.settings.casework_test",
             )
+            expected = {**identity, "database": name, "oid": oid, "owner": owner}
+            command = [sys.executable, "-m", "tests.casework.forward_migration_probe"]
+            root = Path(__file__).resolve().parents[2]
+            # A deliberately wrong OID must fail before the first write.
+            rejected = subprocess.run(
+                [*command, settings.SETTINGS_MODULE], cwd=root, env=env,
+                input=json.dumps({**expected, "oid": oid + 1}),
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("historical_probe_database_identity_mismatch", rejected.stderr)
+            empty = subprocess.run(
+                [*command, "--assert-empty"], cwd=root, env=env, input=json.dumps(expected),
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(empty.returncode, 0, empty.stderr)
+            self.assertIn("HISTORICAL_PROBE_EMPTY_VERIFIED", empty.stdout)
+
             result = subprocess.run(
-                [sys.executable, "-m", "tests.casework.forward_migration_probe", settings.SETTINGS_MODULE],
-                cwd=Path(__file__).resolve().parents[2], env=env,
-                capture_output=True, text=True, timeout=180,
+                [*command, settings.SETTINGS_MODULE], cwd=root, env=env,
+                input=json.dumps(expected), capture_output=True, text=True,
+                # Enclosing limit exceeds the 120+60 second nested bounds and
+                # allows the bounded historical fixture and migration setup.
+                timeout=420,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("HISTORICAL_FORWARD_EVIDENCE_VERIFIED", result.stdout)
+        finally:
+            self.assertEqual(guards.require_owned_database(synthetic_fixtures_only=True), parent)
+            self.assertEqual(read_database_identity(), identity)
+            with connection.cursor() as cursor:
+                self.assertEqual(probe_identity(cursor), created)
+                cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datid=%s", [oid])
+                self.assertEqual(cursor.fetchone()[0], 0)
+                # Do not cancel sessions or use FORCE. Refuse on identity drift.
+                cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+                self.assertIsNone(probe_identity(cursor))
         self.assertEqual(guards.require_owned_database(synthetic_fixtures_only=True), parent)
         self.assertEqual(before, [list(model.objects.order_by("pk").values()) for model in models])
         self.assertEqual(migrations_before, set(MigrationRecorder(connection).applied_migrations()))
