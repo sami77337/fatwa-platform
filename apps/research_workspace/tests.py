@@ -386,6 +386,58 @@ class ResearchHTTPTests(ResearchFixture, TransactionTestCase):
         stale = self.send(client, opened, "research_back", state=opened.context["back_state"])
         self.assertEqual(stale.status_code, 409)
 
+    def test_native_transcript_preview_preserves_original_leading_line_breaks(self):
+        import json
+        import re
+        from html import unescape
+
+        from apps.fast8_transcript_queue.workbench.services import export_bundle, open_document
+        from apps.transcript_case_links import services as transcript_links
+
+        # Attach a distinct synthetic transcript through canonical upload/binding
+        # services; do not substitute the final response context or stored text.
+        fixture_path = (
+            Path(__file__).resolve().parents[2]
+            / "tools/transcript_pipeline/examples/synthetic-manual.json"
+        )
+        fixture = json.loads(fixture_path.read_bytes())
+        question = "\n\nSynthetic question < &\nLast line"
+        answer = "\nSynthetic answer\tEnd"
+        for row, text in zip(fixture["items"], (question, answer), strict=True):
+            row["source_id"] = "synthetic-research-leading-lf"
+            row["text"] = text
+        document = open_document(
+            json.dumps(fixture).encode("utf-8"), ".json", synthetic_fixtures_only=True
+        )
+        preview = transcript_links.preview(**self.common, bundle=export_bundle(document))
+        entry = preview["entries"][0]
+        link = transcript_links.attach(
+            **self.common, upload_id=preview["upload_id"], external_id=entry.external_id
+        )
+        self.assertTrue(link["created"])
+
+        client, landing = self.login()
+        page = self.send(
+            client, landing, "research_search", query="", kind="TRANSCRIPT",
+            edition_id="", printed_part="", printed_page="",
+        )
+        self.assertEqual(page.status_code, 200)
+        row = next(
+            row for row in page.context["result"]["results"]
+            if row["resource"]["identifier"] == link["link_id"]
+        )
+        opened = self.send(client, page, "research_view", state=row["state"])
+        self.assertEqual(opened.status_code, 200)
+        self.assertEqual(opened.context["opened"]["question"]["text"], question)
+        self.assertEqual(opened.context["opened"]["answer"]["text"], answer)
+        previews = re.findall(r"<pre(?:\s[^>]*)?>(.*?)</pre>",
+                              opened.content.decode(), re.DOTALL)
+        # The native HTML parser consumes one LF immediately after <pre>.
+        self.assertEqual([unescape(text).removeprefix("\n") for text in previews],
+                         [question, answer])
+        self.assertIn("&lt; &amp;", previews[0])
+        self.assertIn("no-store", opened["Cache-Control"])
+
     def test_csrf_rights_revocation_and_scope_no_source_echo(self):
         client, landing = self.login()
         self.assertEqual(
