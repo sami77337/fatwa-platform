@@ -54,6 +54,16 @@ class SelectedExportBrowserTests(fixtures.ExportFixture, LiveServerTestCase):
         self.assertIn("no-store", navigation.value.headers.get("cache-control", ""))
 
     def capture(self, page, name):
+        # DOMContentLoaded can precede either stylesheet response. Measure the
+        # actual styled layout (including full, wrapping version hashes), not
+        # the intermediate unstyled document.
+        page.wait_for_function(
+            """() => ['/casework/casework.css', '/research-workspace.css'].every(path =>
+                [...document.styleSheets].some(sheet =>
+                    sheet.href && new URL(sheet.href).origin === location.origin
+                    && new URL(sheet.href).pathname === path
+                    && sheet.cssRules.length > 0))"""
+        )
         for width in (320, 1280):
             page.set_viewport_size({"width": width, "height": 900})
             self.assertEqual(page.locator("html").get_attribute("dir"), "rtl")
