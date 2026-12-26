@@ -89,6 +89,7 @@
 {% private_media_url attachment_url 'DOWNLOAD' as attachment_download_url %}
 {% private_media_url attachment_url as attachment_url %}
 {% if attachment.kind == 'audio' %}<audio controls preload="none" aria-label="مرفق صوتي {{ attachment.filename }}" src="{{ attachment_url }}"></audio>
+{% elif attachment.kind == 'video' %}<video controls preload="metadata" width="280" src="{{ attachment_url }}" aria-label="معاينة مرفق الفيديو: {{ attachment.filename }}">متصفحك لا يدعم تشغيل الفيديو. استخدم تنزيل الأصل.</video>
 {% elif attachment.kind == 'image' %}<img loading="lazy" src="{{ attachment_url }}" alt="مرفق السؤال {{ attachment.filename }}">
 {% else %}<details><summary>معاينة المرفق {{ forloop.counter }}</summary><iframe loading="lazy" title="مرفق السؤال {{ attachment.filename }}" src="{{ attachment_url }}"></iframe></details>{% endif %}
 <p><a href="{{ attachment_url }}">فتح المرفق {{ forloop.counter }}</a> · <a href="{{ attachment_download_url }}" download>تنزيل المرفق {{ forloop.counter }}</a></p></article>
@@ -96,9 +97,9 @@
 {% if not result.clarification %}
 <form method="post" action="/casework/status/" enctype="multipart/form-data">{% csrf_token %}
 <input type="hidden" name="action" value="attachment_upload"><input type="hidden" name="revision" value="{{ result.revision }}"><input type="hidden" name="upload_proof" value="{{ upload_proof }}">
-<label for="portal-attachment">مرفق اصطناعي للسؤال</label><input id="portal-attachment" type="file" name="attachment" accept=".txt,.pdf,.jpg,.jpeg,.png,.webp,.mp3,.m4a,.wav" required>
+<label for="portal-attachment">مرفق اصطناعي للسؤال</label><input id="portal-attachment" type="file" name="attachment" accept=".txt,.pdf,.jpg,.jpeg,.png,.webp,.mp3,.m4a,.wav{% if video_upload_enabled %},.webm,.mp4{% endif %}" required>
 {% if audio_capture_enabled %}{% include "browser_audio/capture.html" with audio_input_name="attachment" %}{% endif %}
-<p>الحد 192000 بايت، وللنص 65536 بايت؛ تطبق حدود النوع والتحليل القائمة. لا ادعاء بفحص فيروسات.</p>
+<p>الحد 192000 بايت، وللنص 65536 بايت؛ {% if video_upload_enabled %}الفيديو بصيغة WebM أو MP4 حتى 60 ثانية وبدقة لا تتجاوز 1280×720؛ {% endif %}تطبق حدود النوع والتحليل القائمة. لا ادعاء بفحص فيروسات.</p>
 <label><input type="checkbox" name="synthetic_only" value="yes" required>ملف اصطناعي مخصص لهذه التجربة</label><button>حفظ مرفق السؤال</button>
 </form>{% else %}<p>يمكنك إرفاق الملف مع ردك على الاستيضاح في النموذج أدناه.</p>{% endif %}
 {% else %}<p>خدمة المرفقات غير متاحة في هذا الإعداد.</p>{% endif %}
@@ -106,9 +107,9 @@
 <section id="followup" aria-labelledby="followup-heading"><h3 id="followup-heading">إضافة تعقيب أو رد على الاستيضاح</h3>
 <form id="portal-reply-form" method="post" action="/casework/status/" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="action" value="reply"><input type="hidden" name="revision" value="{{ result.revision }}"><input type="hidden" name="form_proof" value="{{ form_proof }}">
 <label for="portal-followup">نص التعقيب</label><textarea id="portal-followup" name="text" maxlength="16000" required>{{ text }}</textarea>
-{% if result.attachments_enabled %}<label for="reply-attachment">ملف مع الرد (اختياري)</label><input id="reply-attachment" type="file" name="reply_attachment" accept=".txt,.pdf,.jpg,.jpeg,.png,.webp,.mp3,.m4a,.wav">
+{% if result.attachments_enabled %}<label for="reply-attachment">ملف مع الرد (اختياري)</label><input id="reply-attachment" type="file" name="reply_attachment" accept=".txt,.pdf,.jpg,.jpeg,.png,.webp,.mp3,.m4a,.wav{% if video_upload_enabled %},.webm,.mp4{% endif %}">
 {% if audio_capture_enabled %}{% include "browser_audio/capture.html" with audio_input_name="reply_attachment" %}{% endif %}
-<p>يُحفظ الرد والملف معًا؛ عند فشل أحدهما لا يُحفظ الآخر. الحد 192000 بايت، وللنص 65536 بايت.</p>
+<p>يُحفظ الرد والملف معًا؛ عند فشل أحدهما لا يُحفظ الآخر. الحد 192000 بايت، وللنص 65536 بايت.{% if video_upload_enabled %} الفيديو بصيغة WebM أو MP4 حتى 60 ثانية وبدقة لا تتجاوز 1280×720.{% endif %}</p>
 <label><input type="checkbox" name="synthetic_only" value="yes">إن أرفقت ملفًا، أؤكد أنه اصطناعي لهذه التجربة</label>{% endif %}
 <p>يُحفظ النص ضمن قضيتك ويعيد الجواب للمراجعة. لا تُعرض الأجوبة السابقة بعد تغير الوقائع.</p><button>إرسال التعقيب</button></form>
 </section>

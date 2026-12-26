@@ -6,7 +6,12 @@
 <p>الوسوم وأنواع السؤال تصف هذه القضية فقط. لا تقرر حكمًا شرعيًا ولا تنتقل إلى قضايا أخرى للسائل. الملاحظات داخلية ولا تدخل جواب السائل أو النسخة العامة.</p>
 <form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="open"><input type="hidden" name="case_ref" value="{{ organization.public_ref }}"><button>العودة إلى القضية</button></form>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-{% if attempted %}<section aria-label="المحاولة غير المحفوظة"><h2>محاولتك غير المحفوظة</h2><pre>{{ attempted.tags }}</pre><pre>{{ attempted.note }}</pre></section>{% endif %}
+{% if attempted %}<section aria-label="المحاولة غير المحفوظة"><h2>محاولتك غير المحفوظة</h2><pre>{{ attempted.tags }}</pre><pre>{{ attempted.note }}</pre>
+<div id="attempted-question-types"><h3>أنواع السؤال في المحاولة</h3>
+{% if attempted.question_types %}<ul>{% for label in attempted.question_types %}<li>{{ label }}</li>{% endfor %}</ul>{% endif %}
+{% if attempted.question_types_empty %}<p>تُرك النوع غير محسوم في المحاولة.</p>{% endif %}
+{% if attempted.question_types_invalid %}<p>تضمنت المحاولة أنواعًا غير معروفة أو مكررة؛ لم تُعتمد.</p>{% endif %}
+</div><p>الاختيارات في نموذج الحفظ أدناه تخص النسخة الحالية، لا المحاولة غير المحفوظة.</p></section>{% endif %}
 <form method="post" action="/casework/staff/" id="organization-editor">
 {% csrf_token %}<input type="hidden" name="action" value="organization_save"><input type="hidden" name="case_ref" value="{{ organization.public_ref }}">
 <input type="hidden" name="revision" value="{{ organization.revision }}"><input type="hidden" name="evidence_version" value="{{ organization.evidence_version }}"><input type="hidden" name="metadata_version" value="{{ organization.metadata_version }}"><input type="hidden" name="command_id" value="{{ command_id }}">

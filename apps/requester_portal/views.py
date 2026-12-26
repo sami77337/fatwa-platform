@@ -78,6 +78,10 @@ def _render_page(
     context = {"result": result, "text": text, "message": message, "unavailable": unavailable}
     if result:
         context.update(services.journey(result))
+        context["video_upload_enabled"] = (
+            result["attachments_enabled"]
+            and getattr(settings, "FATWA_CASE_ATTACHMENTS_VIDEO_ENABLED", False) is True
+        )
         if not message and request.method in {"GET", "HEAD"}:
             context["message"] = notices.read(request, token, result)
         for name, purpose in (("form_proof", "followup"), ("upload_proof", "attachment")):

@@ -406,3 +406,86 @@ class ReportChoicePresentationTests(SimpleTestCase):
         self.assertNotIn('id="report-target"', page)
         self.assertNotIn('id="report-reason"', page)
         self.assertNotIn('name="action" value="content_report"', page)
+
+
+@override_settings(ROOT_URLCONF="config.campaign_urls", FATWA_PRIVATE_MEDIA_LINKS_ENABLED=False)
+class PortalVideoPresentationTests(SimpleTestCase):
+    """Render the actual portal page around an already-authorized synthetic projection."""
+
+    def render_portal(self, *, attachments_enabled=True, clarification=False, video=None):
+        from django.test import RequestFactory
+
+        from . import views
+
+        result = {
+            "public_ref": "FT-TEST",
+            "revision": 2,
+            "evidence_version": 1,
+            "clarification": "Synthetic clarification" if clarification else None,
+            "answer": None,
+            "history": [],
+            "attachments": [video] if video else [],
+            "attachments_enabled": attachments_enabled,
+        }
+        response = views._render_page(
+            RequestFactory().get(URL),
+            token="synthetic-presentation-only",
+            result=result,
+            text="",
+            message="Presentation fixture",
+            status=200,
+            unavailable=False,
+            report_description="",
+            report_evidence="",
+        )
+        self.assertEqual(response["Cache-Control"], "private, no-store, max-age=0")
+        return response.content.decode()
+
+    def test_video_picker_tracks_exact_existing_opt_in_on_upload_and_reply(self):
+        for flag in (False, 1, True):
+            for clarification in (False, True):
+                with self.subTest(flag=flag, clarification=clarification), override_settings(
+                    FATWA_CASE_ATTACHMENTS_VIDEO_ENABLED=flag
+                ):
+                    page = self.render_portal(clarification=clarification)
+                    self.assertEqual(
+                        page.count("الفيديو بصيغة WebM أو MP4 حتى 60 ثانية وبدقة لا تتجاوز 1280×720"),
+                        (1 if clarification else 2) if flag is True else 0,
+                    )
+                    self.assertIn("الحد 192000 بايت، وللنص 65536 بايت", page)
+                    for identifier in ("portal-attachment", "reply-attachment"):
+                        match = re.search(rf'<input id="{identifier}"[^>]*accept="([^"]+)"', page)
+                        if clarification and identifier == "portal-attachment":
+                            self.assertIsNone(match)
+                            continue
+                        self.assertIsNotNone(match)
+                        base = ".txt,.pdf,.jpg,.jpeg,.png,.webp,.mp3,.m4a,.wav"
+                        self.assertEqual(match.group(1), base + (",.webm,.mp4" if flag is True else ""))
+        with override_settings(FATWA_CASE_ATTACHMENTS_VIDEO_ENABLED=True):
+            page = self.render_portal(attachments_enabled=False)
+            self.assertNotIn('id="portal-attachment"', page)
+            self.assertNotIn('id="reply-attachment"', page)
+            self.assertNotIn("الفيديو بصيغة WebM أو MP4", page)
+
+    def test_authorized_video_uses_native_private_player_instead_of_generic_iframe(self):
+        identity = "12345678-1234-1234-1234-123456789abc"
+        video = dict(
+            id=identity,
+            kind="video",
+            filename="fixture-clip.webm",
+            size=100,
+            evidence_version=1,
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
+        url = "/casework/status/attachments/" + identity + "/"
+        # The upload flag is not the existing read grant for already-projected media.
+        for flag in (False, True):
+            with self.subTest(flag=flag), override_settings(FATWA_CASE_ATTACHMENTS_VIDEO_ENABLED=flag):
+                page = self.render_portal(video=video)
+                self.assertIn(
+                    f'<video controls preload="metadata" width="280" src="{url}" '
+                    'aria-label="معاينة مرفق الفيديو: fixture-clip.webm">',
+                    page,
+                )
+                self.assertNotIn(f'<iframe loading="lazy" title="مرفق السؤال fixture-clip.webm" src="{url}"', page)
+                self.assertIn(f'<a href="{url}" download>', page)

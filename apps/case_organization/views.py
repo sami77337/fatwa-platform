@@ -114,11 +114,12 @@ def workspace(request):
             metadata_version = 0 if raw_version == "0" else _integer(raw_version)
             # Newline separation keeps human tag text intact; no inference/AI expansion.
             tags = [value.strip() for value in fields["tags"].splitlines() if value.strip()]
+            question_types = fields.getlist("question_types")
             try:
                 services.save(
                     **common,
                     tags=tags,
-                    question_types=fields.getlist("question_types"),
+                    question_types=question_types,
                     note=fields["note"],
                     command_id=fields["command_id"],
                     expected_metadata_version=metadata_version,
@@ -126,13 +127,25 @@ def workspace(request):
                     expected_evidence_version=_integer(fields["evidence_version"]),
                 )
             except cases.CaseConflict:
+                # Display only known type labels, once each. Unknown/duplicate
+                # selections are indicated without returning arbitrary values.
+                requested_types = set(question_types)
+                attempted_labels = [
+                    label for key, label in services.QUESTION_TYPES.items() if key in requested_types
+                ]
                 # Fresh authorization precedes rendering rejected private text.
                 return _page(
                     request,
                     common,
                     status=409,
                     error="لم يُحفظ التعديل. راجع النسخة الحالية والمحاولة أدناه ثم أعد الإدخال صراحة.",
-                    attempted={"tags": fields["tags"][:1000], "note": fields["note"][:2000]},
+                    attempted={
+                        "tags": fields["tags"][:1000],
+                        "note": fields["note"][:2000],
+                        "question_types": attempted_labels,
+                        "question_types_empty": not question_types,
+                        "question_types_invalid": len(attempted_labels) != len(question_types),
+                    },
                 )
         return _page(request, common)
     except (InvalidForm, SuspiciousOperation):

@@ -4,7 +4,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from django.db import IntegrityError, transaction
-from django.test import Client, TransactionTestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, TransactionTestCase, override_settings
 
 from apps.casework import services as cases
 from apps.casework.models import CaseEvent
@@ -12,6 +12,85 @@ from tests.casework.test_http import WEB_SETTINGS, Directory, hidden, post
 
 from . import services
 from .models import OrganizationRevision
+
+
+class OrganizationAttemptPresentationTests(SimpleTestCase):
+    """Render a rejected native form with an independently fresh case projection."""
+
+    def test_rejected_explicit_types_remain_separate_from_current_selection(self):
+        import re
+        from types import SimpleNamespace
+
+        from . import views
+
+        current = {
+            "public_ref": "synthetic-case",
+            "revision": 2,
+            "evidence_version": 1,
+            "metadata_version": 1,
+            "tags": ["Current tag"],
+            "question_types": ["RULING"],
+            "history": [],
+        }
+        fields = {
+            "action": "organization_save",
+            "csrfmiddlewaretoken": "synthetic-token",
+            "case_ref": current["public_ref"],
+            "revision": "1",
+            "evidence_version": "1",
+            "metadata_version": "0",
+            "command_id": str(uuid.uuid4()),
+            "tags": "Attempted tag",
+            "note": "Attempted note",
+        }
+        for submitted, labels, empty, invalid in (
+            (["MAKEUP", "EXPIATION"], ["القضاء", "الكفارة أو الفدية"], False, False),
+            ([], [], True, False),
+            (["MAKEUP", "MAKEUP", "<unknown-private-value>"], ["القضاء"], False, True),
+            (["<unknown-private-value>"], [], False, True),
+        ):
+            with self.subTest(submitted=submitted):
+                request = RequestFactory().post(
+                    "/casework/staff/",
+                    urlencode({**fields, "question_types": submitted}, doseq=True),
+                    content_type="application/x-www-form-urlencoded",
+                )
+                # This is a presentation-only test of the view's conflict path;
+                # the native PostgreSQL test below exercises actual auth and CSRF.
+                request._dont_enforce_csrf_checks = True
+                with (
+                    patch.object(services, "_enabled"),
+                    patch.object(
+                        views, "_provider", return_value=SimpleNamespace(provider_id="fixture")
+                    ),
+                    patch.object(
+                        views, "current_staff", return_value=SimpleNamespace(subject_id="fixture")
+                    ),
+                    patch.object(views, "RequestDirectory"),
+                    patch.object(cases, "list_cases", return_value=[{
+                        "public_ref": current["public_ref"], "case_id": "synthetic-id",
+                    }]),
+                    patch.object(
+                        services, "save", side_effect=cases.CaseConflict("synthetic_conflict")
+                    ) as save,
+                    patch.object(services, "snapshot", return_value=current) as snapshot,
+                ):
+                    response = views.workspace(request)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(save.call_args.kwargs["question_types"], submitted)
+                snapshot.assert_called_once()
+                html = response.content.decode()
+                attempted = re.search(
+                    r'<div id="attempted-question-types">(.*?)</div>', html, re.DOTALL
+                )
+                self.assertIsNotNone(attempted)
+                self.assertEqual(re.findall(r"<li>(.*?)</li>", attempted.group(1)), labels)
+                self.assertEqual("تُرك النوع غير محسوم" in attempted.group(1), empty)
+                self.assertEqual("غير معروفة أو مكررة" in attempted.group(1), invalid)
+                self.assertNotIn("unknown-private-value", html)
+                self.assertIn('value="RULING" selected', html)
+                self.assertNotIn('value="MAKEUP" selected', html)
+                self.assertNotIn('value="EXPIATION" selected', html)
 
 
 @override_settings(
@@ -228,9 +307,17 @@ class OrganizationTests(TransactionTestCase):
         fields = self.form(page)
         good = self.submit(fields)
         self.assertEqual(good.status_code, 200, good.content)
-        stale = self.submit({**fields, "command_id": str(uuid.uuid4()), "note": "محاولة متأخرة"})
+        stale = self.submit({
+            **fields, "command_id": str(uuid.uuid4()), "note": "محاولة متأخرة",
+            "question_types": ["VALIDITY"],
+        })
         self.assertEqual(stale.status_code, 409)
         self.assertContains(stale, "محاولة متأخرة", status_code=409)
+        self.assertContains(stale, '<div id="attempted-question-types">', status_code=409)
+        self.assertContains(stale, "<li>الصحة والبطلان</li>", status_code=409)
+        self.assertContains(stale, 'value="MAKEUP" selected', status_code=409)
+        self.assertContains(stale, 'value="EXPIATION" selected', status_code=409)
+        self.assertNotContains(stale, 'value="VALIDITY" selected', status_code=409)
         self.assertEqual(OrganizationRevision.objects.count(), 1)
         self.directory.grant(self.other["public_ref"])
         denied = self.submit(fields)
