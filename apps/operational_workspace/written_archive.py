@@ -1,13 +1,14 @@
-"""Default-off, MFA-bound, case-independent *ephemeral* archive preview.
+"""Default-off, MFA-bound, case-independent archive preview and owned staging.
 
 No new Case, approval, publication, download, source-right, or durable scanner
-receipt is created. Current grants, exact package identity and scan pins hold
+clearance is created. Current grants, exact package identity and scan pins hold
 through final rendering and the outer session middleware.
 """
 from abc import ABC, abstractmethod
 from copy import deepcopy
 from hashlib import sha256
 import os
+import re
 
 from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
@@ -132,18 +133,70 @@ def _existing_blocked_or_unavailable(identifier, selected):
     return False
 
 
-def _form(request):
+def _form(request, *, storage=False):
     if request.method!="POST" or request.content_type!="multipart/form-data":
         raise ArchiveError("wrong_form")
-    if set(request.POST)!={"csrfmiddlewaretoken","synthetic"} or any(
+    fields={"csrfmiddlewaretoken","synthetic"}
+    if storage: fields|={"action","namespace","confirm","expected_digest"}
+    if set(request.POST)!=fields or any(
         len(request.POST.getlist(k))!=1 for k in request.POST
     ) or request.POST["synthetic"]!="yes" or set(request.FILES)!={"bundle"} or len(request.FILES.getlist("bundle"))!=1:
+        raise ArchiveError("wrong_form")
+    if storage and (request.POST["action"]!="store" or request.POST["confirm"]!="yes"
+                    or re.fullmatch(r"[0-9a-f]{64}",request.POST["expected_digest"]) is None):
         raise ArchiveError("wrong_form")
     upload=request.FILES["bundle"]
     if not 0<upload.size<=MAX_BYTES:raise ArchiveError("native_archive_size")
     data=upload.read(MAX_BYTES+1)
     if len(data)!=upload.size:raise ArchiveError("native_archive_size")
+    if storage and sha256(data).hexdigest()!=request.POST["expected_digest"]:
+        raise ArchiveError("wrong_digest")
     return data
+
+
+def _storage_enabled():
+    from apps.written_archive import services
+    try:
+        services.policy()
+        return True
+    except cases.CaseConflict:
+        return False
+
+
+def _storage_action(request,scope):
+    from apps.written_archive import services
+    services.policy()
+    action=request.POST.get("action")
+    if action=="store":
+        raw=_form(request,storage=True)
+    else:
+        if action not in {"read_batch","read_record"}:
+            raise ArchiveError("wrong_form")
+        key="producer_batch_id" if action=="read_batch" else "source_row_id"
+        if (request.content_type!="application/x-www-form-urlencoded" or request.FILES
+            or set(request.POST)!={"csrfmiddlewaretoken","synthetic","action","namespace",key}
+            or any(len(request.POST.getlist(k))!=1 for k in request.POST)
+            or request.POST["synthetic"]!="yes"):
+            raise ArchiveError("wrong_form")
+    common=dict(namespace=request.POST["namespace"],provider=scope.provider,
+                subject_id=scope.actor.subject_id,synthetic_fixtures_only=True,
+                request_pins=scope.pins)
+    scope.recheck()
+    context={"storage_enabled":True}
+    if action=="store":
+        context["staged_receipt"]=services.stage(raw=raw,**common)
+    elif action=="read_batch":
+        result=services.read_batch(producer_batch_id=request.POST[key],**common)
+        context.update(staged_receipt=result["receipt"],preview=result["preview"],records=result["preview"]["records"])
+    else:
+        result=services.read_record(source_row_id=request.POST[key],**common)
+        context["stored_record"]=result
+        context["records"]=[result["record"]]
+    response=private(render(request,"operational_workspace/written_archive.html",context))
+    scope.recheck()
+    sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,
+                                code="written_archive_response_unavailable")
+    return response
 
 
 def can_open(request,directory,actor,deadline):
@@ -160,7 +213,7 @@ def can_open(request,directory,actor,deadline):
 
 
 @mfa.native
-@sensitive_post_parameters("synthetic")
+@sensitive_post_parameters("synthetic","namespace","expected_digest","producer_batch_id","source_row_id","confirm")
 @csrf_protect
 def workspace(request):
     if not enabled():return denied("written_archive_unavailable",404)
@@ -174,10 +227,12 @@ def workspace(request):
         scope=Scope(directory,actor,deadline,identity.RequestDirectory(directory,actor))
         scope.admit("OPEN",{})
         if request.method=="GET":
-            response=private(render(request,"operational_workspace/written_archive.html",{}))
+            response=private(render(request,"operational_workspace/written_archive.html",{"storage_enabled":_storage_enabled()}))
             scope.recheck()
             sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,code="written_archive_response_unavailable")
             return response
+        if "action" in request.POST:
+            return _storage_action(request,scope)
         raw=_form(request)
         resource={"sha256":sha256(raw).hexdigest(),"size":len(raw)}
         scope.admit("SCAN",resource)
@@ -190,7 +245,7 @@ def workspace(request):
         preview,receipt=prepare(raw,scanner=selected[3],policy=selected[1],
             allow_synthetic=selected[5],check=current_scanner,blocked=blocked)
         scope.admit("PREVIEW",{**resource,"batch_id":preview["batch_id"]})
-        response=private(render(request,"operational_workspace/written_archive.html",{"preview":preview}))
+        response=private(render(request,"operational_workspace/written_archive.html",{"preview":preview,"records":preview["records"],"storage_enabled":_storage_enabled()}))
         receipt.check()
         def final():
             try:

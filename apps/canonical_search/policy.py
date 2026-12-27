@@ -165,6 +165,7 @@ class Scope:
         self.extra_permissions = set()
         self.organization_selection = None
         self.organization_search_sources = {}
+        self.semantic_snapshot = None
 
     def permit(self, case):
         self._permit(case, self.action)
@@ -256,6 +257,10 @@ class Scope:
         self.recordings.verify_bytes()
 
     def final_pins(self):
+        if self.semantic_snapshot is not None:
+            from .semantic_candidates import _assert_snapshot
+
+            _assert_snapshot(self.semantic_snapshot)
         self.recordings.final_pins()
         if timezone.now() >= self.actor.valid_until:
             raise cases.CaseConflict("search_identity_changed")

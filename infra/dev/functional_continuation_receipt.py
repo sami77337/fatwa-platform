@@ -182,6 +182,7 @@ NEW_WORKFLOWS = {
     "apps.written_archive.recovery_support": (
         "written_archive_archivebatch",
         "written_archive_archiverecord",
+        "written_archive_archivereviewevent",
     ),
 }
 RESTORED_DENIAL_CHECKS = {
@@ -192,6 +193,8 @@ RESTORED_DENIAL_CHECKS = {
         "foreign_namespace": 1,
         "revoked_archive_read": 1,
         "incomplete_current_scan": 1,
+        "missing_review_authority": 1,
+        "revoked_review_history": 1,
     },
     "apps.research_library.recovery_support": {
         "missing_authority": 3,
@@ -1055,9 +1058,9 @@ def require_written_archive_recovery(result):
         type(result) is dict
         and result.get("status") == "PASS"
         and type(result.get("nonempty_tables")) is int
-        and result["nonempty_tables"] == 2
+        and result["nonempty_tables"] == 3
         and all(result.get(key) is True for key in (
-            "archive_exact_bytes_preserved", "ordered_records_preserved",
+            "archive_exact_bytes_preserved", "ordered_records_preserved", "review_event_chain_preserved",
             "restored_rows_are_not_current_grants",
         ))
         and all(result.get(key) is False for key in (
@@ -1206,10 +1209,10 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
     expected_tables = {*PRIOR_TABLES, *new_tables}
     require(
         len(PRIOR_TABLES) == 22
-        and len(new_tables) == 88
-        and len(expected_tables) == 110
+        and len(new_tables) == 89
+        and len(expected_tables) == 111
         and set(recovery["tables"]) == expected_tables,
-        "Exactly the 110 prior and new recovery tables are required",
+        "Exactly the 111 prior and new recovery tables are required",
     )
     require(
         all(

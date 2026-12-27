@@ -51,3 +51,31 @@ class ArchiveRecord(models.Model):
             models.UniqueConstraint(fields=["batch", "ordinal"], name="wa_record_ordinal"),
             models.CheckConstraint(condition=Q(ordinal__gte=1, ordinal__lte=1000), name="wa_record_ordinal_bound"),
         ]
+
+
+class ArchiveReviewEvent(models.Model):
+    """Immutable observation, not an approval or replacement record."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    record = models.ForeignKey(ArchiveRecord, on_delete=models.PROTECT, related_name="review_events")
+    namespace = models.CharField(max_length=80)
+    producer_batch_id = models.CharField(max_length=80)
+    batch_digest = models.CharField(max_length=64)
+    record_sha256 = models.CharField(max_length=64)
+    provider_id = models.CharField(max_length=128)
+    subject_id = models.CharField(max_length=128)
+    auth_epoch = models.CharField(max_length=64)
+    role = models.CharField(max_length=20)
+    kind = models.CharField(max_length=12)
+    finding = models.CharField(max_length=20)
+    sequence = models.PositiveIntegerField()
+    previous_digest = models.CharField(max_length=64, blank=True)
+    canonical_payload = models.TextField()
+    digest = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["record", "sequence"], name="wa_review_sequence"),
+            models.CheckConstraint(condition=Q(sequence__gte=1, sequence__lte=8), name="wa_review_bound"),
+        ]
