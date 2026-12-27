@@ -32,3 +32,7 @@ from 190 bounded range reads exactly equalled the original bytes. This does not
 establish independent scholarly approval or authorize integration, publication,
 rights changes, or AI processing. The exact wording of every selected verse is
 not independently reviewed here. Existing production routes and gates are untouched.
+
+See [NUMBERED_VERSE_REGISTRY.md](NUMBERED_VERSE_REGISTRY.md) for the isolated
+exact edition/locator candidate and independently gated READ/CITE preview.
+No existing route, source kind, approval or runtime integration changed.
