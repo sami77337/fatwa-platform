@@ -16,12 +16,19 @@ from apps.research_library.test_support import FixtureAuthority as LibraryAuthor
 from apps.research_library.test_support import bind_identity_snapshot
 
 from . import services
-from .models import CandidateBatch, GatewayOutcome, GatewayRun
+from .models import CandidateBatch, GatewayOutcome, GatewayRun, RerankAuditEntry
+from .rerank_audit import read_boundary as read_audit_boundary
+from .rerank_audit_test_support import ReadFixtureAuthority, seed_rerank_audit
 from .test_support import FEATURES, FixtureAuthority, GatewayFixture, SyntheticProvider
 
-TABLES = tuple(model._meta.db_table for model in (GatewayRun, GatewayOutcome, CandidateBatch))
-FUNCTIONS = ("ai_gateway_history_guard()",)
-TRIGGERS = ("ai_gateway_run_guard", "ai_gateway_outcome_guard", "ai_gateway_batch_guard")
+TABLES = tuple(model._meta.db_table for model in (
+    GatewayRun, GatewayOutcome, CandidateBatch, RerankAuditEntry
+))
+FUNCTIONS = ("ai_gateway_history_guard()", "ai_rerank_audit_guard()")
+TRIGGERS = (
+    "ai_gateway_run_guard", "ai_gateway_outcome_guard", "ai_gateway_batch_guard",
+    "ai_rerank_audit_entry_guard",
+)
 DENIALS = (
     "gateway_disabled",
     "task_disabled",
@@ -35,6 +42,10 @@ DENIALS = (
     "revoked_source_cite",
     "revoked_case_scope",
     "cross_actor",
+    "rerank_audit_disabled",
+    "rerank_audit_missing_authority",
+    "rerank_audit_revoked_grant",
+    "rerank_audit_cross_actor",
 )
 
 
@@ -43,6 +54,7 @@ def rows(case_id):
         GatewayRun.objects.filter(case_id=case_id),
         GatewayOutcome.objects.filter(run__case_id=case_id),
         CandidateBatch.objects.filter(run__case_id=case_id),
+        RerankAuditEntry.objects.filter(run__case_id=case_id),
     )
     result = {}
     for query in queries:
@@ -67,11 +79,13 @@ def populate():
         complete = fixture.request()
         fixture.ai_provider.error = RuntimeError("synthetic failure")
         failed = fixture.request()
+        rerank_audit = seed_rerank_audit(fixture, complete["id"])
         return dict(
             case={key: fixture.receipt[key] for key in ("case_id", "public_ref")},
             material={key: fixture.material[key] for key in ("version_id", "digest")},
             run_id=complete["id"],
             failed_id=failed["id"],
+            rerank_audit=rerank_audit,
             original_sha256=sha256(fixture.source_text.encode()).hexdigest(),
             tables=rows(fixture.receipt["case_id"]),
         )
@@ -164,6 +178,45 @@ def verify_restored(pins):
         base["provider"].identities["editor"] = actor
         deny("cross_actor", subject_id="other")
         positive()
+        audit_pin = pins["rerank_audit"]
+        reader = ReadFixtureAuthority(
+            pins["case"]["public_ref"], audit_pin["attempt_id"],
+            audit_pin["admission_digest"], audit_pin["final_digest"],
+        )
+        with override_settings(
+            FATWA_AI_RERANK_AUDIT_READ_ENABLED=True,
+            FATWA_AI_RERANK_AUDIT_READ_AUTHORITY=reader,
+            FATWA_AI_CITATION_RERANK_ENABLED=False,
+            FATWA_AI_RERANK_PROVIDER=None,
+        ):
+            def audit_positive():
+                with read_audit_boundary(**base, attempt_id=audit_pin["attempt_id"]) as result:
+                    if result["status"] != "SUCCEEDED" or any(
+                        result[key] != audit_pin[key] for key in (
+                            "admission_digest", "final_digest", "rank_digest",
+                        )
+                    ):
+                        raise AssertionError("restored rerank audit metadata changed")
+
+            def audit_deny(name, **changes):
+                try:
+                    with read_audit_boundary(**{**base, **changes}, attempt_id=audit_pin["attempt_id"]):
+                        pass
+                except (cases.CaseConflict, IdentityUnavailable):
+                    denial_checks[name] += 1
+                else:
+                    raise AssertionError("restored audit inferred a permission: " + name)
+
+            audit_positive()
+            with override_settings(FATWA_AI_RERANK_AUDIT_READ_ENABLED=False):
+                audit_deny("rerank_audit_disabled")
+            with override_settings(FATWA_AI_RERANK_AUDIT_READ_AUTHORITY=None):
+                audit_deny("rerank_audit_missing_authority")
+            reader.revoked = True
+            audit_deny("rerank_audit_revoked_grant")
+            reader.revoked = False
+            audit_deny("rerank_audit_cross_actor", subject_id="other")
+            audit_positive()
     if rows(pins["case"]["case_id"]) != pins["tables"]:
         raise AssertionError("restored AI reads modified audit or derivatives")
     return dict(

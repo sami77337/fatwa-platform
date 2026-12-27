@@ -71,3 +71,30 @@ class GatewayOutcome(Sealed):
 class CandidateBatch(Sealed):
     run = models.OneToOneField(GatewayRun, on_delete=models.PROTECT, related_name="batch")
     entries = models.JSONField()
+
+
+class RerankAuditEntry(Sealed):
+    """Immutable metadata. The original candidate derivative may be cleared."""
+    attempt_id = models.UUIDField()
+    run = models.ForeignKey(GatewayRun, on_delete=models.PROTECT)
+    batch_digest = models.CharField(max_length=64)
+    context_digest = models.CharField(max_length=64)
+    task = models.CharField(max_length=32)
+    task_version = models.CharField(max_length=64)
+    prompt_version = models.CharField(max_length=64)
+    schema_version = models.CharField(max_length=64)
+    model_id = models.CharField(max_length=128)
+    model_version = models.CharField(max_length=128)
+    adapter_version = models.CharField(max_length=128)
+    provider_mode = models.CharField(max_length=16)
+    profile_digest = models.CharField(max_length=64)
+    stage = models.CharField(max_length=16)
+    status = models.CharField(max_length=24)
+    rank_digest = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("attempt_id", "stage"), name="ai_rerank_audit_stage_unique"
+            )
+        ]

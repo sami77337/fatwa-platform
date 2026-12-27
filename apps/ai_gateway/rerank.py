@@ -1,6 +1,6 @@
 """Ephemeral ordering of one existing, sealed, current citation batch.
 
-No DB writes, publication, canonical retrieval, or human-answer modification.
+Only optional metadata audit writes; no publication, retrieval or answer modification.
 The only permitted adapter mode is synthetic; audit acceptance is mandatory.
 """
 import json
@@ -14,6 +14,7 @@ from django.conf import settings
 from django.db import connection
 
 from apps.casework import services as cases
+from apps.delivery_queue.services import synthetic_queue_atomic
 from apps.derived_maintenance.catalog import DerivedDenied
 from apps.derived_maintenance.integration import cleared
 from apps.mufti_review.identity import IdentityUnavailable
@@ -76,15 +77,20 @@ def check_config(saved):
         raise cases.CaseConflict("ai_rerank_projection_changed")
 
 
-def emit(config, attempt, binding, status, ranking=()):
+class AuditUnavailable(cases.CaseConflict):
+    """The configured audit could not accept the metadata-only event."""
+
+
+def emit(config, attempt, binding, status, run_id, batch_digest, ranking=()):
     event = AuditEvent(attempt, TASK, TASK_VERSION, PROMPT_VERSION, SCHEMA_VERSION,
-                       config[3], binding, status, digest(ranking) if ranking else "")
+                       config[3], binding, status, digest(ranking) if ranking else "",
+                       run_id=str(run_id), batch_digest=batch_digest)
     try:
         accepted = config[4].record(event)
     except Exception as exc:
-        raise cases.CaseConflict("ai_rerank_audit_unavailable") from exc
+        raise AuditUnavailable("ai_rerank_audit_unavailable") from exc
     if accepted is not True:
-        raise cases.CaseConflict("ai_rerank_audit_unavailable")
+        raise AuditUnavailable("ai_rerank_audit_unavailable")
 
 
 @contextmanager
@@ -170,16 +176,13 @@ def rerank(*, case_id, subject_id, provider, run_id, expected_batch_digest, quer
     query_digest = sha256(query.encode()).hexdigest()
     config = configuration()
     attempt = str(uuid4())
-    admitted = False
-    try:
+    # An outer owned atomic retains the admission write through every current
+    # authority/source callback, including the pure check after authorized exit.
+    # If admission rolls back, no durable attempt exists and no provider runs.
+    with synthetic_queue_atomic():
         with current_batch(base, run_id, expected_batch_digest, query_digest, config) as initial:
             candidates, binding, _ = initial
-            emit(config, attempt, binding, "ADMITTED")
-            admitted = True
-    except (cases.CaseConflict, IdentityUnavailable, DerivedDenied):
-        if admitted:
-            emit(config, attempt, binding, "REVOKED")
-        raise
+            emit(config, attempt, binding, "ADMITTED", run_id, expected_batch_digest)
     # Same worker-slot/deadline policy as existing citation execution.
     deadline = monotonic() + DEADLINE_SECONDS
     request = RankRequest(TASK, TASK_VERSION, PROMPT_VERSION, SCHEMA_VERSION, PROMPT,
@@ -196,11 +199,21 @@ def rerank(*, case_id, subject_id, provider, run_id, expected_batch_digest, quer
     except Exception:
         status = "PROVIDER_FAILED"
     try:
-        with current_batch(base, run_id, expected_batch_digest, query_digest, config) as fresh:
-            if fresh != initial:
-                raise cases.CaseConflict("ai_rerank_current_batch_changed")
-            emit(config, attempt, binding, status, ranking)
+        # The durable terminal is provisional inside this transaction until
+        # every final rights check completes. Rollback leaves ADMITTED only.
+        with synthetic_queue_atomic():
+            with current_batch(base, run_id, expected_batch_digest, query_digest, config) as fresh:
+                if fresh != initial:
+                    raise cases.CaseConflict("ai_rerank_current_batch_changed")
+                emit(config, attempt, binding, status, run_id, expected_batch_digest, ranking)
+    except AuditUnavailable as exc:
+        emit(config, attempt, binding, "ABORTED", run_id, expected_batch_digest)
+        raise exc
     except (cases.CaseConflict, IdentityUnavailable, DerivedDenied) as exc:
-        emit(config, attempt, binding, "REVOKED")
+        emit(config, attempt, binding, "REVOKED", run_id, expected_batch_digest)
         raise cases.CaseConflict("ai_rerank_current_trust_revoked") from exc
-    return {"status": status, "ranking": ranking, "candidate_batch_digest": expected_batch_digest}
+    except Exception as exc:
+        emit(config, attempt, binding, "ABORTED", run_id, expected_batch_digest)
+        raise cases.CaseConflict("ai_rerank_aborted") from exc
+    return {"status": status, "ranking": ranking, "candidate_batch_digest": expected_batch_digest,
+            "audit_attempt_id": attempt}
