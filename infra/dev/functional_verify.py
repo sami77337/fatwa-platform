@@ -21,6 +21,8 @@ LABELS = [
     "apps.research_workspace.test_collections",
     "apps.research_workspace.test_book_collections",
     "apps.research_workspace.test_book_contract",
+    "apps.research_workspace.test_lesson_collections",
+    "apps.research_workspace.test_lesson_contract",
     "apps.content_reports.tests",
     "apps.content_reports.test_review",
     "apps.content_reports.test_requester_review",

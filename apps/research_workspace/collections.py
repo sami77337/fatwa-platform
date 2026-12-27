@@ -15,7 +15,7 @@ from apps.casework import services as cases
 from apps.delivery_queue import services as queue
 from apps.platform_recovery.integration import mutation_service
 
-from . import book_sources, services
+from . import book_sources, lesson_sources, services
 from .models import (
     ResearchCollection,
     ResearchCollectionEvent,
@@ -28,7 +28,7 @@ MAX_COLLECTIONS = 20
 MAX_ITEMS = 30
 MAX_SEARCHES = 20
 MAX_EVENTS = 256
-SUPPORTED = {"REFERENCE", "TRANSCRIPT", "KNOWLEDGE", "APPROVED_FATWA", "BOOK_VERSION"}
+SUPPORTED = {"REFERENCE", "TRANSCRIPT", "KNOWLEDGE", "APPROVED_FATWA", "BOOK_VERSION", "LESSON_VERSION"}
 FILTER_KEYS = {"query", "kind", "edition_id", "printed_part", "printed_page"}
 ZERO = "0" * 64
 
@@ -177,6 +177,7 @@ def _scope(
     with (
         queue.synthetic_queue_atomic(),
         book_sources.projection_boundary(),
+        lesson_sources.projection_boundary(),
         cases._staff_case(
             case_id,
             subject_id,
@@ -274,6 +275,14 @@ def library_book_resource(*, version_id, **common):
     with _scope(**common) as (case, actor):
         return book_sources.select(version_id=version_id, case=case, actor=actor,
                                    provider=common["provider"])
+
+
+@mutation_service
+def lesson_version_resource(*, version_id, **common):
+    """Select the exact same-case lesson metadata, never its recording."""
+    with _scope(**common) as (case, actor):
+        return lesson_sources.select(version_id=version_id, case=case, actor=actor,
+                                     provider=common["provider"])
 
 
 @mutation_service

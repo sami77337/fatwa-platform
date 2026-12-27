@@ -59,6 +59,21 @@ class SourceRightsAdapter(ResearchRights):
                 return book_sources.row_resource(case, resource.identifier) == resource
             except CaseConflict:
                 return False
+        if resource.kind == "LESSON_VERSION":
+            # Native scholarly lesson identity only. The domain reader
+            # separately rechecks READ_LESSON and never grants READ_MEDIA.
+            if action not in {"DISCOVER", "READ_METADATA"}:
+                return False
+            case = Case.objects.filter(public_ref=case_ref).first()
+            if case is None:
+                return False
+            from apps.casework.services import CaseConflict
+            from . import lesson_sources
+
+            try:
+                return lesson_sources.row_resource(case, resource.identifier) == resource
+            except CaseConflict:
+                return False
         if resource.kind in {"ATTACHMENT", "ANSWER_MEDIA"}:
             return (
                 action in {"DISCOVER", "READ_MEDIA"}

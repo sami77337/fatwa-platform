@@ -52,6 +52,7 @@ COLLECTION_ACTIONS = {
     "research_collection_restore",
     "research_collect",
     "research_collect_book",
+    "research_collect_lesson",
     "research_save_search",
     "research_collection_add",
     "research_collection_add_fatwa",
@@ -215,6 +216,8 @@ def workspace(request):
                 filters["ranking"] = RANKING
         elif action != "research_open":
             state = _load(fields["state"], binding)
+            if isinstance(state["resource"], dict) and state["resource"].get("kind") == "LESSON_VERSION":
+                raise InvalidForm("research_collection_lesson_only")
             filters = state["filters"]
             with (
                 queue.synthetic_queue_atomic(),

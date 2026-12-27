@@ -139,3 +139,6 @@ Follow-up: [BOOK_VERSION](BOOK_COLLECTIONS.md) is the candidate direct native bo
 adapter; approved fatwa already has its own [extension](APPROVED_FATWA_COLLECTIONS.md).
 The original three-kind implementation described above is historical. No whole
 owner point 339 or production approval is claimed.
+
+Additional direct metadata candidate: [LESSON_VERSION](LESSON_COLLECTIONS.md) for
+same-case exact native lesson versions; no media authority follows.

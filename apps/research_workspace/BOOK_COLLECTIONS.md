@@ -45,3 +45,7 @@ They require the project's owned synthetic PostgreSQL profile; compilation
 alone is not a runtime PASS. No real source, final acceptance, production
 migration, deployment or whole point 339 completion. Direct LessonVersion is a
 distinct remaining adapter.
+
+Follow-up candidate: [LESSON_VERSION](LESSON_COLLECTIONS.md) adds the same-case
+metadata-only lesson adapter on a separate review branch. The earlier scope of
+the book adapter remains unchanged.

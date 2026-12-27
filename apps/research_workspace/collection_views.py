@@ -33,6 +33,7 @@ ACTIONS = {
     "research_collection_restore",
     "research_collect",
     "research_collect_book",
+    "research_collect_lesson",
     "research_save_search",
     "research_collection_add",
     "research_collection_add_fatwa",
@@ -123,6 +124,8 @@ def workspace(request):
             required.add("source_state")
         elif action == "research_collect_book":
             required.add("version_id")
+        elif action == "research_collect_lesson":
+            required.add("lesson_version_id")
         elif action != "research_collections":
             required.add("state")
         if action in {
@@ -185,7 +188,10 @@ def workspace(request):
             policy_boundary(),
         ):
             changes = {}
-            chooser = action in {"research_collect", "research_collect_book", "research_save_search"}
+            chooser = action in {
+                "research_collect", "research_collect_book", "research_collect_lesson",
+                "research_save_search",
+            }
             if chooser or action == "research_collections":
                 pending = None
                 source_state = fields.get("source_state", "")
@@ -197,8 +203,13 @@ def workspace(request):
                         **common, version_id=fields["version_id"]
                     )
                     pending = views.services.open_resource(**common, resource=resource)
+                elif action == "research_collect_lesson":
+                    resource = collections.lesson_version_resource(
+                        **common, version_id=fields["lesson_version_id"]
+                    )
+                    pending = views.services.open_resource(**common, resource=resource)
                 result = _states(binding, collections.list_collections(**common))
-                if action == "research_collect_book":
+                if action in {"research_collect_book", "research_collect_lesson"}:
                     source_state = views._token(
                         binding, result,
                         dict(query="", kind="all", edition_id=None, printed_part="", printed_page=None),
@@ -207,7 +218,9 @@ def workspace(request):
                 return _page(
                     request,
                     result=result,
-                    chooser="item" if action in {"research_collect", "research_collect_book"} else "search" if chooser else "",
+                    chooser="item" if action in {
+                        "research_collect", "research_collect_book", "research_collect_lesson",
+                    } else "search" if chooser else "",
                     source_state=source_state,
                     pending=pending,
                 )
@@ -304,7 +317,7 @@ def workspace(request):
                     expected_revision=state["collection_revision"],
                 )["opened"]
                 for item in opened:
-                    if item["kind"] in {"APPROVED_FATWA", "BOOK_VERSION"}:
+                    if item["kind"] in {"APPROVED_FATWA", "BOOK_VERSION", "LESSON_VERSION"}:
                         # This case-owned answer is not an editable reference.
                         # Its current signed comparison is the authorized reader.
                         continue

@@ -28,7 +28,7 @@ from apps.research_bridge.services import bridge_reference
 from apps.transcript_case_links import services as transcripts
 from apps.transcript_case_links.models import TranscriptLink
 
-from . import book_sources
+from . import book_sources, lesson_sources
 from .rights import Resource, allowed, require
 
 KINDS = {"all", "REFERENCE", "TRANSCRIPT", "KNOWLEDGE", "MEDIA"}
@@ -475,6 +475,7 @@ def open_resource(*, case_id, subject_id, provider, resource, synthetic_fixtures
     with (
         queue.synthetic_queue_atomic(),
         book_sources.projection_boundary(),
+        lesson_sources.projection_boundary(),
         cases._staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (case, actor),
         citations._projection_expiry_guard(),
     ):
@@ -497,6 +498,8 @@ def open_resource(*, case_id, subject_id, provider, resource, synthetic_fixtures
             )
         elif resource.kind == "BOOK_VERSION":
             fresh, result = book_sources.authorized(case, actor, provider, resource)
+        elif resource.kind == "LESSON_VERSION":
+            fresh, result = lesson_sources.authorized(case, actor, provider, resource)
         elif resource.kind in {"ATTACHMENT", "ANSWER_MEDIA"}:
             row = next((r for r in _media_rows(case) if _media_resource(r) == resource), None)
             if row is None:
@@ -532,6 +535,7 @@ def open_resource(*, case_id, subject_id, provider, resource, synthetic_fixtures
             "KNOWLEDGE": "READ_METADATA",
             "APPROVED_FATWA": "READ_TEXT",
             "BOOK_VERSION": "READ_METADATA",
+            "LESSON_VERSION": "READ_METADATA",
         }.get(resource.kind, "READ_MEDIA")
         require(actor, provider, case, action, fresh)
         _recheck(case, actor, provider)
