@@ -58,8 +58,16 @@ def require(condition, code):
 def validate_keys(keys):
     require(type(keys) is Keys, "event_ledger_keys_unavailable")
     values = (keys.platform, keys.receiver, keys.ledger)
-    require(all(type(k) is bytes and 32 <= len(k) <= 128 for k in values)
-            and len(set(values)) == 3, "event_ledger_keys_unavailable")
+    require(all(type(k) is bytes and 32 <= len(k) <= 128 for k in values),
+            "event_ledger_keys_unavailable")
+    effective = tuple(p._hmac_key_block(key) for key in values)
+    require(
+        not any(
+            hmac.compare_digest(effective[i], effective[j])
+            for i, j in ((0, 1), (0, 2), (1, 2))
+        ),
+        "event_ledger_keys_unavailable",
+    )
 
 
 def _digest(keys, raw):

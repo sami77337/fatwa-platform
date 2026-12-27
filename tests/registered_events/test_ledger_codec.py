@@ -117,3 +117,16 @@ class CodecTests(unittest.TestCase):
             KEYS.ledger, c.DOMAIN+forged_raw, hashlib.sha256).hexdigest())
         with self.assertRaises(c.LedgerError):
             self.replay([forged])
+
+    def test_key_separation_rejects_equivalent_hmac_key_blocks(self):
+        pairs = [(KEYS.platform, KEYS.platform+b"\x00"),
+                 (b"z"*80, hashlib.sha256(b"z"*80).digest())]
+        for key, equivalent in pairs:
+            for keys in (c.Keys(key, equivalent, KEYS.ledger),
+                         c.Keys(key, KEYS.receiver, equivalent),
+                         c.Keys(KEYS.platform, key, equivalent)):
+                with self.subTest(lengths=tuple(map(len, (
+                    keys.platform, keys.receiver, keys.ledger)))), self.assertRaises(c.LedgerError):
+                    c.validate_keys(keys)
+        # Retain valid distinct long key support rather than requiring 32 bytes.
+        c.validate_keys(c.Keys(b"a"*80, b"b"*80, b"c"*80))

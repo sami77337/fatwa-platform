@@ -81,6 +81,14 @@ def _key(value: bytes) -> None:
     _require(type(value) is bytes and 32 <= len(value) <= 128, "invalid_key")
 
 
+def _hmac_key_block(value: bytes) -> bytes:
+    """Canonical effective SHA-256 HMAC key block, not a stored key or digest."""
+    _key(value)
+    if len(value) > hashlib.sha256().block_size:
+        value = hashlib.sha256(value).digest()
+    return value.ljust(hashlib.sha256().block_size, b"\x00")
+
+
 def _wire(value: dict) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
 
@@ -233,7 +241,10 @@ def acknowledge(delivery: Delivery, *, raw: bytes, signature: str, current,
     _require(delivery.state in ("AWAITING_ACK", "UNKNOWN", "ACKNOWLEDGED"),
              "acknowledgement_not_allowed")
     _key(receiver_key)
-    _require(not hmac.compare_digest(platform_key, receiver_key), "key_separation_required")
+    _require(
+        not hmac.compare_digest(_hmac_key_block(platform_key), _hmac_key_block(receiver_key)),
+        "key_separation_required",
+    )
     # Compare exact canonical bytes: unknown/duplicate fields, malformed JSON,
     # encodings and noncanonical input all fail without parsing attacker input.
     expected = _wire({
