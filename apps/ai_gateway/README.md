@@ -302,3 +302,47 @@ ledger tests. Logs are `privacy-consumers-final-pg17.log` and
 `privacy-consumers-final-pg18.log` in the surrounding recovery workspace.
 Ruff check/format and `git diff --check` passed. No protected-browser acceptance
 or production grant is inferred from these local results.
+
+## Separate synthetic candidate-ordering experiment
+
+`apps.ai_gateway.rerank.rerank` orders only an existing successful,
+already-validated citation batch. It requires the exact run UUID and sealed
+batch digest and the identical original human query fragment. It does not
+retrieve a corpus, generate additional citations, create a human answer,
+save a ranking or alter the normal citation selection. It is deliberately a
+service-only experiment, not an HTTP endpoint or an enabled feature.
+
+A distinct `CITATION_RERANK` task requires all the existing citation gates and
+current source/actor/privacy rights plus a separate explicit task switch
+`FATWA_AI_CITATION_RERANK_ENABLED`, separate `FATWA_AI_RERANK_AUTHORITY`,
+`FATWA_AI_RERANK_PROVIDER`, and metadata-only `FATWA_AI_RERANK_AUDIT` sink,
+all absent/off by default. Only SYNTHETIC mode is accepted. The independent
+grant must name the exact case, fragment digest, source version, batch,
+and every candidate ID/pin digest, for the destination model/version. The
+shared provider kill switch and existing worker slot/deadline also apply.
+
+Returned JSON is exactly `{"ranking": [...]}`. The ordered IDs must be a
+permutation of the one-to-five original batch-bound IDs (no repeats, missing
+items, new IDs or value fields). Empty means abstention, not a conclusion
+about source validity. Bytes limit: 4096. A successful order is ephemeral
+and cannot become an approved citation or a published claim. Source rights,
+derivative clearance, actor, source and configuration snapshots are rechecked
+before returning; mutation of any snapshot discards output. The supplied
+source text is synthetic fixture data only.
+
+Audit uses an explicit trusted sink accepting frozen version/provider,
+attempt UUID, context digest, status and rank digest, never source/query
+text or raw output. It accepts ADMITTED before invoking the adapter, and
+a result status before returning. If a final current-rights check revokes the
+result, a subsequent REVOKED event supersedes a provisional result event.
+The audit sink has no supplied durable implementation or retention approval;
+missing/unavailable acceptance fails closed. There is no persistent rank
+derivative or new recovery table. This prototype is not a production
+reranker, semantic quality/duplicate decision or evidence of scholarly
+reliability. Real models, transport, persistent audit infrastructure and
+owner activation have not been approved or implemented.
+
+Verification: dependency-free
+`python -m unittest apps.ai_gateway.test_rerank_contract` and native synthetic
+`manage.py test apps.ai_gateway.test_rerank.RerankServiceTests` under the
+owned PostgreSQL 17/18 runner. No browser or live provider claim.
