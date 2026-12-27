@@ -75,6 +75,7 @@ LABELS = [
     "apps.canonical_search.test_semantic_contract",
     "apps.canonical_search.test_local_semantic_ranker",
     "apps.canonical_search.test_local_semantic_ranker_native",
+    "apps.canonical_search.test_local_e5_query_encoder.E5QueryPinTests",
     "apps.public_answer_media.tests",
     "apps.public_answer_media.test_http",
     "apps.public_answer_media.test_recovery",
