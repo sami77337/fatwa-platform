@@ -1,4 +1,4 @@
-"""Default-off, MFA-bound, case-independent archive preview and owned staging.
+"""Default-off, MFA-bound, case-independent archive staging and review.
 
 No new Case, approval, publication, download, source-right, or durable scanner
 clearance is created. Current grants, exact package identity and scan pins hold
@@ -163,10 +163,60 @@ def _storage_enabled():
         return False
 
 
+def _review_enabled():
+    from apps.written_archive import review
+    if not _storage_enabled():
+        return False
+    try:
+        review._policy()
+        return True
+    except cases.CaseConflict:
+        return False
+
+
+def _context():
+    return {"storage_enabled":_storage_enabled(),"review_enabled":_review_enabled()}
+
+
+def _review_action(request,scope):
+    from apps.written_archive import review
+    action=request.POST.get("action")
+    keys={"namespace","producer_batch_id","source_row_id","receipt_digest","record_sha256"}
+    fields=keys|{"csrfmiddlewaretoken","action","synthetic"}
+    if action=="append_review":
+        fields|={"previous_digest","kind","finding","confirm"}
+    elif action!="read_history":
+        raise ArchiveError("wrong_form")
+    if (request.content_type!="application/x-www-form-urlencoded" or request.FILES
+        or set(request.POST)!=fields or any(len(request.POST.getlist(k))!=1 for k in request.POST)
+        or request.POST["synthetic"]!="yes"
+        or action=="append_review" and request.POST["confirm"]!="yes"):
+        raise ArchiveError("wrong_form")
+    exact={key:request.POST[key] for key in keys}
+    common=dict(**exact,provider=scope.provider,subject_id=scope.actor.subject_id,
+                synthetic_fixtures_only=True,request_pins=scope.pins)
+    scope.recheck()
+    context={"storage_enabled":True,"review_enabled":True,"review_exact":exact}
+    if action=="append_review":
+        event=review.append_review(previous_digest=request.POST["previous_digest"],
+                                   kind=request.POST["kind"],finding=request.POST["finding"],**common)
+        context.update(review_event=event,review_predecessor=event["digest"])
+    else:
+        history=review.read_history(**common)
+        context.update(review_history=history,review_predecessor=history["current_digest"])
+    response=private(render(request,"operational_workspace/written_archive.html",context))
+    scope.recheck()
+    sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,
+                                code="written_archive_response_unavailable")
+    return response
+
+
 def _storage_action(request,scope):
     from apps.written_archive import services
     services.policy()
     action=request.POST.get("action")
+    if action in {"append_review","read_history"}:
+        return _review_action(request,scope)
     if action=="store":
         raw=_form(request,storage=True)
     else:
@@ -182,7 +232,7 @@ def _storage_action(request,scope):
                 subject_id=scope.actor.subject_id,synthetic_fixtures_only=True,
                 request_pins=scope.pins)
     scope.recheck()
-    context={"storage_enabled":True}
+    context={"storage_enabled":True,"review_enabled":_review_enabled()}
     if action=="store":
         context["staged_receipt"]=services.stage(raw=raw,**common)
     elif action=="read_batch":
@@ -213,7 +263,7 @@ def can_open(request,directory,actor,deadline):
 
 
 @mfa.native
-@sensitive_post_parameters("synthetic","namespace","expected_digest","producer_batch_id","source_row_id","confirm")
+@sensitive_post_parameters("synthetic","namespace","expected_digest","producer_batch_id","source_row_id","confirm","receipt_digest","record_sha256","previous_digest","kind","finding")
 @csrf_protect
 def workspace(request):
     if not enabled():return denied("written_archive_unavailable",404)
@@ -227,7 +277,7 @@ def workspace(request):
         scope=Scope(directory,actor,deadline,identity.RequestDirectory(directory,actor))
         scope.admit("OPEN",{})
         if request.method=="GET":
-            response=private(render(request,"operational_workspace/written_archive.html",{"storage_enabled":_storage_enabled()}))
+            response=private(render(request,"operational_workspace/written_archive.html",_context()))
             scope.recheck()
             sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,code="written_archive_response_unavailable")
             return response
@@ -245,7 +295,7 @@ def workspace(request):
         preview,receipt=prepare(raw,scanner=selected[3],policy=selected[1],
             allow_synthetic=selected[5],check=current_scanner,blocked=blocked)
         scope.admit("PREVIEW",{**resource,"batch_id":preview["batch_id"]})
-        response=private(render(request,"operational_workspace/written_archive.html",{"preview":preview,"records":preview["records"],"storage_enabled":_storage_enabled()}))
+        response=private(render(request,"operational_workspace/written_archive.html",{"preview":preview,"records":preview["records"],**_context()}))
         receipt.check()
         def final():
             try:

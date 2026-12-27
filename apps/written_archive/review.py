@@ -1,6 +1,6 @@
 """Private case-independent observations on immutable, freshly scanned records.
 
-This synthetic-only service has no HTTP route, no raw archive disclosure, no
+This synthetic-only service has no raw archive disclosure, no
 source-right verification, no scholarly acceptance and no publication transition.
 """
 from copy import deepcopy
@@ -11,6 +11,8 @@ from django.db import IntegrityError, connection
 from apps.delivery_queue.services import synthetic_queue_atomic
 from apps.operational_workspace import identity
 from apps.platform_recovery.integration import mutation_service
+from apps.casework.services import CaseConflict
+from apps.staff_sessions import integration as sessions
 from . import contract, services
 from .authority import ArchiveReviewAuthority
 from .models import ArchiveRecord, ArchiveReviewEvent
@@ -169,8 +171,8 @@ def _check(scope, receipt):
 @mutation_service
 def append_review(*, namespace, producer_batch_id, source_row_id, receipt_digest,
                   record_sha256, previous_digest, kind, finding, provider, subject_id,
-                  synthetic_fixtures_only=False):
-    scope = ReviewScope(provider, subject_id, synthetic_fixtures_only)
+                  synthetic_fixtures_only=False, request_pins=None):
+    scope = ReviewScope(provider, subject_id, synthetic_fixtures_only, request_pins)
     if (type(kind) is not str or kind not in {"TECHNICAL", "EDITORIAL"}
             or type(finding) is not str or finding not in {"ISSUE_NOTED", "NO_ISSUE_NOTED"}):
         services.deny()
@@ -209,6 +211,7 @@ def append_review(*, namespace, producer_batch_id, source_row_id, receipt_digest
             _check(scope, scanner)
             if before != _fingerprint() or base != services._fingerprint():
                 services.deny()
+            services._retain_response(scope, scanner)
             return _result(event)
     except IntegrityError:
         services.deny()
@@ -216,8 +219,8 @@ def append_review(*, namespace, producer_batch_id, source_row_id, receipt_digest
 
 @mutation_service
 def read_history(*, namespace, producer_batch_id, source_row_id, receipt_digest,
-                 record_sha256, provider, subject_id, synthetic_fixtures_only=False):
-    scope = ReviewScope(provider, subject_id, synthetic_fixtures_only)
+                 record_sha256, provider, subject_id, synthetic_fixtures_only=False, request_pins=None):
+    scope = ReviewScope(provider, subject_id, synthetic_fixtures_only, request_pins)
     row, exact, scanner = _exact(
         scope=scope, namespace=namespace, producer_batch_id=producer_batch_id,
         source_row_id=source_row_id, receipt_digest=receipt_digest, record_sha256=record_sha256,
@@ -225,7 +228,17 @@ def read_history(*, namespace, producer_batch_id, source_row_id, receipt_digest,
     scope.permit_review("READ_REVIEW_HISTORY", exact)
     events = _history(row)
     _check(scope, scanner)
-    if [event.digest for event in _history(row)] != [event.digest for event in events]:
-        services.deny()
+    expected = [event.digest for event in events]
+
+    def current_history():
+        scope.pins()
+        if [event.digest for event in _history(row)] != expected:
+            services.deny()
+        scope.pins()
+
+    current_history()
+    services._retain_response(scope, scanner)
+    sessions.retain_final_guard(current_history, failure=CaseConflict,
+                                code="written_archive_review_response_unavailable")
     return {"events": [_result(event) for event in events],
             "current_digest": events[-1].digest if events else ""}

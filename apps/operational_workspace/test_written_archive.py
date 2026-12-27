@@ -1,4 +1,4 @@
-"""Native protected preview evidence, synthetic files only; no durable archive writes."""
+"""Native protected preview, immutable staging and independent review evidence, synthetic only."""
 from datetime import timedelta
 from dataclasses import replace
 from hashlib import sha256
@@ -10,8 +10,8 @@ from django.test import Client, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from apps.casework.models import Case, AnswerRevision, CaseDecision
-from apps.written_archive.authority import ArchiveStoreAuthority
-from apps.written_archive.models import ArchiveBatch, ArchiveRecord
+from apps.written_archive.authority import ArchiveStoreAuthority, ArchiveReviewAuthority
+from apps.written_archive.models import ArchiveBatch, ArchiveRecord, ArchiveReviewEvent
 from apps.written_archive import services as store_services
 from apps.staff_mfa.native_test_support import NativeFixture, NATIVE
 from apps.upload_security.models import QuarantinedFile, ScanAttempt, UploadAdmission
@@ -26,14 +26,16 @@ PATH="/casework/operations/written-archive/"
 class Authority(archive.ArchiveAuthority):
     def __init__(self):
         self.allowed=True
+        self.allow_reviewer=False
         self.until=timezone.now()+timedelta(minutes=10)
         self.calls=[]
     def projection_epoch(self):
-        return repr((self.allowed,self.until.isoformat()))
+        return repr((self.allowed,self.allow_reviewer,self.until.isoformat()))
     def authorize(self, **values):
         self.calls.append(values)
-        if (self.allowed and values["subject_id"]=="admin"
-            and values["role"]=="ORGANIZER_ADMIN" and values["auth_epoch"]=="epoch-1"
+        if (self.allowed and ((values["subject_id"],values["role"])==("admin","ORGANIZER_ADMIN")
+                or self.allow_reviewer and (values["subject_id"],values["role"])==("other","MUFTI"))
+            and values["auth_epoch"]=="epoch-1"
             and values["action"] in {"OPEN","SCAN","PREVIEW"}):
             return self.until
         return None
@@ -42,20 +44,45 @@ class Authority(archive.ArchiveAuthority):
 class StoreAuthority(ArchiveStoreAuthority):
     def __init__(self):
         self.denied = set()
+        self.allow_reviewer = False
         self.until = timezone.now()+timedelta(minutes=10)
         self.calls = []
 
     def projection_epoch(self):
-        return repr((sorted(self.denied), self.until.isoformat()))
+        return repr((sorted(self.denied), self.allow_reviewer, self.until.isoformat()))
 
     def authorize(self, **values):
         self.calls.append(values)
         if (values["provider_id"] == "synthetic-mfa-directory"
-            and values["subject_id"] == "admin" and values["role"] == "ORGANIZER_ADMIN"
+            and ((values["subject_id"],values["role"]) == ("admin","ORGANIZER_ADMIN")
+                 or self.allow_reviewer and (values["subject_id"],values["role"]) == ("other","MUFTI")
+                 and values["action"] in {"READ_INDEX","SCAN_READ","READ_RECORD"})
             and values["auth_epoch"] == "epoch-1"
             and values["resource"].get("namespace") == "synthetic-a"
             and values["action"] in {"SCAN_STAGE", "STORE", "READ_INDEX", "SCAN_READ",
                                      "READ_ARCHIVE", "READ_RECORD"} - self.denied):
+            return self.until
+        return None
+
+
+class ReviewAuthority(ArchiveReviewAuthority):
+    def __init__(self):
+        self.denied = set()
+        self.until = timezone.now()+timedelta(minutes=10)
+        self.allow_uploader = False
+        self.calls = []
+
+    def projection_epoch(self):
+        return repr((sorted(self.denied), self.until.isoformat(), self.allow_uploader))
+
+    def authorize(self, **values):
+        self.calls.append(values)
+        if (values["provider_id"] == "synthetic-mfa-directory"
+            and ((values["subject_id"],values["role"]) == ("other","MUFTI")
+                or self.allow_uploader and (values["subject_id"],values["role"]) == ("admin","ORGANIZER_ADMIN"))
+            and values["auth_epoch"] == "epoch-1"
+            and values["resource"].get("namespace") == "synthetic-a"
+            and values["action"] in {"APPEND_REVIEW","READ_REVIEW_HISTORY"} - self.denied):
             return self.until
         return None
 
@@ -77,8 +104,8 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.raw=package(self.m,self.files)
     def counts(self):
         return tuple(m.objects.count() for m in (Case,AnswerRevision,CaseDecision,QuarantinedFile,ScanAttempt,UploadAdmission))
-    def login(self):
-        client,_,_,_=self.enroll_login("admin",surface="OPERATIONS")
+    def login(self,subject="admin"):
+        client,_,_,_=self.enroll_login(subject,surface="OPERATIONS")
         page=client.get(PATH)
         self.assertEqual(page.status_code,200,page.content)
         return client,page
@@ -239,3 +266,108 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertGreaterEqual(response.status_code,400)
         self.assertEqual(ArchiveBatch.objects.count(),0)
         self.assertEqual(ArchiveRecord.objects.count(),0)
+
+    def enable_review(self):
+        self.enable_store()
+        self.archive_authority.allow_reviewer=True
+        self.store_authority.allow_reviewer=True
+        self.review_authority=ReviewAuthority()
+        self.enterContext(override_settings(
+            FATWA_WRITTEN_ARCHIVE_REVIEW_ENABLED=True,
+            FATWA_WRITTEN_ARCHIVE_REVIEW_AUTHORITY=self.review_authority,
+        ))
+        admin,admin_page=self.login()
+        staged=self.store_post(admin,admin_page)
+        self.assertEqual(staged.status_code,200,staged.content)
+        batch=ArchiveBatch.objects.get()
+        row=ArchiveRecord.objects.get(batch=batch,source_row_id="000001")
+        self.review_exact=dict(namespace="synthetic-a",producer_batch_id=batch.producer_batch_id,
+                               source_row_id=row.source_row_id,receipt_digest=batch.digest,
+                               record_sha256=row.record_sha256)
+        reviewer,reviewer_page=self.login("other")
+        return admin,admin_page,reviewer,reviewer_page
+
+    def review_post(self, client, page, action="append_review", **changes):
+        fields={"csrfmiddlewaretoken":hidden(page,"csrfmiddlewaretoken"),"action":action,
+                "synthetic":"yes",**self.review_exact}
+        if action=="append_review":
+            fields.update(previous_digest="",kind="TECHNICAL",finding="ISSUE_NOTED",confirm="yes")
+        return client.post(PATH,urlencode({**fields,**changes}),
+                           content_type="application/x-www-form-urlencoded")
+
+    def test_native_review_history_and_append_exact_independent_mfa_actor(self):
+        _,_,reviewer,page=self.enable_review()
+        before=self.counts()
+        self.assertContains(page,'value="append_review"')
+        initial=self.review_post(reviewer,page,"read_history")
+        self.assertEqual(initial.status_code,200,initial.content)
+        self.assertContains(initial,"REVIEW_REQUIRED")
+        self.assertEqual(ArchiveReviewEvent.objects.count(),0)
+        first=self.review_post(reviewer,initial)
+        self.assertEqual(first.status_code,200,first.content)
+        one=ArchiveReviewEvent.objects.get()
+        self.assertEqual(one.subject_id,"other")
+        self.assertEqual(one.role,"MUFTI")
+        self.assertEqual(one.sequence,1)
+        self.assertContains(first,one.digest)
+        second=self.review_post(reviewer,page,previous_digest=one.digest,kind="EDITORIAL",finding="NO_ISSUE_NOTED")
+        self.assertEqual(second.status_code,200,second.content)
+        two=ArchiveReviewEvent.objects.get(sequence=2)
+        history=self.review_post(reviewer,page,"read_history")
+        self.assertEqual(history.status_code,200,history.content)
+        self.assertContains(history,one.digest)
+        self.assertContains(history,two.digest)
+        self.assertContains(history,"NO_ISSUE_NOTED")
+        self.assertNotContains(history,"PRIVATE_TEST_ONLY")
+        self.assertNotContains(history,'data-fatwa-id="000002"')
+        self.assertNotContains(history,"<img")
+        self.assertIn("no-store",history["Cache-Control"])
+        self.assertEqual(self.counts(),before)
+
+    def test_native_review_rejects_wrong_pins_self_review_and_independent_grants(self):
+        admin,admin_page,reviewer,page=self.enable_review()
+        for changes in ({"receipt_digest":"a"*64},{"record_sha256":"b"*64},{"previous_digest":"c"*64},
+                        {"kind":"SCHOLARLY"},{"finding":"APPROVED"},{"confirm":"no"},
+                        {"subject_id":"admin"},{"csrfmiddlewaretoken":"bad"}):
+            self.assertGreaterEqual(self.review_post(reviewer,page,**changes).status_code,400)
+        self.review_authority.allow_uploader=True
+        self.assertGreaterEqual(self.review_post(admin,admin_page).status_code,400)
+        self.review_authority.denied={"APPEND_REVIEW"}
+        self.assertGreaterEqual(self.review_post(reviewer,page).status_code,400)
+        self.assertEqual(self.review_post(reviewer,page,"read_history").status_code,200)
+        self.review_authority.denied.clear()
+        self.store_authority.denied={"READ_RECORD"}
+        self.assertGreaterEqual(self.review_post(reviewer,page).status_code,400)
+        self.store_authority.denied.clear()
+        with override_settings(FATWA_WRITTEN_ARCHIVE_REVIEW_ENABLED=False):
+            self.assertGreaterEqual(self.review_post(reviewer,page).status_code,400)
+        self.assertEqual(ArchiveReviewEvent.objects.count(),0)
+        self.review_authority.denied={"READ_REVIEW_HISTORY"}
+        self.assertGreaterEqual(self.review_post(reviewer,page,"read_history").status_code,400)
+        self.assertEqual(self.review_post(reviewer,page).status_code,200)
+        self.assertGreaterEqual(self.review_post(reviewer,page).status_code,400)
+        self.assertEqual(ArchiveReviewEvent.objects.count(),1)
+
+    def test_native_review_revocation_before_commit_and_after_render(self):
+        _,_,reviewer,page=self.enable_review()
+        original=ArchiveReviewEvent.save
+        def revoke_before_commit(event,*args,**kwargs):
+            original(event,*args,**kwargs)
+            self.review_authority.denied.add("APPEND_REVIEW")
+        with patch.object(ArchiveReviewEvent,"save",revoke_before_commit):
+            response=self.review_post(reviewer,page)
+        self.assertGreaterEqual(response.status_code,400)
+        self.assertEqual(ArchiveReviewEvent.objects.count(),0)
+        self.review_authority.denied.clear()
+        self.assertEqual(self.review_post(reviewer,page).status_code,200)
+        event=ArchiveReviewEvent.objects.get()
+        real=archive.render
+        def revoke_after_render(*args,**kwargs):
+            response=real(*args,**kwargs)
+            self.review_authority.denied.add("READ_REVIEW_HISTORY")
+            return response
+        with patch.object(archive,"render",side_effect=revoke_after_render):
+            response=self.review_post(reviewer,page,"read_history")
+        self.assertGreaterEqual(response.status_code,400)
+        self.assertNotIn(event.digest.encode(),response.content)
+        self.assertEqual(ArchiveReviewEvent.objects.count(),1)
