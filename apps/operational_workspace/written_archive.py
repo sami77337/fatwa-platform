@@ -1,0 +1,208 @@
+"""Default-off, MFA-bound, case-independent *ephemeral* archive preview.
+
+No new Case, approval, publication, download, source-right, or durable scanner
+receipt is created. Current grants, exact package identity and scan pins hold
+through final rendering and the outer session middleware.
+"""
+from abc import ABC, abstractmethod
+from copy import deepcopy
+from hashlib import sha256
+import os
+
+from django.conf import settings
+from django.core.exceptions import SuspiciousOperation
+from django.db import DatabaseError
+from django.shortcuts import render
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.debug import sensitive_post_parameters
+
+from apps.casework import services as cases
+from apps.casework_web.guard import denied, private
+from apps.intake_workflow.guards import SyntheticWriteDenied
+from apps.mufti_review.identity import IdentityUnavailable
+from apps.platform_recovery.integration import MaintenanceUnavailable, require_admission
+from apps.staff_mfa import integration as mfa
+from apps.staff_sessions import integration as sessions
+from apps.upload_security import services as scan_services
+from apps.upload_security.contract import MAX_BYTES
+from tools.written_fatwa_preview.archive_word import ArchiveError
+from tools.written_fatwa_preview.native_preflight import prepare
+
+from . import access, identity
+
+PATH="/casework/operations/written-archive/"
+
+
+class ArchiveAuthority(ABC):
+    @abstractmethod
+    def projection_epoch(self):
+        """Pure exact revision of the current complete set of grants."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def authorize(self, *, provider_id, subject_id, role, auth_epoch, action, resource):
+        """Return aware UTC grant deadline, or None. OPEN, SCAN and PREVIEW are independent."""
+        raise NotImplementedError
+
+
+def enabled():
+    return (
+        os.environ.get("FATWA_PRODUCTION")=="0"
+        and getattr(settings,"FATWA_WRITTEN_ARCHIVE_PREVIEW_ENABLED",False) is True
+        and getattr(settings,"FATWA_OPERATIONAL_WORKSPACE_ENABLED",False) is True
+        and sessions.enabled() and mfa.enabled()
+    )
+
+
+def _fail():
+    raise cases.CaseConflict("written_archive_unavailable")
+
+
+def _policy():
+    authority=getattr(settings,"FATWA_WRITTEN_ARCHIVE_AUTHORITY",None)
+    if not enabled() or not isinstance(authority,ArchiveAuthority):_fail()
+    try:epoch=authority.projection_epoch()
+    except Exception as exc:raise cases.CaseConflict("written_archive_policy_unavailable") from exc
+    if type(epoch) is not str or not 1<=len(epoch)<=131072:_fail()
+    return authority,epoch
+
+
+class Scope:
+    def __init__(self,directory,actor,deadline,provider):
+        self.selected=_policy()
+        self.provider=provider
+        self.directory=directory
+        self.actor=identity.validate(actor)
+        self.pin=identity.pin(actor)
+        self.epoch=identity.epoch(provider)
+        if not identity.valid_deadline(deadline):_fail()
+        self.deadline=min(deadline,actor.valid_until)
+        self.calls=[]
+
+    def pins(self):
+        require_admission()
+        current=_policy()
+        if (current[0] is not self.selected[0] or current[1]!=self.selected[1]
+            or identity.configured(self.provider) is not self.directory
+            or identity.epoch(self.provider)!=self.epoch or self.deadline<=timezone.now()):
+            _fail()
+
+    def _grant(self,action,resource):
+        try:
+            until=self.selected[0].authorize(
+                provider_id=self.provider.provider_id,subject_id=self.actor.subject_id,
+                role=self.actor.role,auth_epoch=self.actor.auth_epoch,
+                action=action,resource=deepcopy(resource))
+        except Exception as exc:raise cases.CaseConflict("written_archive_grant_unavailable") from exc
+        if not identity.valid_deadline(until):_fail()
+        self.deadline=min(self.deadline,until)
+
+    def admit(self,action,resource):
+        self.pins()
+        self._grant(action,resource)
+        self.calls.append((action,deepcopy(resource)))
+        self.pins()
+
+    def recheck(self):
+        self.pins()
+        current=self.provider.resolve(self.actor.subject_id)
+        if identity.pin(current)!=self.pin or current.valid_until<self.deadline:_fail()
+        for action,resource in self.calls:self._grant(action,resource)
+        self.pins()
+
+
+def _scanner_selected():
+    selected=scan_services.configuration()
+    if selected[4] is None:_fail()
+    return selected
+
+
+def _existing_blocked_or_unavailable(identifier, selected):
+    # Existing ledger state is never replaced or overridden by an ephemeral scan.
+    files,_,attempts=scan_services.models()
+    if attempts.objects.filter(file_id=identifier,status="BLOCKED").exists():
+        return True
+    size=files.objects.filter(pk=identifier).values_list("size",flat=True).first()
+    if size is None:return False
+    try:
+        scan_services._current(identifier,size,selected)
+    except scan_services.UploadSecurityDenied:
+        return True
+    return False
+
+
+def _form(request):
+    if request.method!="POST" or request.content_type!="multipart/form-data":
+        raise ArchiveError("wrong_form")
+    if set(request.POST)!={"csrfmiddlewaretoken","synthetic"} or any(
+        len(request.POST.getlist(k))!=1 for k in request.POST
+    ) or request.POST["synthetic"]!="yes" or set(request.FILES)!={"bundle"} or len(request.FILES.getlist("bundle"))!=1:
+        raise ArchiveError("wrong_form")
+    upload=request.FILES["bundle"]
+    if not 0<upload.size<=MAX_BYTES:raise ArchiveError("native_archive_size")
+    data=upload.read(MAX_BYTES+1)
+    if len(data)!=upload.size:raise ArchiveError("native_archive_size")
+    return data
+
+
+def can_open(request,directory,actor,deadline):
+    """Only advertise the optional workspace to a currently authorized principal."""
+    if not enabled():return False
+    try:
+        scope=Scope(directory,actor,deadline,identity.RequestDirectory(directory,actor))
+        scope.admit("OPEN",{})
+        scope.recheck()
+        sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,code="written_archive_response_unavailable")
+        return True
+    except (cases.CaseConflict,IdentityUnavailable,DatabaseError,MaintenanceUnavailable):
+        return False
+
+
+@mfa.native
+@sensitive_post_parameters("synthetic")
+@csrf_protect
+def workspace(request):
+    if not enabled():return denied("written_archive_unavailable",404)
+    from .views import boundary
+    refused=boundary(request,("GET","POST"))
+    if refused is not None:return refused
+    try:
+        cases._guard(True)
+        directory=getattr(settings,"FATWA_CASEWORK_IDENTITY_PROVIDER",None)
+        actor,deadline=access.current(request,directory)
+        scope=Scope(directory,actor,deadline,identity.RequestDirectory(directory,actor))
+        scope.admit("OPEN",{})
+        if request.method=="GET":
+            response=private(render(request,"operational_workspace/written_archive.html",{}))
+            scope.recheck()
+            sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,code="written_archive_response_unavailable")
+            return response
+        raw=_form(request)
+        resource={"sha256":sha256(raw).hexdigest(),"size":len(raw)}
+        scope.admit("SCAN",resource)
+        selected=_scanner_selected()
+        def current_scanner():
+            scope.recheck()
+            if _scanner_selected()!=selected:_fail()
+        def blocked(digest):
+            return _existing_blocked_or_unavailable(digest,selected)
+        preview,receipt=prepare(raw,scanner=selected[3],policy=selected[1],
+            allow_synthetic=selected[5],check=current_scanner,blocked=blocked)
+        scope.admit("PREVIEW",{**resource,"batch_id":preview["batch_id"]})
+        response=private(render(request,"operational_workspace/written_archive.html",{"preview":preview}))
+        receipt.check()
+        def final():
+            try:
+                scope.pins()
+                if _scanner_selected()!=selected:_fail()
+                receipt.pins()
+                scope.pins()
+            except ArchiveError as exc:raise cases.CaseConflict("written_archive_scan_changed") from exc
+        final()
+        sessions.retain_final_guard(final,failure=cases.CaseConflict,code="written_archive_response_unavailable")
+        return response
+    except (cases.CaseConflict,IdentityUnavailable,ArchiveError,SuspiciousOperation,ValueError,TypeError,KeyError):
+        return denied("written_archive_unavailable",409)
+    except (DatabaseError,SyntheticWriteDenied,MaintenanceUnavailable):
+        return denied("written_archive_store_unavailable",503)

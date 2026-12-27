@@ -192,7 +192,10 @@ def workspace(request):
             with services.queue_projection(
                 selected_filter=request.POST.get("filter", "all"), **common
             ) as result:
-                response = render(request, "operational_workspace/queue.html", {"queue": result})
+                from .written_archive import can_open
+
+                archive_available = can_open(request, directory, actor, deadline)
+                response = render(request, "operational_workspace/queue.html", {"queue": result, "written_archive_available": archive_available})
         elif action == "detail":
             form(request, {"action", "case_ref", "section"})
             with services.detail_projection(
