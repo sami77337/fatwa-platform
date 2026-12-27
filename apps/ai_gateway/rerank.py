@@ -26,6 +26,7 @@ from .authority import GatewayAuthority
 from .contract import ProviderSpec
 from .execution import invoke
 from .models import CandidateBatch, GatewayOutcome, GatewayRun
+from .rerank_audit import DatabaseRerankAudit
 from .rerank_contract import (
     PROMPT,
     PROMPT_VERSION,
@@ -55,6 +56,13 @@ def configuration():
             or not isinstance(provider, RerankProvider)
             or not isinstance(audit, RerankAudit)):
         raise cases.CaseConflict("ai_rerank_configuration_required")
+    # Durable audit admission/final acceptance is itself a current permission.
+    # Check it at every pure config revalidation, not only at record() time:
+    # source/identity/authority callbacks may revoke the flag after the insert
+    # but before the outer transaction commits or releases the provider result.
+    if (isinstance(audit, DatabaseRerankAudit)
+            and getattr(settings, "FATWA_AI_RERANK_AUDIT_DURABLE_ENABLED", False) is not True):
+        raise cases.CaseConflict("ai_rerank_durable_audit_disabled")
     try:
         epoch, spec = authority.projection_epoch(), provider.spec
     except Exception as exc:

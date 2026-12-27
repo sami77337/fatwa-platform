@@ -152,6 +152,62 @@ class _Partition:
             raise _DoesNotFit("native_zip_bytes", tuple(m["id"] for m in declared))
         return part
 
+    def _split_for_extra_source(self, groups, parts, source_id):
+        # Normal first-fit packing is cheap. Only try an extra split when no
+        # existing part accepts an otherwise indivisible unused source. Keep
+        # row order, previously placed sources, and the existing part bound.
+        if len(groups) >= MAX_PARTS or len(self.files[self.sources[source_id]["path"]]) > MAX_BYTES:
+            return None
+        for index, (records, extra) in enumerate(groups):
+            if len(records) < 2:
+                continue
+
+            # Inserting a part changes the following deterministic part IDs.
+            # Rebuild each shifted ZIP, checking its *actual* compressed bound.
+            try:
+                tail = [
+                    self.build(old_index+2, tail_records, tail_extra)
+                    for old_index, (tail_records, tail_extra) in enumerate(groups[index+1:], index+1)
+                ]
+            except _DoesNotFit:
+                continue
+
+            # Prefer the largest possible left prefix, retaining contiguous
+            # order. Try the new source on each side, then redistribute any
+            # earlier unused sources rather than dropping or duplicating them.
+            for cut in range(len(records)-1, 0, -1):
+                chunks = (records[:cut], records[cut:])
+                for target in (0, 1):
+                    assigned = [set(), set()]
+                    assigned[target].add(source_id)
+                    try:
+                        candidate = [
+                            self.build(index+side+1, chunks[side], assigned[side])
+                            for side in (0, 1)
+                        ]
+                    except _DoesNotFit:
+                        continue
+                    for previous in sorted(extra):
+                        for side in (0, 1):
+                            try:
+                                rebuilt = self.build(
+                                    index+side+1, chunks[side], assigned[side] | {previous}
+                                )
+                            except _DoesNotFit:
+                                continue
+                            assigned[side].add(previous)
+                            candidate[side] = rebuilt
+                            break
+                        else:
+                            break
+                    else:
+                        replacement = [(chunks[side], assigned[side]) for side in (0, 1)]
+                        return (
+                            groups[:index] + replacement + groups[index+1:],
+                            parts[:index] + candidate + tail,
+                        )
+        return None
+
     def split(self):
         groups, parts = [], []
         current = []
@@ -182,7 +238,8 @@ class _Partition:
 
         # The bundle parser tolerates unused declared sources. Do not silently
         # discard their original bytes: preserve them in a deterministic
-        # earliest fitting part, or explicitly block the entire conversion.
+        # earliest fitting part, or safely split a contiguous group to fit it.
+        # If no bounded placement is found, block the entire conversion.
         used = set().union(*(dependencies[0] for dependencies in self.dependencies.values()))
         for source in self.manifest["sources"]:
             sid = source["id"]
@@ -197,7 +254,10 @@ class _Partition:
                 parts[index] = candidate
                 break
             else:
-                raise PartitionError("unreferenced_source_does_not_fit", member_ids=(sid,))
+                repartitioned = self._split_for_extra_source(groups, parts, sid)
+                if repartitioned is None:
+                    raise PartitionError("unreferenced_source_does_not_fit", member_ids=(sid,))
+                groups, parts = repartitioned
         return tuple(parts)
 
     def verify(self, parts):

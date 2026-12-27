@@ -220,13 +220,11 @@ def read(guard, pin, *, owner_case_id, usage="READ"):
     resource_id = pin["part_id"] or pin["id"]
     resource_kind = "ANSWER_PART" if pin["part_id"] else pin["kind"]
     guard.permit(source_case, "CITE_SOURCE", resource_kind, resource_id, pin["digest"])
-    guard.permit(
-        source_case,
-        "EXPORT_SOURCE" if usage == "EXPORT" else "READ_SOURCE",
-        resource_kind,
-        resource_id,
-        pin["digest"],
-    )
+    # Export is an additional source-use grant, not a substitute for the
+    # current permission to read the exact source used in this projection.
+    guard.permit(source_case, "READ_SOURCE", resource_kind, resource_id, pin["digest"])
+    if usage == "EXPORT":
+        guard.permit(source_case, "EXPORT_SOURCE", resource_kind, resource_id, pin["digest"])
     if pin["kind"] == "LIBRARY":
         result = _material(guard, pin, usage)
     elif pin["kind"] == "ANSWER":
@@ -375,6 +373,9 @@ def choices(guard, owner_case_id):
                     library._approval(row, action)
             library.assert_policy_snapshot(policy)
             guard.permit(row.item.case_id, "CITE_SOURCE", "LIBRARY", row.pk, row.digest)
+            # Listing discloses the title and exact version ID, so a CITE
+            # grant alone must not make a READ_SOURCE-denied library visible.
+            guard.permit(row.item.case_id, "READ_SOURCE", "LIBRARY", row.pk, row.digest)
         except cases.CaseConflict:
             continue
         dto = library.authorize_material(
