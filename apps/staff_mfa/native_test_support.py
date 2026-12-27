@@ -94,12 +94,13 @@ class NativeFixture(MfaFixture):
         return factor, page
 
     def verify_native(self, client, page, factor, *, surface="CASEWORK", offset=-1, expected=200):
-        page = http.post(
-            client,
-            views.PATHS[surface],
-            {"action": "verify", "code": self.otp(factor, offset=offset)},
-            page,
-        )
+        with self.paired_otp_time():
+            page = http.post(
+                client,
+                views.PATHS[surface],
+                {"action": "verify", "code": self.otp(factor, offset=offset)},
+                page,
+            )
         self.assertEqual(page.status_code, expected, page.content)
         return page
 

@@ -1,7 +1,9 @@
 """Real password/TOTP algorithms on fabricated accounts; no production provider."""
 
 import base64
+from contextlib import nullcontext
 from datetime import timedelta
+from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 from django.contrib.auth.hashers import check_password, make_password
@@ -176,23 +178,32 @@ class MfaFixture:
             at=counter * factor.period,
         )
 
+    def paired_otp_time(self):
+        # Fabricated immediate OTP submission should have a single deterministic
+        # verifier clock. At a real 30-second boundary, generating a previous-
+        # window code just before rollover and verifying afterward is
+        # correctly rejected. This fixture clock does not alter the production
+        # window or matcher; explicit stale/replay codes keep the caller's clock.
+        return patch.object(timezone, "now", return_value=timezone.now())
+
     def finish(
         self, challenge, factor, *, offset=0, binding="b" * 64, surface="CASEWORK", code=None
     ):
-        with services.complete(
-            challenge.id,
-            code=code if code is not None else self.otp(factor, offset=offset),
-            **self.common(binding=binding, surface=surface),
-        ) as (grant, codes):
-            session_id = sessions.issue(
-                provider=self.directory,
-                actor=grant.guard.actor,
-                surface=surface,
-                browser_binding="c" * 64,
-                deadline=timezone.now() + timedelta(minutes=5),
-                mfa_grant=grant,
-            )
-            proof_id = str(grant.proof.id)
+        with self.paired_otp_time() if code is None else nullcontext():
+            with services.complete(
+                challenge.id,
+                code=code if code is not None else self.otp(factor, offset=offset),
+                **self.common(binding=binding, surface=surface),
+            ) as (grant, codes):
+                session_id = sessions.issue(
+                    provider=self.directory,
+                    actor=grant.guard.actor,
+                    surface=surface,
+                    browser_binding="c" * 64,
+                    deadline=timezone.now() + timedelta(minutes=5),
+                    mfa_grant=grant,
+                )
+                proof_id = str(grant.proof.id)
         return session_id, proof_id, codes
 
     def enrolled(self, subject="mufti", *, surface="CASEWORK"):
