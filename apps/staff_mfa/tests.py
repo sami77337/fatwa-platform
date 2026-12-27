@@ -104,6 +104,65 @@ class StaffMfaTests(MfaFixture, TransactionTestCase):
             self.finish(challenge, factor)
         self.assertEqual(Proof.objects.count(), 1)
 
+    def test_fixture_paired_otp_clock_preserves_real_window_and_rejects_stale_code(self):
+        """An immediate paired fixture cannot randomly cross a TOTP rollover."""
+        from unittest.mock import patch
+        from django.utils import timezone
+        from . import crypto
+
+        challenge = self.start()
+        factor, _ = services.enroll(challenge.id, **self.common())
+        secret = crypto.unseal(
+            cipher=factor.secret_ciphertext, key=self.key, binding=factor.secret_binding
+        )
+        parameters = dict(secret=secret, algorithm=factor.algorithm,
+                          digits=factor.digits, period=factor.period)
+
+        def end_of_window(start):
+            stamp = int(start.timestamp())
+            end = start.replace(microsecond=0) + timedelta(
+                seconds=factor.period - 1 - stamp % factor.period
+            )
+            # A random synthetic secret can (rarely) produce equal truncated
+            # codes in neighboring windows. Select a boundary exhibiting the
+            # exact unambiguous acceptance/rollover behavior under test.
+            for step in range(2):
+                moment = end + timedelta(seconds=step * factor.period)
+                stamp = int(moment.timestamp())
+                code = crypto.generate(**parameters, at=stamp - factor.period)
+                if (
+                    crypto.match(**parameters, code=code, at=stamp,
+                                 window=self.authority.rule.window) == stamp // factor.period - 1
+                    and crypto.match(**parameters, code=code, at=stamp + 1,
+                                     window=self.authority.rule.window) is None
+                ):
+                    return moment, code
+            self.fail("synthetic fixture has no unambiguous rollover window")
+
+        # A real code generated at the previous window, then verified one
+        # second across the boundary, is now two windows stale. It must fail
+        # even on a fresh factor with no replay record.
+        first, stale = end_of_window(timezone.now())
+        with (
+            patch.object(timezone, "now", return_value=first + timedelta(seconds=1)),
+            self.assertRaises(IdentityUnavailable),
+        ):
+            self.finish(challenge, factor, code=stale)
+        self.assertFalse(Proof.objects.filter(factor=factor).exists())
+        self.assertEqual(Attempt.objects.filter(accepted=False).count(), 1)
+
+        # Reproduce the former fixture race deterministically: a clock read at
+        # generation returns the last second; every later read is next window.
+        # The paired fixture must sample once, then run the actual verifier at
+        # that same time, preserving the legitimate adjacent-window counter.
+        second, _ = end_of_window(first + timedelta(seconds=factor.period))
+        with patch.object(timezone, "now", side_effect=[second] + [second + timedelta(seconds=1)] * 200) as clock:
+            _, proof_id, _ = self.finish(challenge, factor, offset=-1)
+            self.assertEqual(clock.call_count, 1)
+        proof = Proof.objects.get(pk=proof_id)
+        self.assertEqual(proof.counter, int(second.timestamp()) // factor.period - 1)
+        self.assertEqual(Proof.objects.filter(factor=factor).count(), 1)
+
     def test_exact_counter_is_consumed_once_even_with_another_challenge(self):
         factor, _, _, _ = self.enrolled()
         challenge = self.start()
