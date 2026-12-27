@@ -3,10 +3,11 @@
 import tempfile
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.db import IntegrityError, transaction
-from django.test import Client, TransactionTestCase, override_settings
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from apps.answer_media import services as media
@@ -101,6 +102,36 @@ class QualityFixture:
         )
 
 
+class IncompleteQualitySummaryTests(SimpleTestCase):
+    @override_settings(FATWA_CONTENT_REPORTS_ENABLED=True)
+    def test_canonical_prerequisite_failure_reports_every_unexecuted_check(self):
+        case = SimpleNamespace(public_ref="synthetic", revision=1, evidence_version=1)
+        for state, unchecked, technical in (("TECHNICAL", 5, 1), ("NOT_CHECKED", 6, 0)):
+            with (
+                self.subTest(state=state),
+                patch.object(
+                    services, "_probe", return_value={"code": "canonical", "state": state}
+                ) as probe,
+                patch.object(services, "_reports") as reports,
+                patch.object(services.apps, "is_installed", return_value=True),
+            ):
+                result = services._inspect_case(case, None, {}, None)
+                self.assertEqual(result["unchecked_count"], unchecked)
+                self.assertEqual(result["technical_count"], technical)
+                self.assertEqual(result["review_count"], 0)
+                self.assertEqual(
+                    [(row["code"], row["state"]) for row in result["checks"][1:]],
+                    [
+                        (code, "NOT_CHECKED")
+                        for code in (
+                            "attribution", "attachments", "answer_files", "references", "reports"
+                        )
+                    ],
+                )
+                probe.assert_called_once()
+                reports.assert_not_called()
+
+
 @override_settings(**FEATURES)
 class QualityTests(QualityFixture, TransactionTestCase):
     def test_no_optional_enrichment_is_not_a_defect_and_scan_writes_nothing(self):
@@ -115,6 +146,7 @@ class QualityTests(QualityFixture, TransactionTestCase):
         self.draft()  # A successful diagnostic is not a prerequisite for editing.
         self.assertEqual(AnswerRevision.objects.count(), 1)
 
+    @override_settings(FATWA_CONTENT_REPORTS_ENABLED=False)
     def test_missing_required_source_is_detected_without_repairing_record(self):
         # The independent deferred SQL constraint prevents this malformed import
         # from committing. Diagnose it inside the same provisional unit without
@@ -124,8 +156,14 @@ class QualityTests(QualityFixture, TransactionTestCase):
                 with patch.object(CaseSource.objects, "create", return_value=None):
                     broken = self.intake("missing-source")
                 self.directory.grant(broken["public_ref"])
-                result = self.inspect()
+                result = self.inspect(case_ref=broken["public_ref"])
                 self.assertEqual(self.state(result, "canonical"), "TECHNICAL")
+                self.assertEqual(result["technical_count"], 1)
+                self.assertEqual(result["unchecked_count"], 4)
+                self.assertEqual(result["review_count"], 0)
+                for code in ("attribution", "attachments", "answer_files", "references"):
+                    self.assertEqual(self.state(result, code), "NOT_CHECKED")
+                self.assertEqual(self.state(result, "reports"), "NOT_APPLICABLE")
                 self.assertFalse(CaseSource.objects.filter(pk=broken["case_id"]).exists())
                 self.assertEqual(CaseEvent.objects.filter(case_id=broken["case_id"]).count(), 1)
         self.assertFalse(Case.objects.filter(pk=broken["case_id"]).exists())
