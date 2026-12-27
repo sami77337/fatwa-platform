@@ -69,6 +69,13 @@ jobs:
           sudo install -d /etc/postgresql-common
           printf 'create_main_cluster = false\n' | sudo tee /etc/postgresql-common/createcluster.conf
           sudo apt-get install -y --no-install-recommends "postgresql-$PG_EXPECTED_MAJOR" ffmpeg
+      - name: Verify internal archive, collection and numbered-source candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python infra/dev/with_casework_postgres.py \
+            --pg-bin "/usr/lib/postgresql/$PG_EXPECTED_MAJOR/bin" \
+            --major "$PG_EXPECTED_MAJOR" --settings config.settings.campaign_review -- \
+            python manage.py test apps.operational_workspace.test_written_archive tools.written_fatwa_preview.test_native_preflight apps.written_archive.test_contract apps.written_archive.tests apps.written_archive.test_recovery tests.casework.test_functional_continuation_receipt apps.research_workspace.test_book_collections apps.research_workspace.test_book_contract apps.research_workspace.test_lesson_collections apps.research_workspace.test_lesson_contract apps.research_workspace.test_collection_migration apps.precise_citations.test_numbered_verse_source apps.precise_citations.test_numbered_verse_registry --noinput --verbosity 2
       - name: Verify native candidate privacy and derivative boundaries with current grants
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"

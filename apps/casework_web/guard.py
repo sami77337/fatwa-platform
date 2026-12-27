@@ -248,6 +248,8 @@ class CaseworkGuard:
                 if getattr(settings, "FATWA_WEBHOOK_INGRESS_ENABLED", False) is True
                 else None
             )
+        if request.path == BASE + "operations/written-archive/":
+            methods = (("GET", "POST") if getattr(settings, "FATWA_WRITTEN_ARCHIVE_PREVIEW_ENABLED", False) is True else None)
         if request.path in {BASE + "staff/privacy/", BASE + "operations/privacy/"}:
             methods = (
                 ("GET", "POST")

@@ -3,6 +3,8 @@
 import uuid
 from functools import wraps
 
+from django.apps import apps
+from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
 from django.db import DatabaseError, transaction
 from django.http import HttpResponse
@@ -95,6 +97,13 @@ def _render(request, template, result, **context):
             "scholarly": result,
             "command_id": str(uuid.uuid4()),
             "relation_kinds": services.KIND_LABELS.items(),
+            "lesson_collections_enabled": (
+                template == "scholarly_links/lesson.html"
+                and apps.is_installed("apps.research_workspace")
+                and getattr(settings, "FATWA_RESEARCH_WORKSPACE_ENABLED", False) is True
+                and getattr(settings, "FATWA_RESEARCH_COLLECTIONS_ENABLED", False) is True
+                and result.get("owner_case_ref") == context.get("case_ref")
+            ),
             **context,
         },
     )

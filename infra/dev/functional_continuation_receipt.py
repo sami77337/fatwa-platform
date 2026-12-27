@@ -179,8 +179,20 @@ NEW_WORKFLOWS = {
         "derived_maintenance_derivativeclear",
         "derived_maintenance_derivativerebuild",
     ),
+    "apps.written_archive.recovery_support": (
+        "written_archive_archivebatch",
+        "written_archive_archiverecord",
+    ),
 }
 RESTORED_DENIAL_CHECKS = {
+    "apps.written_archive.recovery_support": {
+        "store_disabled": 1,
+        "missing_store_authority": 1,
+        "inactive_current_identity": 1,
+        "foreign_namespace": 1,
+        "revoked_archive_read": 1,
+        "incomplete_current_scan": 1,
+    },
     "apps.research_library.recovery_support": {
         "missing_authority": 3,
         "missing_identity_provider": 3,
@@ -1036,6 +1048,25 @@ def browser_proof(journey, *, started, log_pin, family):
     return {**common, **record, "evidence_kind": "json_and_execution_log", "artifacts": artifacts}
 
 
+def require_written_archive_recovery(result):
+    # Additional archive tables need their own exact-byte and no-authority
+    # positive proof. A generic nonempty reader result cannot stand in for it.
+    require(
+        type(result) is dict
+        and result.get("status") == "PASS"
+        and type(result.get("nonempty_tables")) is int
+        and result["nonempty_tables"] == 2
+        and all(result.get(key) is True for key in (
+            "archive_exact_bytes_preserved", "ordered_records_preserved",
+            "restored_rows_are_not_current_grants",
+        ))
+        and all(result.get(key) is False for key in (
+            "source_rights_verified", "scientific_approval_created", "publication_authorized",
+        )),
+        "Written archive recovery positive proof incomplete or changed",
+    )
+
+
 def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
     plan = json.loads(PLAN.read_text())
     inventory = plan["source_inventory"]
@@ -1175,10 +1206,10 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
     expected_tables = {*PRIOR_TABLES, *new_tables}
     require(
         len(PRIOR_TABLES) == 22
-        and len(new_tables) == 86
-        and len(expected_tables) == 108
+        and len(new_tables) == 88
+        and len(expected_tables) == 110
         and set(recovery["tables"]) == expected_tables,
-        "Exactly the 108 prior and new recovery tables are required",
+        "Exactly the 110 prior and new recovery tables are required",
     )
     require(
         all(
@@ -1192,7 +1223,7 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
         isinstance(restored_results, dict)
         and set(restored_results) == expected_workflows
         and all(isinstance(value, dict) and value for value in restored_results.values()),
-        "All forty-two fresh-process workflow result records are required",
+        "All forty-three fresh-process workflow result records are required",
     )
     for helper, expected in RESTORED_DENIAL_CHECKS.items():
         result = restored_results[helper]
@@ -1204,6 +1235,7 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
             and result.get("positive_reads_after_denial") is True,
             "Restored current-access denial proof is incomplete or changed",
         )
+    require_written_archive_recovery(restored_results["apps.written_archive.recovery_support"])
     require(
         any(
             ref["table"] == "research_library_libraryblob"

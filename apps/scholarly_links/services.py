@@ -1386,6 +1386,75 @@ def read_lesson(*, case_id, lesson_version_id, subject_id, provider, synthetic_f
         return result
 
 
+def _same_case_lesson_metadata_pin(case_id, version_id):
+    """Pure one-query final identity/source snapshot for composed same-case readers."""
+    return LessonVersion.objects.filter(
+        pk=_uuid(version_id), lesson__series__case_id=_uuid(case_id)
+    ).values_list(
+        "pk", "sha256", "number", "title", "lesson_id",
+        "lesson__series_id", "lesson__series__case_id",
+        "category_id", "category__sha256", "category__label", "category__case_id",
+        "series_version_id", "series_version__sha256", "series_version__title",
+        "series_version__series_id", "lesson__series__case__revision",
+        "lesson__series__case__evidence_version",
+        "lesson__series__case__answer_revision",
+        "lesson__series__case__approved_answer_id",
+    ).first()
+
+
+@mutation_service
+def read_same_case_lesson_metadata(
+    *, case_id, lesson_version_id, subject_id, provider, synthetic_fixtures_only=False
+):
+    """Exact metadata-only source; no relation traversal or media-use authority.
+
+    This reader may compose within an already-held same-case lock. It never
+    enters the full scholarly graph projection, reads mutable cross-case relations
+    as content, tests READ_MEDIA, opens storage, or changes the source. The canonical
+    staff-case dependency prelock still acquires the shared graph advisory key
+    before case rows, and the graph-first full lesson reader remains unchanged.
+    """
+    with _scope(
+        subject_id, provider, synthetic_fixtures_only, [case_id], projection=False,
+    ) as (locked, guard):
+        case = locked.get(_uuid(case_id))
+        if case is None:
+            raise cases.CaseConflict("lesson_unavailable")
+        # Exact current same-case watermark before any source authority callback.
+        # Projection fingerprint reads immutable seals/identities, not graph data
+        # for display. All scholarly writers still serialize on the case lock.
+        guard.freeze(locked)
+        row = LessonVersion.objects.select_related(
+            "lesson__series", "category", "series_version",
+        ).filter(pk=_uuid(lesson_version_id), lesson__series__case=case).first()
+        if row is None:
+            raise cases.CaseConflict("lesson_unavailable")
+        _verified(row)
+        pin = _same_case_lesson_metadata_pin(case.pk, row.pk)
+        if pin is None:
+            raise cases.CaseConflict("lesson_unavailable")
+        _privacy(guard, "LESSON_VERSION", row.pk)
+        _privacy(guard, "SERIES_VERSION", row.series_version_id)
+        guard.permit(case, case, "READ_LESSON", "LESSON", row.pk, row.sha256)
+        _verified(row.category)
+        _verified(row.series_version)
+        if (
+            row.category.case_id != case.pk
+            or row.series_version.series_id != row.lesson.series_id
+        ):
+            raise cases.CaseConflict("lesson_history_invalid")
+        return {
+            "version_id": str(row.pk),
+            "sha256": row.sha256,
+            "version": row.number,
+            "title": row.title,
+            "series_title": row.series_version.title,
+            "category": row.category.label,
+            "_pin": pin,
+            "_guard": guard,
+        }
+
+
 @mutation_service
 def open_lesson_media(
     *, case_id, lesson_version_id, subject_id, provider, synthetic_fixtures_only=False

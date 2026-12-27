@@ -45,7 +45,8 @@ and independent answer review remain unchanged.
 The logical record is not a serialized wire/schema commitment. A separately
 reviewed source binding and locator representation is needed; an existing
 digital, external, PDF, or time locator must not be repurposed to pretend these
-coordinates are supported. Only the local pure reader has been implemented.
+coordinates are supported. An isolated developer registry/locator candidate now exists (see
+NUMBERED_VERSE_REGISTRY.md); no native supported source kind is implemented.
 
 ## Decision 3: separate source-use decisions, not implied by a technical pass
 
@@ -91,7 +92,8 @@ answer review and publication/delivery boundaries remain unchanged.
 
 ## Status
 
-Local-only technical reader and fabricated unit tests exist; source contract
+Local-only technical reader, isolated offline registry/locator and fabricated
+unit tests exist; source contract
 approval, scientific/rights decisions, production integration and owner 547
 acceptance remain pending. No files, original bytes, license text, actual
 coordinate excerpts, credentials, grants, external requests or publication

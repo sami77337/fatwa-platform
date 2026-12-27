@@ -1,0 +1,37 @@
+{% extends "operational_workspace/base.html" %}
+{% block content %}
+<p><a href="/casework/operations/">العودة إلى مساحة التشغيل</a></p>
+<h2>معاينة دفعة الفتاوى (تجريبية خاصة)</h2>
+<p>لا تُحفظ الحزمة في قاعدة البيانات ولا تُنشر الفتاوى. الفحص الفني ليس اعتمادًا علميًا أو إذنًا باستعمال المصدر. لا تُعرض الملفات الأصلية أو الصور.</p>
+<form method="post" action="/casework/operations/written-archive/" enctype="multipart/form-data">
+{% csrf_token %}
+<p><label for="archive-file">ملف ZIP تجريبي (حتى 192000 بايت)</label>
+<input type="file" name="bundle" id="archive-file" accept=".zip,application/zip" required></p>
+<p><label><input type="checkbox" name="synthetic" value="yes" required> أؤكد أن هذه دفعة اختبار اصطناعية فقط.</label></p>
+<button type="submit">معاينة الدفعة</button>
+</form>
+{% if preview %}
+<section aria-label="نتيجة الفحص">
+<h2>نتيجة المعاينة: تحتاج مراجعة</h2>
+<p>الدفعة <bdi>{{ preview.batch_id }}</bdi> — الفتاوى {{ preview.records|length }} — الصور {{ preview.assets|length }}</p>
+<p>بصمة الحزمة <bdi>{{ preview.package_sha256 }}</bdi></p>
+<details><summary>بصمات المصادر والصور</summary><ul>{% for source in preview.sources %}<li>{{ source.original_name }} — <bdi>{{ source.sha256 }}</bdi></li>{% endfor %}{% for asset in preview.assets %}<li><bdi>{{ asset.id }}</bdi> — {{ asset.width }} × {{ asset.height }} — <bdi>{{ asset.sha256 }}</bdi></li>{% endfor %}</ul></details>
+{% for record in preview.records %}
+<article data-fatwa-id="{{ record.id }}">
+<h3><bdi>{{ record.id }}</bdi> {{ record.title }}</h3>
+<p>التصنيف: {{ record.category|default:"غير محدد" }}</p>
+<h4>السؤال</h4>
+{% for block in record.question %}{% if block.type == "text" %}<pre>
+{{ block.text }}</pre>{% else %}<p data-asset-id="{{ block.asset_id }}">صورة مرفقة: <bdi>{{ block.asset_id }}</bdi> — {{ block.alt|default:"وصف غير متاح" }}</p>{% endif %}{% endfor %}
+<h4>الجواب</h4>
+{% for block in record.answer %}{% if block.type == "text" %}<pre>
+{{ block.text }}</pre>{% else %}<p data-asset-id="{{ block.asset_id }}">صورة مرفقة: <bdi>{{ block.asset_id }}</bdi> — {{ block.alt|default:"وصف غير متاح" }}</p>{% endif %}{% endfor %}
+{% if record.recording %}<p>توقيت التسجيل: {{ record.recording.start_seconds }} ثانية — <bdi>{{ record.recording.url }}</bdi></p>{% endif %}
+<h4>توثيقات مقدمة غير معاينة علميًا</h4>
+{% for citation in record.citations %}<p>{{ citation.source_name }} — {{ citation.source_locator|default:"لا موضع" }} — <bdi>{{ citation.url|default:"لا رابط" }}</bdi></p>{% empty %}<p>لا توثيقات مقدمة</p>{% endfor %}
+{% if record.issues %}<ul>{% for issue in record.issues %}<li><bdi>{{ issue }}</bdi></li>{% endfor %}</ul>{% endif %}
+</article>
+{% endfor %}
+</section>
+{% endif %}
+{% endblock %}

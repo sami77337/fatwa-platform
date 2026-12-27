@@ -38,3 +38,11 @@ their own source-use rights and exact version pins; cross-case/global fatwa
 publication search; external provider proofs. This addition closes only the
 same-case approved-fatwa segment of the relevant owner point, not the whole
 fatwas/lessons/books requirement, and is not Gate B acceptance.
+
+Follow-up candidate: [BOOK_VERSION](BOOK_COLLECTIONS.md) adds the first direct book
+adapter on a separate review branch. The lesson adapter remains unimplemented.
+The current note about missing types above records this document's earlier scope.
+
+The [lesson-version candidate](LESSON_COLLECTIONS.md) follows BOOK_VERSION,
+retaining distinct native READ_LESSON and media rights. It is a review candidate,
+not whole owner point 339 acceptance.
