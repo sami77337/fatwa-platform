@@ -141,6 +141,7 @@ NEW_WORKFLOWS = {
         "ai_gateway_gatewayrun",
         "ai_gateway_gatewayoutcome",
         "ai_gateway_candidatebatch",
+        "ai_gateway_rerankauditentry",
     ),
     "apps.private_media.recovery_support": (),
     "apps.operational_workspace.transcript_recovery_support": (),
@@ -184,6 +185,7 @@ NEW_WORKFLOWS = {
         "written_archive_archiverecord",
         "written_archive_archivereviewevent",
     ),
+    "apps.registered_events.recovery_support": ("registered_events_eventledgerentry",),
 }
 RESTORED_DENIAL_CHECKS = {
     "apps.written_archive.recovery_support": {
@@ -372,7 +374,22 @@ RESTORED_DENIAL_CHECKS = {
         "revoked_coordination_read": 1,
         "expired_current_grant": 1,
     },
+    "apps.registered_events.recovery_support": {
+        "ledger_disabled": 1,
+        "missing_authority": 1,
+        "wrong_owner": 1,
+        "revoked_read": 1,
+        "stale_head": 1,
+        "changed_subscription": 1,
+        "expired_subscription": 1,
+        "newer_current_floor": 1,
+        "changed_ledger_key": 1,
+    },
     "apps.ai_gateway.recovery_support": {
+        "rerank_audit_disabled": 1,
+        "rerank_audit_missing_authority": 1,
+        "rerank_audit_revoked_grant": 1,
+        "rerank_audit_cross_actor": 1,
         "gateway_disabled": 1,
         "task_disabled": 1,
         "missing_gateway_authority": 1,
@@ -1070,6 +1087,27 @@ def require_written_archive_recovery(result):
     )
 
 
+def require_new_ledger_recovery(rerank, events):
+    require(
+        type(rerank) is dict and rerank.get("status") == "PASS"
+        and type(rerank.get("nonempty_tables")) is int
+        and rerank["nonempty_tables"] == 4
+        and rerank.get("original_bytes_preserved") is True
+        and rerank.get("real_provider_quality") == "NOT_EVALUATED",
+        "AI rerank audit recovery positive proof incomplete or changed",
+    )
+    require(
+        type(events) is dict and events.get("status") == "PASS"
+        and type(events.get("nonempty_tables")) is int
+        and events["nonempty_tables"] == 1
+        and all(events.get(key) is True for key in (
+            "exact_event_history_preserved", "receipt_is_not_downstream_work",
+            "restored_rows_are_not_current_grants",
+        )),
+        "Registered-event ledger recovery positive proof incomplete or changed",
+    )
+
+
 def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
     plan = json.loads(PLAN.read_text())
     inventory = plan["source_inventory"]
@@ -1209,10 +1247,10 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
     expected_tables = {*PRIOR_TABLES, *new_tables}
     require(
         len(PRIOR_TABLES) == 22
-        and len(new_tables) == 89
-        and len(expected_tables) == 111
+        and len(new_tables) == 91
+        and len(expected_tables) == 113
         and set(recovery["tables"]) == expected_tables,
-        "Exactly the 111 prior and new recovery tables are required",
+        "Exactly the 113 prior and new recovery tables are required",
     )
     require(
         all(
@@ -1226,7 +1264,7 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
         isinstance(restored_results, dict)
         and set(restored_results) == expected_workflows
         and all(isinstance(value, dict) and value for value in restored_results.values()),
-        "All forty-three fresh-process workflow result records are required",
+        "All forty-four fresh-process workflow result records are required",
     )
     for helper, expected in RESTORED_DENIAL_CHECKS.items():
         result = restored_results[helper]
@@ -1239,6 +1277,8 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
             "Restored current-access denial proof is incomplete or changed",
         )
     require_written_archive_recovery(restored_results["apps.written_archive.recovery_support"])
+    require_new_ledger_recovery(restored_results["apps.ai_gateway.recovery_support"],
+                                restored_results["apps.registered_events.recovery_support"])
     require(
         any(
             ref["table"] == "research_library_libraryblob"

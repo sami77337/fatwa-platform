@@ -205,17 +205,20 @@ Proof artifact:
 Recovery helper: `apps.ai_gateway.recovery_support`.
 
 - Tables: `ai_gateway_gatewayrun`, `ai_gateway_gatewayoutcome`,
-  `ai_gateway_candidatebatch` (all three seeded nonempty).
-- Function: `ai_gateway_history_guard()`.
+  `ai_gateway_candidatebatch`, `ai_gateway_rerankauditentry` (all four seeded nonempty).
+- Functions: `ai_gateway_history_guard()`, `ai_rerank_audit_guard()`.
 - Triggers: `ai_gateway_run_guard`, `ai_gateway_outcome_guard`,
-  `ai_gateway_batch_guard`.
-- Twelve explicit denials: `gateway_disabled`, `task_disabled`,
+  `ai_gateway_batch_guard`, `ai_rerank_audit_entry_guard`.
+- Sixteen explicit denials: `gateway_disabled`, `task_disabled`,
   `missing_gateway_authority`, `missing_identity_directory`, `missing_provider`,
   `killed_provider`, `revoked_source_processing`, `revoked_fragment_processing`,
-  `revoked_source_read`, `revoked_source_cite`, `revoked_case_scope`, `cross_actor`.
+  `revoked_source_read`, `revoked_source_cite`, `revoked_case_scope`, `cross_actor`,
+  `rerank_audit_disabled`, `rerank_audit_missing_authority`,
+  `rerank_audit_revoked_grant`, `rerank_audit_cross_actor`.
 
 The helper validates exact restored table digests, successful and failed attempts,
-original bytes, no provider replay, all twelve denials and a positive read after
+original bytes, metadata-only rerank ledger seals, no provider replay, all sixteen denials
+and a positive read after
 current authority is restored. It returns `positive_reads_after_denial=true` and
 `real_provider_quality=NOT_EVALUATED`.
 
@@ -330,19 +333,50 @@ derivative clearance, actor, source and configuration snapshots are rechecked
 before returning; mutation of any snapshot discards output. The supplied
 source text is synthetic fixture data only.
 
-Audit uses an explicit trusted sink accepting frozen version/provider,
-attempt UUID, context digest, status and rank digest, never source/query
-text or raw output. It accepts ADMITTED before invoking the adapter, and
-a result status before returning. If a final current-rights check revokes the
-result, a subsequent REVOKED event supersedes a provisional result event.
-The audit sink has no supplied durable implementation or retention approval;
-missing/unavailable acceptance fails closed. There is no persistent rank
-derivative or new recovery table. This prototype is not a production
-reranker, semantic quality/duplicate decision or evidence of scholarly
-reliability. Real models, transport, persistent audit infrastructure and
-owner activation have not been approved or implemented.
+### Durable synthetic audit
+
+`FATWA_AI_RERANK_AUDIT_DURABLE_ENABLED` is separately default-off. The
+explicit `DatabaseRerankAudit` sink accepts only the exact synthetic event
+schema and writes the PostgreSQL `RerankAuditEntry` ledger. Its only
+payload is task/schema/model/adapter version metadata, attempt UUID, immutable
+original run FK, exact batch/context/profile digests, fixed status, and a
+rank digest for SUCCEEDED only. The provider configuration key is included
+only in a profile digest, never stored raw, and no query, snippet, source
+text, result IDs, diagnostic or original-answer content is stored.
+
+The ADMITTED row commits only after all source/identity/processing callbacks
+pass, and before the provider is called. There is at most one final status:
+SUCCEEDED, ABSTAINED, OUTPUT_REJECTED, PROVIDER_FAILED, REVOKED or ABORTED.
+A provisional successful final is written inside an outer owned transaction
+and rolls back if any subsequent rights check fails; only a metadata-only
+REVOKED final can then be inserted against the committed admission. An
+unexpected or audit-acceptance failure attempts the fixed ABORTED terminal
+instead. A provider is never called for an uncommitted admission. If the
+process or DB fails before durable finalization, an admission stays
+INCOMPLETE; it is not reported as success and supplies no restart authority.
+There is no automatic retry or operator reconciliation workflow here.
+The SQL trigger rejects unsealed, unknown, mismatched or duplicate phases,
+updates and deletes, and requires the exact original successful batch for
+admission and non-abort/revoke terminal writes. Only the immutable run is an
+FK target: the audit survives legitimate candidate derivative clearance.
+No new ranking derivative, citation, source approval or answer is saved.
+
+The metadata-only audit read boundary separately requires the default-off
+`FATWA_AI_RERANK_AUDIT_READ_ENABLED` flag, current staff case edit permission,
+and an explicit `FATWA_AI_RERANK_AUDIT_READ_AUTHORITY` granting the exact
+attempt/admission/final digest pair to the current actor/epoch. The admission
+row is locked while reading the final state. Current authorization and its
+pure epoch are rechecked after callbacks. Restored rows never restore grants.
+No raw provider key, original run/source ID, source bytes, query or ranking
+is returned, and read permission never implies provider processing. The
+audit read gate can remain independently enabled for review even when the
+reranker is off. No HTTP route or production activation exists.
 
 Verification: dependency-free
-`python -m unittest apps.ai_gateway.test_rerank_contract` and native synthetic
-`manage.py test apps.ai_gateway.test_rerank.RerankServiceTests` under the
-owned PostgreSQL 17/18 runner. No browser or live provider claim.
+`python -m unittest apps.ai_gateway.test_rerank_contract apps.ai_gateway.test_rerank_audit_contract`
+and native synthetic
+`manage.py test apps.ai_gateway.test_rerank.RerankServiceTests apps.ai_gateway.test_rerank_audit.RerankAuditTests apps.ai_gateway.test_recovery.CitationGatewayRecoveryTests`
+under the owned PostgreSQL 17/18 runner. Native tests and full encrypted
+restore are required before integration acceptance. No browser, real model,
+provider quality, production retention/activation or scholarly correctness
+claim.

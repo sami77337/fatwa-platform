@@ -27,6 +27,7 @@ def _configured(provider):
     if (
         os.environ.get("FATWA_PRODUCTION") != "0"
         or getattr(settings, FLAG, False) is not True
+        or provider is None
         or getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None) is not provider
     ):
         raise cases.CaseConflict("numbered_source_unavailable")
@@ -60,6 +61,8 @@ def _project(*, case_id, subject_id, provider, locator, action, synthetic_fixtur
     with synthetic_queue_atomic():
         with scope(case_id=case_id, subject_id=subject_id, provider=provider,
                    synthetic_fixtures_only=True, restricted_case_ids=[case_id]) as guard:
+            if guard.authority is authority:
+                raise cases.CaseConflict("numbered_source_unavailable")
             case, actor = guard.permit(case_id, citation_action, "NUMBERED_VERSE",
                                        locator_digest, locator.edition_digest)
             try:

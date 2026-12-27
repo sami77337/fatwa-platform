@@ -131,6 +131,14 @@ class ContinuationReceiptTests(unittest.TestCase):
         self.recovery["restored_workflow_results"]["apps.written_archive.recovery_support"].update(
             archive_recovery_fields()
         )
+        self.recovery["restored_workflow_results"]["apps.ai_gateway.recovery_support"].update(
+            {"status": "PASS", "nonempty_tables": 4, "original_bytes_preserved": True,
+             "real_provider_quality": "NOT_EVALUATED"}
+        )
+        self.recovery["restored_workflow_results"]["apps.registered_events.recovery_support"].update(
+            {"status": "PASS", "nonempty_tables": 1, "exact_event_history_preserved": True,
+             "receipt_is_not_downstream_work": True, "restored_rows_are_not_current_grants": True}
+        )
         self.recovery_path = Path(".local/qa/functional-continuation/recovery-pg17.json")
         self.json(self.recovery_path, self.recovery)
         # Deliberate temporary verifier inputs; these never leave this fixture
@@ -264,12 +272,12 @@ class ContinuationReceiptTests(unittest.TestCase):
         )
         self.assertEqual(len(result["browser_proofs"]), 55)
         recovery = result["encrypted_recovery_proof"]
-        self.assertEqual(recovery["total_nonempty_tables"], 111)
+        self.assertEqual(recovery["total_nonempty_tables"], 113)
         self.assertEqual(
-            (recovery["prior_nonempty_table_count"], recovery["new_nonempty_table_count"]), (22, 89)
+            (recovery["prior_nonempty_table_count"], recovery["new_nonempty_table_count"]), (22, 91)
         )
-        self.assertEqual(len(recovery["restored_workflow_results"]), 43)
-        self.assertEqual(recovery["fresh_process_denied_reads"], 327)
+        self.assertEqual(len(recovery["restored_workflow_results"]), 44)
+        self.assertEqual(recovery["fresh_process_denied_reads"], 340)
         self.assertEqual(result["completed_additional_original_owner_points"], 107)
         self.assertEqual(result["actual_upload_engine_proof"]["tested_sha"], HEAD)
 
@@ -339,6 +347,8 @@ class ContinuationReceiptTests(unittest.TestCase):
             "written_archive_archivebatch",
             "written_archive_archiverecord",
             "written_archive_archivereviewevent",
+            "ai_gateway_rerankauditentry",
+            "registered_events_eventledgerentry",
         ):
             for operation in ("omit", "replace", "empty"):
                 with self.subTest(name=name, operation=operation):
@@ -351,7 +361,7 @@ class ContinuationReceiptTests(unittest.TestCase):
                             recovery["tables"][name + "_unrelated"] = previous
                     self.json(self.recovery_path, recovery)
                     with self.assertRaisesRegex(
-                        RuntimeError, "111 prior and new|empty prior or new"
+                        RuntimeError, "113 prior and new|empty prior or new"
                     ):
                         self.receipt()
 
@@ -384,13 +394,13 @@ class ContinuationReceiptTests(unittest.TestCase):
                         results[helper]["positive_reads_after_denial"] = False
                     self.json(self.recovery_path, recovery)
                     with self.assertRaisesRegex(
-                        RuntimeError, "forty-three fresh-process|denial proof"
+                        RuntimeError, "forty-four fresh-process|denial proof"
                     ):
                         self.receipt()
         recovery = copy.deepcopy(self.recovery)
         recovery["restored_workflow_results"].pop("apps.public_knowledge.recovery_support")
         self.json(self.recovery_path, recovery)
-        with self.assertRaisesRegex(RuntimeError, "forty-three fresh-process"):
+        with self.assertRaisesRegex(RuntimeError, "forty-four fresh-process"):
             self.receipt()
 
     def test_missing_or_stale_prior_and_new_proofs_cannot_pass_all_55_tests(self):
@@ -469,3 +479,18 @@ class WrittenArchiveRecoveryProofTests(unittest.TestCase):
                      "scientific_approval_created","publication_authorized"):
             with self.subTest(field=name,case="numeric"), self.assertRaisesRegex(RuntimeError, "archive recovery"):
                 receipts.require_written_archive_recovery({**expected,name:int(expected[name])})
+
+class NewLedgerRecoveryProofTests(unittest.TestCase):
+    def test_positive_proofs_cannot_be_replaced_by_nonempty_results(self):
+        rerank = {"status": "PASS", "nonempty_tables": 4,
+                  "original_bytes_preserved": True, "real_provider_quality": "NOT_EVALUATED"}
+        events = {"status": "PASS", "nonempty_tables": 1,
+                  "exact_event_history_preserved": True, "receipt_is_not_downstream_work": True,
+                  "restored_rows_are_not_current_grants": True}
+        receipts.require_new_ledger_recovery(rerank, events)
+        for key in rerank:
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "AI rerank audit recovery"):
+                receipts.require_new_ledger_recovery({k:v for k,v in rerank.items() if k != key}, events)
+        for key in events:
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "Registered-event ledger recovery"):
+                receipts.require_new_ledger_recovery(rerank, {k:v for k,v in events.items() if k != key})

@@ -1,0 +1,126 @@
+"""Owned PostgreSQL native service/trigger/concurrency boundary."""
+from concurrent.futures import ThreadPoolExecutor
+
+from django.db import IntegrityError, close_old_connections, transaction
+from django.test import TransactionTestCase, override_settings
+
+from . import ledger_codec as c, services
+from .models import EventLedgerEntry
+from .test_ledger_support import OWNER, STREAM, acknowledge_bytes, configured, source
+
+
+class LedgerTests(TransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.authority = self.enterContext(configured())
+        self.empty = c.Head(0, "")
+
+    def call(self, command="CAPTURE", expected=None, **kw):
+        return services.execute(
+            owner=OWNER, stream=STREAM, action=command,
+            expected=self.empty if expected is None else expected,
+            synthetic_fixtures_only=True, **kw,
+        )
+
+    def read(self, head):
+        return services.read(owner=OWNER, stream=STREAM, expected=head,
+                             synthetic_fixtures_only=True)
+
+    def test_native_full_receipt_history_and_exact_replay(self):
+        one = self.call(source=source())
+        same = self.call(expected=one.head, source=source())
+        self.assertEqual(one, same)
+        two = self.call("RESERVE", one.head, event_id=one.delivery.event_id)
+        three = self.call("UNKNOWN", two.head, event_id=two.delivery.event_id)
+        raw, signature = acknowledge_bytes(three.delivery)
+        four = self.call("ACK", three.head, event_id=three.delivery.event_id,
+                         ack_raw=raw, ack_signature=signature)
+        self.assertEqual(self.read(four.head), four)
+        self.assertEqual(four.delivery.state, "ACKNOWLEDGED")
+        self.assertFalse(four.delivery.downstream_work_completed)
+        self.assertEqual(EventLedgerEntry.objects.count(), 4)
+        self.assertEqual(self.call("ACK", four.head, event_id=four.delivery.event_id,
+                                   ack_raw=raw, ack_signature=signature), four)
+        self.assertEqual(EventLedgerEntry.objects.count(), 4)
+
+    def test_owner_and_exact_head_are_not_implied_by_event_identity(self):
+        one = self.call(source=source())
+        for owner, head in [("synthetic-other-owner", one.head), (OWNER, self.empty)]:
+            with self.subTest(owner=owner), self.assertRaises(c.LedgerError):
+                services.read(owner=owner, stream=STREAM, expected=head,
+                              synthetic_fixtures_only=True)
+        self.authority.denied.add("READ")
+        with self.assertRaises(c.LedgerError):
+            self.read(one.head)
+        self.authority.denied.clear()
+        self.assertEqual(self.read(one.head), one)
+
+    def test_uncertain_attempt_never_resends_and_stale_cas_does_not_append(self):
+        one = self.call(source=source())
+        two = self.call("RESERVE", one.head, event_id=one.delivery.event_id)
+        with self.assertRaises(c.LedgerError):
+            self.call("RESERVE", one.head, event_id=one.delivery.event_id)
+        three = self.call("UNKNOWN", two.head, event_id=two.delivery.event_id)
+        with self.assertRaises(c.LedgerError):
+            self.call("RESERVE", three.head, event_id=three.delivery.event_id)
+        self.assertEqual(EventLedgerEntry.objects.count(), 3)
+
+    def test_final_authority_revocation_rolls_back_append(self):
+        self.authority.revoke_second = True
+        with self.assertRaises(c.LedgerError):
+            self.call(source=source())
+        self.assertEqual(EventLedgerEntry.objects.count(), 0)
+
+    def test_disabled_missing_authority_and_non_fixture_denied(self):
+        one = self.call(source=source())
+        with override_settings(FATWA_REGISTERED_EVENT_LEDGER_ENABLED=False):
+            with self.assertRaises(c.LedgerError):
+                self.read(one.head)
+        with override_settings(FATWA_REGISTERED_EVENT_LEDGER_AUTHORITY=None):
+            with self.assertRaises(c.LedgerError):
+                self.read(one.head)
+        with self.assertRaises(c.LedgerError):
+            services.read(owner=OWNER, stream=STREAM, expected=one.head,
+                          synthetic_fixtures_only=False)
+
+    def test_native_trigger_rejects_mutation_deletion_and_fabricated_sequence(self):
+        self.call(source=source())
+        entry = EventLedgerEntry.objects.get()
+        for mutation in (
+            lambda: EventLedgerEntry.objects.filter(pk=entry.pk).update(state="ACKNOWLEDGED"),
+            lambda: EventLedgerEntry.objects.filter(pk=entry.pk).delete(),
+            lambda: EventLedgerEntry.objects.create(
+                owner=entry.owner, stream=entry.stream, sequence=4, previous_digest=entry.digest,
+                action=entry.action, event_id=entry.event_id, state=entry.state,
+                payload=entry.payload, payload_sha256=entry.payload_sha256, digest=entry.digest,
+            ),
+        ):
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                mutation()
+        self.assertEqual(EventLedgerEntry.objects.count(), 1)
+
+    def test_concurrent_exact_head_has_one_winner(self):
+        one = self.call(source=source())
+        def reserve():
+            close_old_connections()
+            try:
+                self.call("RESERVE", one.head, event_id=one.delivery.event_id)
+                return True
+            except c.LedgerError:
+                return False
+            finally:
+                close_old_connections()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda _: reserve(), range(2)))
+        self.assertEqual(sorted(results), [False, True])
+        self.assertEqual(EventLedgerEntry.objects.count(), 2)
+
+    def test_current_floor_blocks_stale_backup_prefix(self):
+        one = self.call(source=source())
+        self.authority.floor = c.Head(2, "0"*64)
+        with self.assertRaises(c.LedgerError):
+            self.read(one.head)
+        with self.assertRaises(c.LedgerError):
+            self.call("RESERVE", one.head, event_id=one.delivery.event_id)
+        self.authority.floor = one.head
+        self.assertEqual(self.read(one.head), one)
