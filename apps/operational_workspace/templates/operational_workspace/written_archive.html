@@ -2,7 +2,7 @@
 {% block content %}
 <p><a href="/casework/operations/">العودة إلى مساحة التشغيل</a></p>
 <h2>معاينة دفعة الفتاوى (تجريبية خاصة)</h2>
-<p>لا تُحفظ الحزمة في قاعدة البيانات ولا تُنشر الفتاوى. الفحص الفني ليس اعتمادًا علميًا أو إذنًا باستعمال المصدر. لا تُعرض الملفات الأصلية أو الصور.</p>
+<p>المعاينة لا تحفظ الحزمة في قاعدة البيانات ولا تنشر الفتاوى. الفحص الفني ليس اعتمادًا علميًا أو إذنًا باستعمال المصدر. لا تُعرض الملفات الأصلية أو الصور.</p>
 <form method="post" action="/casework/operations/written-archive/" enctype="multipart/form-data">
 {% csrf_token %}
 <p><label for="archive-file">ملف ZIP تجريبي (حتى 192000 بايت)</label>
@@ -10,13 +10,58 @@
 <p><label><input type="checkbox" name="synthetic" value="yes" required> أؤكد أن هذه دفعة اختبار اصطناعية فقط.</label></p>
 <button type="submit">معاينة الدفعة</button>
 </form>
+{% if storage_enabled %}
+<section>
+<h2>حفظ وقراءة الأرشيف التجريبي</h2>
+<p>الحفظ اختياري ومستقل عن المعاينة. استخدم نفس الملف وبصمته الظاهرة في المعاينة. تُحفظ البايتات الأصلية داخل الأرشيف الخاص، دون إنشاء قضية أو اعتماد أو نشر. لا تتاح تنزيلات الملف أو الصور.</p>
+<form method="post" action="/casework/operations/written-archive/" enctype="multipart/form-data">
+{% csrf_token %}
+<input type="hidden" name="action" value="store">
+<p><label>حيز الأرشيف <input name="namespace" maxlength="80" required></label></p>
+<p><label>ملف ZIP نفسه <input type="file" name="bundle" accept=".zip,application/zip" required></label></p>
+<p><label>البصمة المتوقعة SHA-256 <input name="expected_digest" minlength="64" maxlength="64" pattern="[a-f0-9]{64}" value="{{ preview.package_sha256 }}" required></label></p>
+<p><label><input type="checkbox" name="synthetic" value="yes" required> أؤكد أن هذه دفعة اختبار اصطناعية فقط.</label></p>
+<p><label><input type="checkbox" name="confirm" value="yes" required> أؤكد حفظ هذا الملف الأصلي في الأرشيف الخاص.</label></p>
+<button type="submit">حفظ الدفعة</button>
+</form>
+<form method="post" action="/casework/operations/written-archive/">
+{% csrf_token %}
+<input type="hidden" name="action" value="read_batch"><input type="hidden" name="synthetic" value="yes">
+<p><label>حيز الأرشيف <input name="namespace" maxlength="80" required></label></p>
+<p><label>معرف الدفعة <input name="producer_batch_id" maxlength="80" required></label></p>
+<button type="submit">قراءة الدفعة المحددة</button>
+</form>
+<form method="post" action="/casework/operations/written-archive/">
+{% csrf_token %}
+<input type="hidden" name="action" value="read_record"><input type="hidden" name="synthetic" value="yes">
+<p><label>حيز الأرشيف <input name="namespace" maxlength="80" required></label></p>
+<p><label>معرف الفتوى <input name="source_row_id" maxlength="80" required></label></p>
+<button type="submit">قراءة الفتوى المحددة</button>
+</form>
+</section>
+{% endif %}
+{% if staged_receipt %}
+<section>
+<h2>إيصال الأرشيف: يحتاج مراجعة</h2>
+<p>الحيز <bdi>{{ staged_receipt.namespace }}</bdi> — الدفعة <bdi>{{ staged_receipt.producer_batch_id }}</bdi> — عدد السجلات {{ staged_receipt.record_count }}</p>
+<p>بصمة الحزمة <bdi>{{ staged_receipt.raw_sha256 }}</bdi></p>
+<p>بصمة الإيصال <bdi>{{ staged_receipt.receipt_digest }}</bdi></p>
+<p>لا اعتماد علمي، لا إذن باستعمال المصدر، لا نشر.</p>
+</section>
+{% endif %}
+{% if stored_record %}
+<h2>الفتوى المحددة: تحتاج مراجعة</h2>
+<p>الحيز <bdi>{{ stored_record.namespace }}</bdi> — بصمة السجل <bdi>{{ stored_record.record_sha256 }}</bdi></p>
+{% endif %}
 {% if preview %}
 <section aria-label="نتيجة الفحص">
 <h2>نتيجة المعاينة: تحتاج مراجعة</h2>
 <p>الدفعة <bdi>{{ preview.batch_id }}</bdi> — الفتاوى {{ preview.records|length }} — الصور {{ preview.assets|length }}</p>
 <p>بصمة الحزمة <bdi>{{ preview.package_sha256 }}</bdi></p>
 <details><summary>بصمات المصادر والصور</summary><ul>{% for source in preview.sources %}<li>{{ source.original_name }} — <bdi>{{ source.sha256 }}</bdi></li>{% endfor %}{% for asset in preview.assets %}<li><bdi>{{ asset.id }}</bdi> — {{ asset.width }} × {{ asset.height }} — <bdi>{{ asset.sha256 }}</bdi></li>{% endfor %}</ul></details>
-{% for record in preview.records %}
+</section>
+{% endif %}
+{% for record in records %}
 <article data-fatwa-id="{{ record.id }}">
 <h3><bdi>{{ record.id }}</bdi> {{ record.title }}</h3>
 <p>التصنيف: {{ record.category|default:"غير محدد" }}</p>
@@ -32,6 +77,4 @@
 {% if record.issues %}<ul>{% for issue in record.issues %}<li><bdi>{{ issue }}</bdi></li>{% endfor %}</ul>{% endif %}
 </article>
 {% endfor %}
-</section>
-{% endif %}
 {% endblock %}
