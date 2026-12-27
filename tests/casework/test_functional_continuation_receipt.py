@@ -128,6 +128,9 @@ class ContinuationReceiptTests(unittest.TestCase):
                 "denied_read_count": sum(checks.values()),
                 "positive_reads_after_denial": True,
             }
+        self.recovery["restored_workflow_results"]["apps.written_archive.recovery_support"].update(
+            archive_recovery_fields()
+        )
         self.recovery_path = Path(".local/qa/functional-continuation/recovery-pg17.json")
         self.json(self.recovery_path, self.recovery)
         # Deliberate temporary verifier inputs; these never leave this fixture
@@ -261,12 +264,12 @@ class ContinuationReceiptTests(unittest.TestCase):
         )
         self.assertEqual(len(result["browser_proofs"]), 55)
         recovery = result["encrypted_recovery_proof"]
-        self.assertEqual(recovery["total_nonempty_tables"], 108)
+        self.assertEqual(recovery["total_nonempty_tables"], 110)
         self.assertEqual(
-            (recovery["prior_nonempty_table_count"], recovery["new_nonempty_table_count"]), (22, 86)
+            (recovery["prior_nonempty_table_count"], recovery["new_nonempty_table_count"]), (22, 88)
         )
-        self.assertEqual(len(recovery["restored_workflow_results"]), 42)
-        self.assertEqual(recovery["fresh_process_denied_reads"], 319)
+        self.assertEqual(len(recovery["restored_workflow_results"]), 43)
+        self.assertEqual(recovery["fresh_process_denied_reads"], 325)
         self.assertEqual(result["completed_additional_original_owner_points"], 107)
         self.assertEqual(result["actual_upload_engine_proof"]["tested_sha"], HEAD)
 
@@ -333,6 +336,8 @@ class ContinuationReceiptTests(unittest.TestCase):
             "composite_delivery_compositeretry",
             "arabic_search_eval_canonicalbenchmarkrun",
             "arabic_search_eval_canonicalbenchmarkdecision",
+            "written_archive_archivebatch",
+            "written_archive_archiverecord",
         ):
             for operation in ("omit", "replace", "empty"):
                 with self.subTest(name=name, operation=operation):
@@ -345,15 +350,18 @@ class ContinuationReceiptTests(unittest.TestCase):
                             recovery["tables"][name + "_unrelated"] = previous
                     self.json(self.recovery_path, recovery)
                     with self.assertRaisesRegex(
-                        RuntimeError, "108 prior and new|empty prior or new"
+                        RuntimeError, "110 prior and new|empty prior or new"
                     ):
                         self.receipt()
 
     def test_prior_workflow_must_have_its_fresh_reader_receipt(self):
-        self.recovery["additional_workflows"].remove("apps.public_knowledge.recovery_support")
-        self.json(self.recovery_path, self.recovery)
-        with self.assertRaisesRegex(RuntimeError, "prior or new workflow"):
-            self.receipt()
+        for name in ("apps.public_knowledge.recovery_support", "apps.written_archive.recovery_support"):
+            with self.subTest(name=name):
+                recovery = copy.deepcopy(self.recovery)
+                recovery["additional_workflows"].remove(name)
+                self.json(self.recovery_path, recovery)
+                with self.assertRaisesRegex(RuntimeError, "prior or new workflow"):
+                    self.receipt()
 
     def test_missing_or_changed_fresh_process_denial_proof_cannot_pass(self):
         for helper in receipts.RESTORED_DENIAL_CHECKS:
@@ -375,13 +383,13 @@ class ContinuationReceiptTests(unittest.TestCase):
                         results[helper]["positive_reads_after_denial"] = False
                     self.json(self.recovery_path, recovery)
                     with self.assertRaisesRegex(
-                        RuntimeError, "forty-two fresh-process|denial proof"
+                        RuntimeError, "forty-three fresh-process|denial proof"
                     ):
                         self.receipt()
         recovery = copy.deepcopy(self.recovery)
         recovery["restored_workflow_results"].pop("apps.public_knowledge.recovery_support")
         self.json(self.recovery_path, recovery)
-        with self.assertRaisesRegex(RuntimeError, "forty-two fresh-process"):
+        with self.assertRaisesRegex(RuntimeError, "forty-three fresh-process"):
             self.receipt()
 
     def test_missing_or_stale_prior_and_new_proofs_cannot_pass_all_55_tests(self):
@@ -427,3 +435,35 @@ class ContinuationReceiptTests(unittest.TestCase):
         self.assertEqual(result["completed_additional_original_owner_points"], 0)
         self.assertEqual(result["protected_browser_tests"], 0)
         self.assertEqual(result["browser_proofs"], [])
+
+
+def archive_recovery_fields():
+    # Deliberate verifier fixture only, not a native recovery receipt.
+    return {
+        "status": "PASS",
+        "nonempty_tables": 2,
+        "archive_exact_bytes_preserved": True,
+        "ordered_records_preserved": True,
+        "restored_rows_are_not_current_grants": True,
+        "source_rights_verified": False,
+        "scientific_approval_created": False,
+        "publication_authorized": False,
+    }
+
+
+class WrittenArchiveRecoveryProofTests(unittest.TestCase):
+    def test_independent_archive_proof_requires_every_exact_positive_and_denied_claim(self):
+        expected = archive_recovery_fields()
+        receipts.require_written_archive_recovery(expected)
+        for name, value in expected.items():
+            with self.subTest(field=name, case="missing"), self.assertRaisesRegex(RuntimeError, "archive recovery"):
+                receipts.require_written_archive_recovery({k:v for k,v in expected.items() if k!=name})
+            bad = (not value) if type(value) is bool else None
+            with self.subTest(field=name,case="changed"), self.assertRaisesRegex(RuntimeError, "archive recovery"):
+                receipts.require_written_archive_recovery({**expected,name:bad})
+        # bool/int substitutions compare equal in Python but are not proof.
+        for name in ("archive_exact_bytes_preserved","ordered_records_preserved",
+                     "restored_rows_are_not_current_grants","source_rights_verified",
+                     "scientific_approval_created","publication_authorized"):
+            with self.subTest(field=name,case="numeric"), self.assertRaisesRegex(RuntimeError, "archive recovery"):
+                receipts.require_written_archive_recovery({**expected,name:int(expected[name])})

@@ -1048,6 +1048,25 @@ def browser_proof(journey, *, started, log_pin, family):
     return {**common, **record, "evidence_kind": "json_and_execution_log", "artifacts": artifacts}
 
 
+def require_written_archive_recovery(result):
+    # Additional archive tables need their own exact-byte and no-authority
+    # positive proof. A generic nonempty reader result cannot stand in for it.
+    require(
+        type(result) is dict
+        and result.get("status") == "PASS"
+        and type(result.get("nonempty_tables")) is int
+        and result["nonempty_tables"] == 2
+        and all(result.get(key) is True for key in (
+            "archive_exact_bytes_preserved", "ordered_records_preserved",
+            "restored_rows_are_not_current_grants",
+        ))
+        and all(result.get(key) is False for key in (
+            "source_rights_verified", "scientific_approval_created", "publication_authorized",
+        )),
+        "Written archive recovery positive proof incomplete or changed",
+    )
+
+
 def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
     plan = json.loads(PLAN.read_text())
     inventory = plan["source_inventory"]
@@ -1216,6 +1235,7 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
             and result.get("positive_reads_after_denial") is True,
             "Restored current-access denial proof is incomplete or changed",
         )
+    require_written_archive_recovery(restored_results["apps.written_archive.recovery_support"])
     require(
         any(
             ref["table"] == "research_library_libraryblob"
