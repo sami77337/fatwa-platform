@@ -264,12 +264,12 @@ class ContinuationReceiptTests(unittest.TestCase):
         )
         self.assertEqual(len(result["browser_proofs"]), 55)
         recovery = result["encrypted_recovery_proof"]
-        self.assertEqual(recovery["total_nonempty_tables"], 110)
+        self.assertEqual(recovery["total_nonempty_tables"], 111)
         self.assertEqual(
-            (recovery["prior_nonempty_table_count"], recovery["new_nonempty_table_count"]), (22, 88)
+            (recovery["prior_nonempty_table_count"], recovery["new_nonempty_table_count"]), (22, 89)
         )
         self.assertEqual(len(recovery["restored_workflow_results"]), 43)
-        self.assertEqual(recovery["fresh_process_denied_reads"], 325)
+        self.assertEqual(recovery["fresh_process_denied_reads"], 327)
         self.assertEqual(result["completed_additional_original_owner_points"], 107)
         self.assertEqual(result["actual_upload_engine_proof"]["tested_sha"], HEAD)
 
@@ -338,6 +338,7 @@ class ContinuationReceiptTests(unittest.TestCase):
             "arabic_search_eval_canonicalbenchmarkdecision",
             "written_archive_archivebatch",
             "written_archive_archiverecord",
+            "written_archive_archivereviewevent",
         ):
             for operation in ("omit", "replace", "empty"):
                 with self.subTest(name=name, operation=operation):
@@ -350,7 +351,7 @@ class ContinuationReceiptTests(unittest.TestCase):
                             recovery["tables"][name + "_unrelated"] = previous
                     self.json(self.recovery_path, recovery)
                     with self.assertRaisesRegex(
-                        RuntimeError, "110 prior and new|empty prior or new"
+                        RuntimeError, "111 prior and new|empty prior or new"
                     ):
                         self.receipt()
 
@@ -441,9 +442,10 @@ def archive_recovery_fields():
     # Deliberate verifier fixture only, not a native recovery receipt.
     return {
         "status": "PASS",
-        "nonempty_tables": 2,
+        "nonempty_tables": 3,
         "archive_exact_bytes_preserved": True,
         "ordered_records_preserved": True,
+        "review_event_chain_preserved": True,
         "restored_rows_are_not_current_grants": True,
         "source_rights_verified": False,
         "scientific_approval_created": False,
@@ -462,7 +464,7 @@ class WrittenArchiveRecoveryProofTests(unittest.TestCase):
             with self.subTest(field=name,case="changed"), self.assertRaisesRegex(RuntimeError, "archive recovery"):
                 receipts.require_written_archive_recovery({**expected,name:bad})
         # bool/int substitutions compare equal in Python but are not proof.
-        for name in ("archive_exact_bytes_preserved","ordered_records_preserved",
+        for name in ("archive_exact_bytes_preserved","ordered_records_preserved","review_event_chain_preserved",
                      "restored_rows_are_not_current_grants","source_rights_verified",
                      "scientific_approval_created","publication_authorized"):
             with self.subTest(field=name,case="numeric"), self.assertRaisesRegex(RuntimeError, "archive recovery"):

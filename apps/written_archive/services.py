@@ -1,8 +1,8 @@
 """Owned PostgreSQL synthetic archive storage, private and case-independent.
 
-The service exposes no HTTP route, source-byte reader, or scientific/public
-transition. A future HTTP caller must supply its own current request-bound
-operational directory and keep final response pins in the native boundary.
+No source-byte reader or scientific/public transition. Native callers supply
+an actual current request-bound operational directory; exact pure authority and
+scanner pins are retained through final response middleware.
 """
 import json
 import os
@@ -59,7 +59,7 @@ def policy():
 class Scope:
     """Exact, independent grants; direct trusted owned fixture calls only."""
 
-    def __init__(self, provider, subject_id, synthetic_fixtures_only):
+    def __init__(self, provider, subject_id, synthetic_fixtures_only, request_pins=None):
         cases._guard(synthetic_fixtures_only)
         require_admission()
         self.policy = policy()
@@ -76,10 +76,15 @@ class Scope:
         self.actor_pin = identity.pin(self.actor)
         self.deadline = self.actor.valid_until
         self.calls = []
+        self.request_pins = request_pins
+        if request_pins is not None and (not sessions.enabled() or not callable(request_pins)):
+            deny()
         self.pins()
 
     def pins(self):
         require_admission()
+        if self.request_pins is not None:
+            self.request_pins()
         current = policy()
         if (
             current[0] is not self.policy[0] or current[1] != self.policy[1]
@@ -145,6 +150,7 @@ def _scan(raw, scope):
     if connection.in_atomic_block:
         deny()  # no external scanner or waiting under a database transaction
     selected = _scanner_selected()
+    scope.scanner_selection = selected
 
     def check():
         scope.check()
@@ -159,6 +165,29 @@ def _scan(raw, scope):
                        allow_synthetic=selected[5], check=check, blocked=blocked)
     except ArchiveError:
         deny()
+
+
+def _retain_response(scope, receipt):
+    # The native transport retains only pure revision/session/scanner pins,
+    # after all grant callbacks and through the outer session middleware.
+    if not sessions.enabled():
+        return
+
+    def final():
+        try:
+            scope.pins()
+            if _scanner_selected() != scope.scanner_selection:
+                deny()
+            receipt.pins()
+            if _scanner_selected() != scope.scanner_selection:
+                deny()
+            scope.pins()
+        except ArchiveError:
+            deny()
+
+    final()
+    sessions.retain_final_guard(final, failure=cases.CaseConflict,
+                                code="written_archive_response_unavailable")
 
 
 def _scan_evidence(receipt):
@@ -253,8 +282,8 @@ def _summary(batch):
 
 
 @mutation_service
-def stage(*, namespace, raw, provider, subject_id, synthetic_fixtures_only=False):
-    scope = Scope(provider, subject_id, synthetic_fixtures_only)
+def stage(*, namespace, raw, provider, subject_id, synthetic_fixtures_only=False, request_pins=None):
+    scope = Scope(provider, subject_id, synthetic_fixtures_only, request_pins)
     namespace = _namespace(namespace)
     resource = _resource(namespace, raw)
     scope.permit("SCAN_STAGE", resource)
@@ -287,6 +316,7 @@ def stage(*, namespace, raw, provider, subject_id, synthetic_fixtures_only=False
                 _check_receipt(receipt)
                 if _fingerprint() != expected:
                     deny()
+                _retain_response(scope, receipt)
                 return _summary(old)
             if ArchiveBatch.objects.count() >= contract.MAX_BATCHES:
                 deny()
@@ -323,6 +353,7 @@ def stage(*, namespace, raw, provider, subject_id, synthetic_fixtures_only=False
             _check_receipt(receipt)
             if _fingerprint() != expected:
                 deny()
+            _retain_response(scope, receipt)
             return _summary(batch)
     except IntegrityError:
         deny()
@@ -370,12 +401,13 @@ def _project(scope, namespace, batch, row=None):
         deny()
     _verify(fresh, preview, receipt)
     scope.pins()
+    _retain_response(scope, receipt)
     return result
 
 
 @mutation_service
-def read_batch(*, namespace, producer_batch_id, provider, subject_id, synthetic_fixtures_only=False):
-    scope = Scope(provider, subject_id, synthetic_fixtures_only)
+def read_batch(*, namespace, producer_batch_id, provider, subject_id, synthetic_fixtures_only=False, request_pins=None):
+    scope = Scope(provider, subject_id, synthetic_fixtures_only, request_pins)
     namespace, producer_batch_id = _namespace(namespace), _identifier(producer_batch_id)
     scope.permit("READ_INDEX", {"namespace": namespace, "producer_batch_id": producer_batch_id})
     batch = ArchiveBatch.objects.filter(namespace=namespace, producer_batch_id=producer_batch_id).first()
@@ -383,8 +415,8 @@ def read_batch(*, namespace, producer_batch_id, provider, subject_id, synthetic_
 
 
 @mutation_service
-def read_record(*, namespace, source_row_id, provider, subject_id, synthetic_fixtures_only=False):
-    scope = Scope(provider, subject_id, synthetic_fixtures_only)
+def read_record(*, namespace, source_row_id, provider, subject_id, synthetic_fixtures_only=False, request_pins=None):
+    scope = Scope(provider, subject_id, synthetic_fixtures_only, request_pins)
     namespace, source_row_id = _namespace(namespace), _identifier(source_row_id)
     scope.permit("READ_INDEX", {"namespace": namespace, "source_row_id": source_row_id})
     row = ArchiveRecord.objects.select_related("batch").filter(

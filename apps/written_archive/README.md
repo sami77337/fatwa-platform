@@ -89,3 +89,22 @@ Verification:
 Repeat on PG18, then the existing aggregate native functional and encrypted restore
 campaign. No production configuration, deployment or real source ingestion is
 included by this candidate.
+
+### Technical/editorial observation service (synthetic development only)
+
+`review.append_review` and `review.read_history` are service-only operations.
+Both require the already current store/read/scan grants, a freshly rescanned exact
+record, and a separate configured `ArchiveReviewAuthority` with explicit
+`APPEND_REVIEW` or `READ_REVIEW_HISTORY` grants. Settings
+`FATWA_WRITTEN_ARCHIVE_REVIEW_ENABLED=True` and
+`FATWA_WRITTEN_ARCHIVE_REVIEW_AUTHORITY` must be provided; absent defaults deny.
+Appender must be a different subject from the original uploader. The caller
+supplies namespace, producer batch ID, source row ID, exact receipt/record digest
+and, to append, the previous event digest (empty for initial event). Events are
+immutable and bounded to eight per record; stale concurrent append is rejected.
+
+The only observations are TECHNICAL or EDITORIAL, ISSUE_NOTED or NO_ISSUE_NOTED.
+No free-form ruling or edited text is accepted. A recorded observation does not
+change REVIEW_REQUIRED, verify source rights, approve scholarship, publish
+anything, or create a live Case. Restored events are historical evidence, not
+current access or review grants. No route or production activation is included.
