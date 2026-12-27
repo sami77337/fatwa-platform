@@ -127,6 +127,9 @@ def open_in_context(context, *, case_id, generation_id, document_id, value, mode
     opened = services.open_in_context(
         context, case_id=case_id, generation_id=generation_id, document_id=document_id
     )
+    # OPEN/READ does not authorize SEARCH on a classified child. Bind
+    # the exact source under SEARCH independently before matching or spans.
+    context.require_search_source(case, opened["pin"])
     # Recheck real engine membership against this exact current document. A
     # signed query or stale browser page cannot fabricate a matching source.
     rows = services._queryset([opened["document_id"]], value, mode)

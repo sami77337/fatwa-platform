@@ -211,6 +211,50 @@ class SearchPrivacyTests(ExactGrants, SearchFixture, TransactionTestCase):
             )["text"],
         )
 
+    def test_plain_match_open_requires_exact_source_search_before_matching(self):
+        from apps.canonical_search import matches
+
+        self.admit("CASE", self.receipt["case_id"], "READ", "SEARCH")
+        self.admit("ANSWER", self.answer_id, "READ")
+        key = self.admit("ANSWER", self.answer_id, "SEARCH")[0]
+        selected = self.search("الزكاة", kind="ANSWER")["results"][0]
+        args = dict(
+            **self.common, generation_id=selected["generation_id"],
+            document_id=selected["document_id"],
+        )
+        self.assertIn("جواب خاص", matches.open_match(**args, value="الزكاة")["text"])
+        del self.privacy.grants[key]
+        # Ordinary source READ is independent; match membership is not.
+        self.assertIn("جواب خاص", search.open_source(**args)["text"])
+        with (
+            patch.object(search, "_queryset", side_effect=AssertionError("denied source queried")),
+            patch.object(matches, "project", side_effect=AssertionError("denied source highlighted")),
+            self.assertRaises(cases.CaseConflict),
+        ):
+            matches.open_match(**args, value="الزكاة")
+
+    def test_plain_match_open_late_source_search_revocation_discards_spans(self):
+        from apps.canonical_search import matches
+
+        self.admit("CASE", self.receipt["case_id"], "READ", "SEARCH")
+        self.admit("ANSWER", self.answer_id, "READ")
+        key = self.admit("ANSWER", self.answer_id, "SEARCH")[0]
+        selected = self.search("الزكاة", kind="ANSWER")["results"][0]
+        args = dict(
+            **self.common, generation_id=selected["generation_id"],
+            document_id=selected["document_id"],
+        )
+        original = matches.project
+
+        def revoke(*a, **kw):
+            result = original(*a, **kw)
+            del self.privacy.grants[key]
+            return result
+
+        with patch.object(matches, "project", side_effect=revoke), self.assertRaises(cases.CaseConflict):
+            matches.open_match(**args, value="الزكاة")
+        self.assertIn("جواب خاص", search.open_source(**args)["text"])
+
     @override_settings(FATWA_CASE_ORGANIZATION_ENABLED=True)
     def test_organization_filter_open_requires_exact_source_search_before_metadata(self):
         from apps.case_organization import services as organization

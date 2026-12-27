@@ -135,6 +135,36 @@ class ConnectedJourneyTests(TransactionTestCase):
             Case.objects.get().answers.order_by("revision").first().text, "نص بشري أول"
         )
 
+    def test_native_text_only_draft_cannot_silently_drop_multipart_manifest(self):
+        media.save_multipart_answer(
+            **self.common, text="نص بشري مع مرفق",
+            files=[dict(raw=b"synthetic retained", filename="answer.txt", media_type="text/plain")],
+            expected_revision=1, expected_evidence_version=1,
+        )
+        page = self.open()
+        case = Case.objects.get(pk=self.receipt["case_id"])
+        before = media.staff_snapshot(**self.common)["latest_package"]
+        original_revisions = list(case.answers.values_list("pk", "revision", "text"))
+        original_events = CaseEvent.objects.count()
+        fields = {
+            "action": "draft", "case_ref": self.receipt["public_ref"],
+            "revision": str(case.revision), "evidence_version": str(case.evidence_version),
+            "text": "نص مرسل دون اختيار الأجزاء السابقة",
+        }
+        for enabled in (True, False):
+            with self.subTest(media_enabled=enabled), override_settings(FATWA_ANSWER_MEDIA_ENABLED=enabled):
+                refused = post(self.client, "/casework/staff/", fields, page)
+                self.assertEqual(refused.status_code, 409, refused.content)
+                self.assertIn("no-store", refused["Cache-Control"])
+                case.refresh_from_db()
+                self.assertEqual(list(case.answers.values_list("pk", "revision", "text")), original_revisions)
+                self.assertEqual(case.answer_revision, 1)
+                self.assertEqual(case.revision, int(fields["revision"]))
+                self.assertEqual(CaseEvent.objects.count(), original_events)
+        after = media.staff_snapshot(**self.common)["latest_package"]
+        self.assertEqual(after["sha256"], before["sha256"])
+        self.assertEqual(after["parts"], before["parts"])
+
     def test_server_authorized_publication_and_knowledge_context_cannot_be_overridden(self):
         for action, attribute in (
             ("pub_read", "publication_authorized_case_ref"),

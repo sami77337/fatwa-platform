@@ -234,6 +234,29 @@ def _inspect_case(case, actor, common, report_policy):
             else:
                 checks.append(_check(code, title, "NOT_CHECKED", "الفاحص غير متاح في هذه البيئة."))
         checks.append(_reports(case, common, report_policy))
+    else:
+        # A failed prerequisite means the dependent checks did not run.
+        # Keep the incomplete count honest without accessing their inputs.
+        detail = "لم يبدأ هذا الفحص لتعذر اجتياز الفحص الأساسي."
+        for code, title in (
+            ("attribution", "نسبة الحفظ والاعتماد إلى صاحب الإجراء"),
+            ("attachments", "ملفات الوقائع المطلوبة"),
+            ("answer_files", "أجزاء أحدث جواب وملفاته"),
+            ("references", "مصادر أحدث جواب ومواضعه الدقيقة"),
+        ):
+            checks.append(_check(code, title, "NOT_CHECKED", detail))
+        reports_enabled = (
+            apps.is_installed("apps.content_reports")
+            and getattr(settings, "FATWA_CONTENT_REPORTS_ENABLED", False) is True
+        )
+        checks.append(
+            _check(
+                "reports",
+                "بلاغات تنتظر مراجعة",
+                "NOT_CHECKED" if reports_enabled else "NOT_APPLICABLE",
+                detail if reports_enabled else "مسار البلاغات غير مفعّل هنا.",
+            )
+        )
     return {
         "public_ref": case.public_ref,
         "revision": case.revision,
