@@ -1,0 +1,92 @@
+# Public dataset release candidate manifest — synthetic verifier
+
+**NOT_DEPLOYED / Gate B NOT_PASSED / Gates C,D,E HOLD / OWNER ACCEPTANCE HOLD.**
+
+Owner 369, 372 / SPEC-U13-021 distinguishes a public dataset release (version,
+date, scope, fields, provenance and distribution basis) from an existing
+private export or a public read API. The source requirement also calls for
+authorized licensing, correction and withdrawal history; copies distributed
+outside the platform cannot be forcibly recalled.
+
+Based on exact draft integration head
+`68ad7407a5609571fc95bbdccb09bcbad70887d3`, inspected:
+- `apps/material_api/README.md`: current GET/HEAD material metadata and
+  downloadable versions, not a public dataset distribution grant.
+- `apps/selected_exports/README.md` and `serialization.py`: independently
+  authorized private selection, export and ZIP integrity, not a public dataset.
+- `apps/source_rights/services.py`: READ/CITE/RELATE/PREVIEW_METADATA
+  represent separate uses, not authorization to redistribute original files.
+- Pinned original SPEC-U13-021 in
+  `docs/product/v12_scope_evidence/specifications.json` (acceptance HOLD).
+
+An earlier external proposal was reported on a separate device, but its bytes
+were not available to this isolated implementation. No claim of reading or
+implementing that external proposal is made.
+
+## Executable scope
+
+The standalone verifier is off unless both `enabled=True` and
+`synthetic=True` are passed explicitly. It creates no release, export,
+publication, signed grant, HTTP response, user or source-rights row. No live
+data, private files, provider credentials, network, or archive extraction.
+
+The manifest is canonical UTF-8 JSON with one exact versioned schema:
+- Synthetic opaque dataset identity and sequential release version; declared
+  release date and exact previous manifest identity.
+- Synthetic bounded scope description, explicit ordered unique field aliases,
+  license identity and exact license terms SHA-256 (not a license invented or
+  attributed by the verifier).
+- Ordered items, each with exact source identity, source version number and
+  source digest, and explicit ordered file paths.
+- Ordered unique safe paths, exact sizes and SHA-256s. Every file is owned by
+  exactly one declared item and every item lists its actual file scope.
+
+Bounds: 20 items / 40 files / 8 MiB total / 128 KiB manifest. This validator
+accepts bytes in memory, not filesystem paths or ZIP members. It checks bytes
+and the declared field-scope metadata; it is not a parser or privacy redactor
+of arbitrary file payloads. Data format schemas and content/privacy validation
+remain required before any actual public release.
+
+The release review must be an independent currently authorized human decision
+bound to the **exact manifest digest**, dataset, version, distinct author and
+reviewer, review revision and expiry. Each item must independently have a
+current exact source version/public availability plus explicit redistribution
+of metadata and precisely identified file pins, exact license identity/terms,
+current revision and expiry. Current publication, download, public API access,
+READ, CITE and EXPORT cannot substitute for that record. Prior release
+approval/redistribution does not carry to a changed manifest/version.
+
+The server-owned authority snapshots must expose a shared current projection
+epoch covering identity/review revocation, exact source and rights pins,
+licensing, expiry and all item checks. First and final read equality plus final
+epoch catches late or cross-callback changes if the authority implements its
+contract. The caller must use current authoritative time and retain the
+transaction/lock through any future serialization/persistence: static epoch
+values, external unversioned providers, or caller assertions are not eligible
+real adapters. A pure test epoch is not production authority evidence.
+The byte mapping is checked again after the callbacks.
+
+For version 2+, the verifier requires the exact immediately previous retained
+manifest identity for the same dataset and a non-regressing date. The trusted
+current predecessor must come from a protected persistent head: a freely
+constructed or stale Python object is not durable historical proof. The
+verification receipt carries only identity, version/date and bounded counts,
+and `published` is always false. It cannot grant source access or publication.
+
+## Remaining work
+
+A real implementation must add independent human registration/approval and
+release rights review against actual canonical public source versions and
+payload schemas; immutable release/correction/withdrawal history; atomic
+version/head CAS, source and grant snapshot transactions, private staging and
+durable release receipts; bounded safe packaging, no-secret/content checks,
+release/revocation/download behavior, and PostgreSQL/native/restore tests.
+No license/source rights, public sharing, release decision or recall promise is
+inferred. This verifier confers **no owner-row acceptance credit**.
+
+Pure tests:
+```sh
+python -m unittest -v tests.public_dataset_release.test_verifier
+```
+Tests exercise only synthetic objects and byte mappings, not Django, PostgreSQL,
+native UI, publication, external source rights, or encrypted recovery.

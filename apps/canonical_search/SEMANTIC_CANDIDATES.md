@@ -16,9 +16,10 @@ Server-owned settings, all absent/default off:
 
 The existing FATWA_PRODUCTION=0, explicit synthetic-fixtures acknowledgement,
 canonical search enablement/authority, owned PostgreSQL/recovery boundary and
-configured identity provider remain mandatory. The adapter has no concrete
-model/remote provider, download, network API, persisted embedding store, or
-migration. Configuration **does not** itself prove a model/index is authentic.
+configured identity provider remain mandatory. The separate artifact-pinned
+[offline local vector ranker](LOCAL_SEMANTIC_RANKER.md) provides a concrete
+bounded candidate retriever, without a real model/remote provider, download,
+network API, persisted embedding store, or migration. Configuration **does not** itself prove a model/index is authentic.
 A future provisioned adapter must independently verify its model and index
 artifact hashes, source manifest identity, validity window, and exact embedding
 binding to document ID, generation ID, source-pin SHA-256. Do not use an external

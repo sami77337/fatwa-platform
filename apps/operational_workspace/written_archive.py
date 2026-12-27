@@ -1,4 +1,4 @@
-"""Default-off, MFA-bound, case-independent archive preview and owned staging.
+"""Default-off, MFA-bound, case-independent archive staging and review.
 
 No new Case, approval, publication, download, source-right, or durable scanner
 clearance is created. Current grants, exact package identity and scan pins hold
@@ -13,6 +13,7 @@ import re
 from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
 from django.db import DatabaseError
+from django.http import HttpResponse
 from django.shortcuts import render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_protect
@@ -163,10 +164,130 @@ def _storage_enabled():
         return False
 
 
+def _review_enabled():
+    from apps.written_archive import review
+    if not _storage_enabled():
+        return False
+    try:
+        review._policy()
+        return True
+    except cases.CaseConflict:
+        return False
+
+
+def _image_enabled():
+    from apps.written_archive import image_projection
+    if not _storage_enabled():
+        return False
+    try:
+        image_projection._policy()
+        return True
+    except cases.CaseConflict:
+        return False
+
+
+def _image_forms(result):
+    """Exact placements from an already authorized, freshly verified batch only."""
+    from apps.written_archive import contract
+    receipt,preview=result["receipt"],result["preview"]
+    assets={asset["id"]:asset for asset in preview["assets"]}
+    forms=[]
+    for record in preview["records"]:
+        digest=contract.digest(contract.canonical(record))
+        for section in ("question","answer"):
+            for block in record[section]:
+                if block["type"]=="image":
+                    asset=assets[block["asset_id"]]
+                    if len(forms)>=256:
+                        return forms,True
+                    forms.append(dict(namespace=receipt["namespace"],
+                        producer_batch_id=receipt["producer_batch_id"],
+                        raw_sha256=receipt["raw_sha256"],receipt_digest=receipt["receipt_digest"],
+                        source_row_id=record["id"],record_sha256=digest,
+                        section=section,block_id=block["id"],asset_id=asset["id"],
+                        asset_sha256=asset["sha256"]))
+    return forms,False
+
+
+def _image_response(result):
+    png=result["image"]
+    if (result["media_type"]!="image/png" or result["projection_kind"]!="PRIVATE_RASTER_DERIVATIVE"
+        or type(png) is not bytes or not 8<len(png)<=MAX_BYTES or not png.startswith(bytes.fromhex("89504e470d0a1a0a"))
+        or sha256(png).hexdigest()!=result["derivative_sha256"]):
+        _fail()
+    response=private(HttpResponse(png,content_type="image/png"))
+    response["Content-Security-Policy"]="default-src 'none'; sandbox; base-uri 'none'; frame-ancestors 'none'"
+    response["Content-Disposition"]='inline; filename="archive-image.png"'
+    response["Referrer-Policy"]="no-referrer"
+    response["Cross-Origin-Resource-Policy"]="same-origin"
+    return response
+
+
+def _image_action(request,scope):
+    from apps.written_archive import image_projection
+    keys={"namespace","producer_batch_id","raw_sha256","receipt_digest","source_row_id",
+          "record_sha256","section","block_id","asset_id","asset_sha256"}
+    fields=keys|{"csrfmiddlewaretoken","action","synthetic"}
+    if (request.content_type!="application/x-www-form-urlencoded" or request.FILES
+        or set(request.POST)!=fields or any(len(request.POST.getlist(k))!=1 for k in request.POST)
+        or request.POST["synthetic"]!="yes" or request.POST["action"]!="view_image"):
+        raise ArchiveError("wrong_form")
+    scope.recheck()
+    result=image_projection.read_image(**{key:request.POST[key] for key in keys},
+        provider=scope.provider,subject_id=scope.actor.subject_id,
+        synthetic_fixtures_only=True,request_pins=scope.pins)
+    response=_image_response(result)
+    scope.recheck()
+    sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,
+                                code="written_archive_response_unavailable")
+    return response
+
+
+def _context():
+    return {"storage_enabled":_storage_enabled(),"review_enabled":_review_enabled()}
+
+
+def _review_action(request,scope):
+    from apps.written_archive import review
+    action=request.POST.get("action")
+    keys={"namespace","producer_batch_id","source_row_id","receipt_digest","record_sha256"}
+    fields=keys|{"csrfmiddlewaretoken","action","synthetic"}
+    if action=="append_review":
+        fields|={"previous_digest","kind","finding","confirm"}
+    elif action!="read_history":
+        raise ArchiveError("wrong_form")
+    if (request.content_type!="application/x-www-form-urlencoded" or request.FILES
+        or set(request.POST)!=fields or any(len(request.POST.getlist(k))!=1 for k in request.POST)
+        or request.POST["synthetic"]!="yes"
+        or action=="append_review" and request.POST["confirm"]!="yes"):
+        raise ArchiveError("wrong_form")
+    exact={key:request.POST[key] for key in keys}
+    common=dict(**exact,provider=scope.provider,subject_id=scope.actor.subject_id,
+                synthetic_fixtures_only=True,request_pins=scope.pins)
+    scope.recheck()
+    context={"storage_enabled":True,"review_enabled":True,"review_exact":exact}
+    if action=="append_review":
+        event=review.append_review(previous_digest=request.POST["previous_digest"],
+                                   kind=request.POST["kind"],finding=request.POST["finding"],**common)
+        context.update(review_event=event,review_predecessor=event["digest"])
+    else:
+        history=review.read_history(**common)
+        context.update(review_history=history,review_predecessor=history["current_digest"])
+    response=private(render(request,"operational_workspace/written_archive.html",context))
+    scope.recheck()
+    sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,
+                                code="written_archive_response_unavailable")
+    return response
+
+
 def _storage_action(request,scope):
     from apps.written_archive import services
     services.policy()
     action=request.POST.get("action")
+    if action in {"append_review","read_history"}:
+        return _review_action(request,scope)
+    if action=="view_image":
+        return _image_action(request,scope)
     if action=="store":
         raw=_form(request,storage=True)
     else:
@@ -182,12 +303,14 @@ def _storage_action(request,scope):
                 subject_id=scope.actor.subject_id,synthetic_fixtures_only=True,
                 request_pins=scope.pins)
     scope.recheck()
-    context={"storage_enabled":True}
+    context={"storage_enabled":True,"review_enabled":_review_enabled()}
     if action=="store":
         context["staged_receipt"]=services.stage(raw=raw,**common)
     elif action=="read_batch":
         result=services.read_batch(producer_batch_id=request.POST[key],**common)
         context.update(staged_receipt=result["receipt"],preview=result["preview"],records=result["preview"]["records"])
+        if _image_enabled():
+            context["image_forms"],context["image_forms_truncated"]=_image_forms(result)
     else:
         result=services.read_record(source_row_id=request.POST[key],**common)
         context["stored_record"]=result
@@ -213,7 +336,7 @@ def can_open(request,directory,actor,deadline):
 
 
 @mfa.native
-@sensitive_post_parameters("synthetic","namespace","expected_digest","producer_batch_id","source_row_id","confirm")
+@sensitive_post_parameters("synthetic","namespace","expected_digest","producer_batch_id","source_row_id","confirm","receipt_digest","record_sha256","previous_digest","kind","finding","raw_sha256","section","block_id","asset_id","asset_sha256")
 @csrf_protect
 def workspace(request):
     if not enabled():return denied("written_archive_unavailable",404)
@@ -227,7 +350,7 @@ def workspace(request):
         scope=Scope(directory,actor,deadline,identity.RequestDirectory(directory,actor))
         scope.admit("OPEN",{})
         if request.method=="GET":
-            response=private(render(request,"operational_workspace/written_archive.html",{"storage_enabled":_storage_enabled()}))
+            response=private(render(request,"operational_workspace/written_archive.html",_context()))
             scope.recheck()
             sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,code="written_archive_response_unavailable")
             return response
@@ -245,7 +368,7 @@ def workspace(request):
         preview,receipt=prepare(raw,scanner=selected[3],policy=selected[1],
             allow_synthetic=selected[5],check=current_scanner,blocked=blocked)
         scope.admit("PREVIEW",{**resource,"batch_id":preview["batch_id"]})
-        response=private(render(request,"operational_workspace/written_archive.html",{"preview":preview,"records":preview["records"],"storage_enabled":_storage_enabled()}))
+        response=private(render(request,"operational_workspace/written_archive.html",{"preview":preview,"records":preview["records"],**_context()}))
         receipt.check()
         def final():
             try:

@@ -2,7 +2,7 @@
 {% block content %}
 <p><a href="/casework/operations/">العودة إلى مساحة التشغيل</a></p>
 <h2>معاينة دفعة الفتاوى (تجريبية خاصة)</h2>
-<p>المعاينة لا تحفظ الحزمة في قاعدة البيانات ولا تنشر الفتاوى. الفحص الفني ليس اعتمادًا علميًا أو إذنًا باستعمال المصدر. لا تُعرض الملفات الأصلية أو الصور.</p>
+<p>المعاينة لا تحفظ الحزمة في قاعدة البيانات ولا تنشر الفتاوى. الفحص الفني ليس اعتمادًا علميًا أو إذنًا باستعمال المصدر. لا تُعرض الملفات الأصلية أو الصور في المعاينة.</p>
 <form method="post" action="/casework/operations/written-archive/" enctype="multipart/form-data">
 {% csrf_token %}
 <p><label for="archive-file">ملف ZIP تجريبي (حتى 192000 بايت)</label>
@@ -13,7 +13,7 @@
 {% if storage_enabled %}
 <section>
 <h2>حفظ وقراءة الأرشيف التجريبي</h2>
-<p>الحفظ اختياري ومستقل عن المعاينة. استخدم نفس الملف وبصمته الظاهرة في المعاينة. تُحفظ البايتات الأصلية داخل الأرشيف الخاص، دون إنشاء قضية أو اعتماد أو نشر. لا تتاح تنزيلات الملف أو الصور.</p>
+<p>الحفظ اختياري ومستقل عن المعاينة. استخدم نفس الملف وبصمته الظاهرة في المعاينة. تُحفظ البايتات الأصلية داخل الأرشيف الخاص، دون إنشاء قضية أو اعتماد أو نشر. لا تتاح تنزيلات الملف أو الصور الأصلية.</p>
 <form method="post" action="/casework/operations/written-archive/" enctype="multipart/form-data">
 {% csrf_token %}
 <input type="hidden" name="action" value="store">
@@ -40,6 +40,50 @@
 </form>
 </section>
 {% endif %}
+{% if review_enabled %}
+<section>
+<h2>سجل الملاحظات الفنية والتحريرية للأرشيف التجريبي</h2>
+<p>يتطلب قراءة الفتوى المعنية وصلاحية منفصلة للمراجعة. لا يحق لرافع الدفعة تسجيل ملاحظة عليها. استعمل المعرفات والبصمات الدقيقة من إيصال الدفعة والفتوى. هذه الملاحظات ليست اعتمادًا علميًا أو إذنًا بالنشر أو باستعمال المصدر.</p>
+<form method="post" action="/casework/operations/written-archive/">
+{% csrf_token %}
+<input type="hidden" name="action" value="read_history"><input type="hidden" name="synthetic" value="yes">
+<p><label>حيز الأرشيف <input name="namespace" maxlength="80" value="{{ review_exact.namespace }}" required></label></p>
+<p><label>معرف الدفعة <input name="producer_batch_id" maxlength="80" value="{{ review_exact.producer_batch_id }}" required></label></p>
+<p><label>معرف الفتوى <input name="source_row_id" maxlength="80" value="{{ review_exact.source_row_id }}" required></label></p>
+<p><label>بصمة إيصال الدفعة <input name="receipt_digest" maxlength="64" minlength="64" pattern="[a-f0-9]{64}" value="{{ review_exact.receipt_digest }}" required></label></p>
+<p><label>بصمة الفتوى <input name="record_sha256" maxlength="64" minlength="64" pattern="[a-f0-9]{64}" value="{{ review_exact.record_sha256 }}" required></label></p>
+<button type="submit">قراءة سجل الملاحظات المحدد</button>
+</form>
+<form method="post" action="/casework/operations/written-archive/">
+{% csrf_token %}
+<input type="hidden" name="action" value="append_review"><input type="hidden" name="synthetic" value="yes">
+<p><label>حيز الأرشيف <input name="namespace" maxlength="80" value="{{ review_exact.namespace }}" required></label></p>
+<p><label>معرف الدفعة <input name="producer_batch_id" maxlength="80" value="{{ review_exact.producer_batch_id }}" required></label></p>
+<p><label>معرف الفتوى <input name="source_row_id" maxlength="80" value="{{ review_exact.source_row_id }}" required></label></p>
+<p><label>بصمة إيصال الدفعة <input name="receipt_digest" maxlength="64" minlength="64" pattern="[a-f0-9]{64}" value="{{ review_exact.receipt_digest }}" required></label></p>
+<p><label>بصمة الفتوى <input name="record_sha256" maxlength="64" minlength="64" pattern="[a-f0-9]{64}" value="{{ review_exact.record_sha256 }}" required></label></p>
+<p><label>بصمة آخر ملاحظة (فارغة إذا كانت الأولى) <input name="previous_digest" maxlength="64" pattern="[a-f0-9]{64}" value="{{ review_predecessor }}"></label></p>
+<p><label>نوع الملاحظة <select name="kind" required><option value="">اختر</option><option value="TECHNICAL">فنية</option><option value="EDITORIAL">تحريرية</option></select></label></p>
+<p><label>النتيجة <select name="finding" required><option value="">اختر</option><option value="ISSUE_NOTED">وجدت ملاحظة</option><option value="NO_ISSUE_NOTED">لم ألاحظ مشكلة</option></select></label></p>
+<p><label><input type="checkbox" name="confirm" value="yes" required> أؤكد تسجيل هذه الملاحظة التجريبية دون اعتماد علمي.</label></p>
+<button type="submit">تسجيل ملاحظة</button>
+</form>
+</section>
+{% if review_event %}
+<section aria-label="إيصال الملاحظة">
+<h2>تم تسجيل ملاحظة — <bdi>REVIEW_REQUIRED</bdi></h2>
+<p>المراجع: <bdi>{{ review_event.subject_id }}</bdi> — التسلسل {{ review_event.sequence }} — <bdi>{{ review_event.kind }}</bdi> — <bdi>{{ review_event.finding }}</bdi></p>
+<p>بصمة الملاحظة <bdi>{{ review_event.digest }}</bdi></p>
+</section>
+{% endif %}
+{% if review_history %}
+<section aria-label="سجل الملاحظات">
+<h2>سجل الملاحظات — <bdi>REVIEW_REQUIRED</bdi></h2>
+<p>آخر بصمة <bdi>{{ review_history.current_digest|default:"لا توجد" }}</bdi></p>
+<ol>{% for event in review_history.events %}<li>التسلسل {{ event.sequence }} — المراجع <bdi>{{ event.subject_id }}</bdi> — <bdi>{{ event.kind }}</bdi> — <bdi>{{ event.finding }}</bdi> — <bdi>{{ event.digest }}</bdi></li>{% empty %}<li>لا ملاحظات مسجلة</li>{% endfor %}</ol>
+</section>
+{% endif %}
+{% endif %}
 {% if staged_receipt %}
 <section>
 <h2>إيصال الأرشيف: يحتاج مراجعة</h2>
@@ -59,6 +103,30 @@
 <p>الدفعة <bdi>{{ preview.batch_id }}</bdi> — الفتاوى {{ preview.records|length }} — الصور {{ preview.assets|length }}</p>
 <p>بصمة الحزمة <bdi>{{ preview.package_sha256 }}</bdi></p>
 <details><summary>بصمات المصادر والصور</summary><ul>{% for source in preview.sources %}<li>{{ source.original_name }} — <bdi>{{ source.sha256 }}</bdi></li>{% endfor %}{% for asset in preview.assets %}<li><bdi>{{ asset.id }}</bdi> — {{ asset.width }} × {{ asset.height }} — <bdi>{{ asset.sha256 }}</bdi></li>{% endfor %}</ul></details>
+</section>
+{% endif %}
+{% if image_forms %}
+<section aria-label="مواضع الصور في الدفعة المحفوظة">
+<h2>عرض الصور المشتقة الخاصة من مواضع محددة</h2>
+<p>كل طلب مستقل ويتطلب صلاحية قراءة الصورة الحالية. الناتج PNG مشتق من البكسلات فقط، وليس الملف الأصلي أو إذنًا بالنشر أو استعمال المصدر.</p>
+{% for placement in image_forms %}
+<form method="post" action="/casework/operations/written-archive/" target="_blank" rel="noopener">
+{% csrf_token %}
+<input type="hidden" name="action" value="view_image"><input type="hidden" name="synthetic" value="yes">
+<input type="hidden" name="namespace" value="{{ placement.namespace }}">
+<input type="hidden" name="producer_batch_id" value="{{ placement.producer_batch_id }}">
+<input type="hidden" name="raw_sha256" value="{{ placement.raw_sha256 }}">
+<input type="hidden" name="receipt_digest" value="{{ placement.receipt_digest }}">
+<input type="hidden" name="source_row_id" value="{{ placement.source_row_id }}">
+<input type="hidden" name="record_sha256" value="{{ placement.record_sha256 }}">
+<input type="hidden" name="section" value="{{ placement.section }}">
+<input type="hidden" name="block_id" value="{{ placement.block_id }}">
+<input type="hidden" name="asset_id" value="{{ placement.asset_id }}">
+<input type="hidden" name="asset_sha256" value="{{ placement.asset_sha256 }}">
+<button type="submit">عرض الصورة المشتقة: فتوى <bdi>{{ placement.source_row_id }}</bdi> — {% if placement.section == "question" %}السؤال{% else %}الجواب{% endif %} — <bdi>{{ placement.block_id }}</bdi> — <bdi>{{ placement.asset_id }}</bdi></button>
+</form>
+{% endfor %}
+{% if image_forms_truncated %}<p>تُعرض أول 256 موضعًا فقط في هذه الواجهة التجريبية.</p>{% endif %}
 </section>
 {% endif %}
 {% for record in records %}
