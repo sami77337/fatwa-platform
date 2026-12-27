@@ -1,0 +1,99 @@
+"""Owned PostgreSQL bulk archive transaction and current-grant regressions."""
+from copy import deepcopy
+from unittest.mock import patch
+
+from django.test import TransactionTestCase, override_settings
+
+from apps.casework import services as cases
+from tools.written_fatwa_preview.partitioner import partition_bundle
+from tools.written_fatwa_preview.test_bundle import package
+from . import bulk, services
+from .models import ArchiveBatch, ArchiveRecord
+from .test_support import A, configured, example
+from .tests import DOMAIN_MODELS
+
+
+class BulkArchiveTests(TransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.common, self.authority, self.scanner = self.enterContext(configured())
+        self.enterContext(override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True))
+        self.authority.actions.add("STORE_PARTITION")
+        m, f, _ = example()
+        f["sources/W.txt"] = b"x"*160000
+        m["fatwas"][0]["answer"][0]["text"] += "a"*17000
+        m["fatwas"][1]["answer"][0]["text"] += "b"*17000
+        self.bundle = partition_bundle(package(m, f))
+        self.assertEqual(len(self.bundle.parts), 2)
+
+    def stage(self, **changes):
+        return bulk.stage_partition(**{
+            **self.common, "namespace": A, "parts": self.bundle.parts,
+            "lineage": self.bundle.lineage, **changes,
+        })
+
+    def test_all_parts_exact_and_replay_no_other_writes(self):
+        counts = [model.objects.count() for model in DOMAIN_MODELS]
+        result = self.stage()
+        self.assertFalse(result["parent_bytes_verified"])
+        self.assertFalse(result["scientific_approval"])
+        self.assertFalse(result["publication_authorized"])
+        self.assertFalse(result["source_rights_verified"])
+        self.assertEqual(result["ordered_record_ids"], ["000001", "000002"])
+        self.assertEqual(ArchiveBatch.objects.count(), 2)
+        self.assertEqual(ArchiveRecord.objects.count(), 2)
+        for part, receipt in zip(self.bundle.parts, result["parts"], strict=True):
+            self.assertEqual(bytes(ArchiveBatch.objects.get(pk=receipt["id"]).raw), part)
+        replay = self.stage()
+        self.assertEqual(result, replay)
+        self.assertEqual([model.objects.count() for model in DOMAIN_MODELS], counts)
+
+    def test_missing_reordered_or_unapproved_set_no_scan_or_writes(self):
+        for changes in ({"parts": self.bundle.parts[:1]}, {"parts": tuple(reversed(self.bundle.parts))}):
+            with self.assertRaises(cases.CaseConflict):
+                self.stage(**changes)
+        self.authority.actions.remove("STORE_PARTITION")
+        with self.assertRaises(cases.CaseConflict): self.stage()
+        self.assertEqual(self.scanner.calls, [])
+        self.assertFalse(ArchiveBatch.objects.exists())
+
+    def test_late_part_insert_failure_rolls_back_all_parts(self):
+        original = ArchiveBatch.save
+        calls = 0
+        def fail_second(batch, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.authority.denied.add("STORE_PARTITION")
+            return original(batch, *args, **kwargs)
+        with patch.object(ArchiveBatch, "save", fail_second):
+            with self.assertRaises(cases.CaseConflict): self.stage()
+        self.assertEqual(calls, 2)
+        self.assertFalse(ArchiveBatch.objects.exists())
+        self.assertFalse(ArchiveRecord.objects.exists())
+
+    def test_mixed_preexisting_rejected_and_no_additional_write(self):
+        services.stage(**self.common, namespace=A, raw=self.bundle.parts[0])
+        with self.assertRaises(cases.CaseConflict): self.stage()
+        self.assertEqual(ArchiveBatch.objects.count(), 1)
+        self.assertEqual(ArchiveRecord.objects.count(), 1)
+
+    def test_forged_record_lineage_denied(self):
+        bad = deepcopy(self.bundle.lineage)
+        bad["parts"][0]["record_ids"][0] = "forged"
+        bad["ordered_record_ids"][0] = "forged"
+        with self.assertRaises(cases.CaseConflict): self.stage(lineage=bad)
+        self.assertFalse(ArchiveBatch.objects.exists())
+
+    def test_late_scan_denial_no_store_and_no_further_scan(self):
+        from hashlib import sha256
+        second = sha256(self.bundle.parts[1]).hexdigest()
+        def block():
+            if self.scanner.calls[-1].sha256 == second:
+                self.scanner.changes = {"complete": False}
+        self.scanner.hook = block
+        with self.assertRaises(cases.CaseConflict):
+            self.stage()
+        self.assertEqual(self.scanner.calls[-1].sha256, second)
+        self.assertFalse(ArchiveBatch.objects.exists())
+        self.assertFalse(ArchiveRecord.objects.exists())

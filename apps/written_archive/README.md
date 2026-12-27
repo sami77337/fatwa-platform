@@ -108,3 +108,18 @@ No free-form ruling or edited text is accepted. A recorded observation does not
 change REVIEW_REQUIRED, verify source rights, approve scholarship, publish
 anything, or create a live Case. Restored events are historical evidence, not
 current access or review grants. No route or production activation is included.
+
+### Atomic supplied-part intake (synthetic, default off)
+
+`bulk.stage_partition` takes the ordered exact part ZIP bytes and offline
+partition lineage. It requires the existing synthetic store gate, an additional
+`FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True` setting and an explicit current
+`STORE_PARTITION` store-authority action bound to the canonical lineage digest
+and ordered part hashes, plus every existing per-part SCAN_STAGE and STORE
+grant. All exact parts are scanned before any database write; receipt and grant
+pins are rechecked under one native transaction and existing advisory lock.
+Mixed preexisting/new batches are denied; exact all-present replay is allowed.
+The returned receipt covers the supplied set, not a new durable parent ledger.
+The original parent digest is producer-asserted; no original parent bytes,
+source rights, scholarly approval, Case creation or publication are verified.
+There is no HTTP route or production activation.
