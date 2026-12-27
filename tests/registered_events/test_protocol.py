@@ -196,3 +196,32 @@ class ProtocolTests(unittest.TestCase):
         self.assertNotEqual(event.event_id, self.make().event_id)
         with self.assertRaises(p.ProtocolError):
             self.make(grant=GRANT, source=source)
+
+    def test_hmac_equivalent_receiver_keys_are_not_independent(self):
+        pairs = [(KEY, KEY + b"\x00"), (b"a"*80, hashlib.sha256(b"a"*80).digest())]
+        for platform, equivalent_receiver in pairs:
+            with self.subTest(platform_length=len(platform)):
+                first = p.prepare(SOURCE, current=lambda: GRANT, platform_key=platform,
+                                  now=100, enabled=True, synthetic=True)
+                active = p.reserve(first, current=lambda: GRANT, platform_key=platform,
+                                   now=100, enabled=True, synthetic=True)
+                raw = p._wire({
+                    "schema": "fatwa.registered-event-ack.v1",
+                    "event_id": active.event_id,
+                    "subscription_id": GRANT.subscription_id,
+                    "subscription_revision": GRANT.revision,
+                    "attempt": 1, "receiver_key_id": GRANT.receiver_key_id,
+                    "status": "RECEIVED",
+                })
+                signature = hmac.new(equivalent_receiver, b"fatwa-event-ack.v1\0"+raw,
+                                     hashlib.sha256).hexdigest()
+                # Independently show these distinct byte strings produce the
+                # same HMAC, so raw inequality cannot establish separation.
+                self.assertNotEqual(platform, equivalent_receiver)
+                self.assertEqual(signature, hmac.new(
+                    platform, b"fatwa-event-ack.v1\0"+raw, hashlib.sha256).hexdigest())
+                with self.assertRaises(p.ProtocolError):
+                    p.acknowledge(active, raw=raw, signature=signature,
+                                  current=lambda: GRANT, platform_key=platform,
+                                  receiver_key=equivalent_receiver, now=100,
+                                  enabled=True, synthetic=True)

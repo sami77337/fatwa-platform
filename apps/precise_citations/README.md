@@ -21,7 +21,11 @@ Every preview, add, reorder, save and reopen revalidates the exact current sourc
 The browser never holds a reusable source access grant.
 
 Library sources require current separate READ (for originals), CITE and, for
-print/export, EXPORT use. Metadata-only editions are descriptive references;
+print/export, EXPORT use. The independent citation policy must also currently
+authorize both READ_SOURCE and CITE_SOURCE for an exact resource, including
+its appearance as a source choice; print/export additionally requires
+EXPORT_SOURCE, never a substitute for READ_SOURCE. Metadata-only editions are
+descriptive references;
 they cannot masquerade as readable digital originals. Text ranges, physical PDF
 pages, and recorded-time ranges are checked against the actual pinned original.
 The app stores locators and source identities, not private original bytes.
@@ -61,6 +65,18 @@ Prelock `dependency_case_ids` before any caller's case locks. Citation-free and
 uninstalled legacy schemas retain their behavior; restored citation rows with a
 missing app/flag/authority fail closed. Hooks never project private source content
 into requester or public DTOs and never grant publication/delivery.
+
+## Typed numbered-source boundary
+
+The separate numbered-verse and hadith native services are default-off
+coordinate-candidate adapters, not durable citation writers. The canonical
+`sources.validate_pin` contract and the `precise_history_guard` SQL trigger
+currently admit only LIBRARY, ANSWER and EXTERNAL anchors. A typed candidate
+must not be converted to EXTERNAL metadata to bypass identity, source-use
+rights or independent review. Durable types would require a separate
+approved persistence/recovery/export contract and exact real corpus
+provenance, source-use rights and scientific acceptance. No such acceptance
+is asserted by the neutral source fixtures.
 
 ## Native integration
 

@@ -89,7 +89,9 @@ configured server-owned `LedgerAuthority`. Each READ/CAPTURE/RESERVE/UNKNOWN/
 ACK is independently scoped to an exact synthetic owner, stream, subscription,
 grant revision, and expiry; no wildcard or public API access is authority.
 The configured authority provides independent platform/receiver/ledger keys,
-which are never stored in rows. Only the already-verified canonical event and
+which are never stored in rows. Separation is tested on effective SHA-256 HMAC
+key blocks: zero-padding aliases and long-key/digest aliases are rejected even
+when their raw bytes differ. This is not a key-generation/entropy test. Only the already-verified canonical event and
 ACK metadata/signature (no private source content) are retained.
 
 Each stream holds at most 64 entries, and at most 32 streams are allowed. The

@@ -194,3 +194,43 @@ class PartitionTests(unittest.TestCase):
             partition_bundle(package(manifest, files))
         self.assertEqual(caught.exception.reason, "unreferenced_source_does_not_fit")
         self.assertEqual(caught.exception.member_ids, ("U",))
+
+    def test_unreferenced_source_repartitions_valid_whole_record_input(self):
+        manifest, files = fixture()
+        manifest["fatwas"][0]["answer"][0]["text"] += "x"*50000
+        manifest["fatwas"][1]["answer"][0]["text"] += "y"*50000
+        manifest["sources"].append({"id":"U","kind":"EDITED_FATWAS",
+                                    "path":"sources/U.txt","original_name":"unused.txt"})
+        files["sources/U.txt"] = b"z"*100000
+        raw = package(manifest, files)
+        result = partition_bundle(raw)
+        self.assertEqual(len(result.parts), 2)
+        self.validate(raw, result)
+        self.assertEqual(result, partition_bundle(raw))
+
+    def test_repartition_preserves_previous_extra_source_and_renumbers_tail(self):
+        manifest, files = fixture()
+        manifest["fatwas"][0]["answer"][0]["text"] += "x"*50000
+        manifest["fatwas"][1]["answer"][0]["text"] += "y"*50000
+        record = copy.deepcopy(manifest["fatwas"][1])
+        record["id"] = "000003"
+        record["answer"][0]["text"] = "final"
+        record["source"] = {"source_id":"L","locator":"fixture"}
+        manifest["fatwas"].append(record)
+        for source, content in (("L", b"l"*100000), ("E", b"e"*5000), ("U", b"u"*100000)):
+            manifest["sources"].append({"id":source,"kind":"EDITED_FATWAS",
+                                        "path":f"sources/{source}.txt","original_name":"fixture.txt"})
+            files[f"sources/{source}.txt"] = content
+        raw = package(manifest, files)
+        result = partition_bundle(raw)
+        self.assertEqual(len(result.parts), 3)
+        self.validate(raw, result)
+        self.assertEqual([p["record_ids"] for p in result.lineage["parts"]],
+                         [["000001"], ["000002"], ["000003"]])
+        for source in ("E", "U"):
+            self.assertEqual(sum(item["id"] == source for p in result.lineage["parts"]
+                                 for item in p["sources"]), 1)
+        self.assertEqual([p["part_number"] for p in result.lineage["parts"]], [1,2,3])
+        self.assertTrue(all(p["batch_id"].endswith(f"-{p['part_number']:04d}")
+                            for p in result.lineage["parts"]))
+        self.assertEqual(result, partition_bundle(raw))

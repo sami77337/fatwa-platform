@@ -16,6 +16,7 @@ from apps.written_archive.authority import ArchiveStoreAuthority, ArchiveReviewA
 from apps.written_archive.models import ArchiveBatch, ArchiveRecord, ArchiveReviewEvent
 from apps.written_archive import services as store_services, image_projection
 from apps.staff_mfa.native_test_support import NativeFixture, NATIVE
+from apps.staff_sessions import middleware as session_middleware
 from apps.upload_security.models import QuarantinedFile, ScanAttempt, UploadAdmission
 from apps.upload_security.test_support import configure_scanner
 from tests.casework.test_http import hidden
@@ -486,3 +487,53 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertGreaterEqual(response.status_code,400)
         self.assertNotEqual(response["Content-Type"],"image/png")
         self.assertNotIn(b"\x89PNG",response.content)
+
+    def late_use_revocation(self, post, revoke, expected_marker, expected_type):
+        """Exercise actual middleware: revoke a domain grant inside its final USE callback."""
+        original=session_middleware._check
+        observed=[]
+        def final_boundary(lease, response):
+            self.assertEqual(response.status_code,200,response.content)
+            self.assertTrue(response["Content-Type"].startswith(expected_type))
+            self.assertIn(expected_marker,response.content)
+            self.assertTrue(any(code=="written_archive_response_unavailable"
+                                for _,_,code in lease.final_guards))
+            old_hook=self.session_authority.hook
+            def late_use(values):
+                if values["action"]=="USE" and values["resource"]["surface"]=="OPERATIONS":
+                    observed.append(values["subject_id"])
+                    revoke()
+            self.session_authority.hook=late_use
+            try:
+                return original(lease,response)
+            finally:
+                self.session_authority.hook=old_hook
+        with patch.object(session_middleware,"_check",side_effect=final_boundary):
+            denied=post()
+        self.assertIn("admin",observed)
+        self.assertEqual(denied.status_code,404,denied.content)
+        self.assertJSONEqual(denied.content,{"error":"written_archive_response_unavailable"})
+        self.assertNotIn(expected_marker,denied.content)
+        self.assertIn("no-store",denied["Cache-Control"])
+
+    def test_native_batch_discarded_if_final_session_use_callback_revokes_read_archive(self):
+        self.enable_store()
+        client,page=self.login()
+        self.assertEqual(self.store_post(client,page).status_code,200)
+        before=self.counts()
+        self.late_use_revocation(
+            lambda:self.exact_read(client,page),
+            lambda:self.store_authority.denied.add("READ_ARCHIVE"),
+            b"PRIVATE_TEST_ONLY","text/html",
+        )
+        self.assertEqual(self.counts(),before)
+
+    def test_native_image_discarded_if_final_session_use_callback_revokes_image_read(self):
+        client,page=self.enable_images()
+        before=self.counts()
+        self.late_use_revocation(
+            lambda:self.image_post(client,page),
+            lambda:setattr(self.image_authority,"denied",True),
+            bytes.fromhex("89504e470d0a1a0a"),"image/png",
+        )
+        self.assertEqual(self.counts(),before)

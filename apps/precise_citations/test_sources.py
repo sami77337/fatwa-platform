@@ -184,6 +184,35 @@ class CitationSourceTests(CitationFixture, TransactionTestCase):
             "LIBRARY:" + pending["version_id"], [item["selection"] for item in choices]
         )
 
+    def test_library_source_choice_requires_current_citation_read_source(self):
+        selection = "LIBRARY:" + self.material["version_id"]
+        with scope(**self.common) as guard:
+            choices = sources.choices(guard, self.common["case_id"])
+        self.assertIn(selection, [item["selection"] for item in choices])
+
+        # Library READ and CITE rights remain valid; only the independent
+        # citation READ_SOURCE grant for this precise resource is revoked.
+        self.citation_authority.denied.add(("READ_SOURCE", self.material["version_id"]))
+        with scope(**self.common) as guard:
+            choices = sources.choices(guard, self.common["case_id"])
+        self.assertNotIn(selection, [item["selection"] for item in choices])
+
+    def test_reviewed_export_requires_read_source_in_addition_to_export_source(self):
+        row = self.review_citations(self.save_citations())
+        resource = self.material["version_id"]
+        baseline = services.read(**self.common, set_id=row["id"], usage="EXPORT")
+        self.assertEqual(baseline["entries"][0]["source"]["id"], resource)
+
+        for action in ("READ_SOURCE", "CITE_SOURCE", "EXPORT_SOURCE"):
+            self.citation_authority.denied.add((action, resource))
+            with self.subTest(action=action), self.assertRaises(cases.CaseConflict):
+                services.read(**self.common, set_id=row["id"], usage="EXPORT")
+            self.citation_authority.denied.clear()
+
+        self.assertEqual(CitationSet.objects.count(), 1)
+        result = services.read(**self.common, set_id=row["id"], usage="EXPORT")
+        self.assertEqual(result["digest"], baseline["digest"])
+
     def test_original_reader_callback_cannot_revoke_after_final_authority_check(self):
         row = self.save_citations()
         from apps.research_library import services as library
