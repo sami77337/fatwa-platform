@@ -77,7 +77,7 @@ class LessonCollectionTests(Fixture, TransactionTestCase):
     def read(self, collection):
         return collections.read_collection(**self.common(), collection_id=collection["id"])
 
-    def test_metadata_independent_of_media_graph_lock_and_exact_pin(self):
+    def test_metadata_without_full_scholarly_graph_entry_and_exact_pin(self):
         version = self.lesson(title="FIRST LESSON")
         self.authority.revoke("READ_MEDIA", "LESSON")
         seen_sql, seen_actions = [], []
@@ -91,7 +91,14 @@ class LessonCollectionTests(Fixture, TransactionTestCase):
             seen_sql.append(sql)
             return execute(sql, params, many, context)
 
-        with patch.object(self.authority, "permits", side_effect=capture), connection.execute_wrapper(capture_sql):
+        # All canonical case scopes prelock citation dependencies with the
+        # shared graph advisory key before taking a case row lock. Do not
+        # mistake this existing safety boundary for a full lesson graph read.
+        with (
+            patch.object(self.authority, "permits", side_effect=capture),
+            patch.object(scholarly, "_graph_lock", side_effect=AssertionError("unexpected scholarly graph entry")),
+            connection.execute_wrapper(capture_sql),
+        ):
             resource = collections.lesson_version_resource(**self.common(), version_id=version.pk)
             self.assertEqual(resource, Resource("LESSON_VERSION", str(version.pk), version.sha256))
             collection = self.add(self.create(), resource)
@@ -107,7 +114,17 @@ class LessonCollectionTests(Fixture, TransactionTestCase):
         self.assertNotIn("READ_MEDIA", seen_actions)
         self.assertNotIn("CITE", seen_actions)
         self.assertNotIn("EXPORT", seen_actions)
-        self.assertFalse(any("pg_advisory_xact_lock(546131,1)" in sql for sql in seen_sql))
+        graph_locks = [
+            i for i, sql in enumerate(seen_sql)
+            if "pg_advisory_xact_lock(546131,1)" in sql
+        ]
+        case_locks = [
+            i for i, sql in enumerate(seen_sql)
+            if '"casework_case"' in sql and "FOR UPDATE" in sql.upper()
+        ]
+        self.assertTrue(graph_locks, "canonical dependency prelock must remain active")
+        self.assertTrue(case_locks, "canonical case rows must be locked")
+        self.assertLess(graph_locks[0], case_locks[0])
         self.assertEqual(ResearchItem.objects.get(pk=item["id"]).resource, asdict(resource))
         from apps.delivery_queue.services import synthetic_queue_atomic
         from .source_rights_adapter import SourceRightsAdapter

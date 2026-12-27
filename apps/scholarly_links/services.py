@@ -1409,9 +1409,10 @@ def read_same_case_lesson_metadata(
     """Exact metadata-only source; no relation traversal or media-use authority.
 
     This reader may compose within an already-held same-case lock. It never
-    acquires the scholarly graph lock, reads mutable cross-case relations as
-    content, tests READ_MEDIA, opens storage, or changes the source. The existing
-    graph-first native full lesson reader remains unchanged.
+    enters the full scholarly graph projection, reads mutable cross-case relations
+    as content, tests READ_MEDIA, opens storage, or changes the source. The canonical
+    staff-case dependency prelock still acquires the shared graph advisory key
+    before case rows, and the graph-first full lesson reader remains unchanged.
     """
     with _scope(
         subject_id, provider, synthetic_fixtures_only, [case_id], projection=False,
