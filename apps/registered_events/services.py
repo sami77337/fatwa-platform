@@ -167,6 +167,16 @@ def _run(*, owner, stream, action, expected, synthetic_fixtures_only,
                 ack_raw=ack_raw, ack_signature=ack_signature,
             )
             if rec is not None:
+                # Reserve enough journal slots for the longest remaining legal
+                # path, including UNKNOWN then an authentic late ACK. Apply
+                # admission only to new writes, never to historical replay or
+                # exact idempotent no-ops. A legacy AWAITING_ACK may still use
+                # its last slot for a valid ACK, without consuming it on UNKNOWN.
+                completion_rows = {"CAPTURE": 4, "RESERVE": 3, "UNKNOWN": 2, "ACK": 1}
+                c.require(
+                    view.head.sequence + completion_rows[action] <= c.MAX_ENTRIES,
+                    "event_ledger_completion_capacity",
+                )
                 row = _append(rec)
                 after = tuple(sorted((*before, (row.pk, row.payload_sha256, row.digest))))
                 view = _history(grant)

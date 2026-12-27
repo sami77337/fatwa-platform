@@ -1,8 +1,11 @@
 """Owned PostgreSQL native service/trigger/concurrency boundary."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 from django.db import IntegrityError, close_old_connections, transaction
 from django.test import TransactionTestCase, override_settings
+
+from apps.delivery_queue import services as queue
 
 from . import ledger_codec as c, services
 from .models import EventLedgerEntry
@@ -114,6 +117,89 @@ class LedgerTests(TransactionTestCase):
             results = list(executor.map(lambda _: reserve(), range(2)))
         self.assertEqual(sorted(results), [False, True])
         self.assertEqual(EventLedgerEntry.objects.count(), 2)
+
+    def legacy_history(self, actions):
+        """Seed actual signed transitions valid under the original row/replay contract."""
+        records = []
+        view = c.View(OWNER, STREAM, self.empty)
+        with queue.synthetic_queue_atomic():
+            for action in actions:
+                event_id = view.delivery.event_id if view.delivery else ""
+                event = None
+                raw, signature = b"", ""
+                if action == "CAPTURE":
+                    version = view.delivery.source.version + 1 if view.delivery else 1
+                    event = replace(source(), version=version)
+                elif action == "ACK":
+                    raw, signature = acknowledge_bytes(view.delivery)
+                record = c.build(
+                    view, action=action, owner=OWNER, stream=STREAM,
+                    owner_revision=1, subscription=self.authority.subscription,
+                    now=services._now(), keys=self.authority.keys,
+                    source=event, event_id=event_id, ack_raw=raw, ack_signature=signature,
+                )
+                self.assertIsNotNone(record)
+                services._append(record)
+                records.append(record)
+                view = c.replay(records, owner=OWNER, stream=STREAM, keys=self.authority.keys)
+        self.assertEqual(self.read(view.head), view)
+        return view
+
+    def test_exact_capacity_leaves_room_for_unknown_and_authentic_late_ack(self):
+        prior = self.legacy_history(["CAPTURE", "RESERVE", "ACK"] * 20)
+        self.assertEqual(prior.head.sequence, 60)
+        ready = self.call(expected=prior.head, source=replace(source(), version=21))
+        awaiting = self.call("RESERVE", ready.head, event_id=ready.delivery.event_id)
+        unknown = self.call("UNKNOWN", awaiting.head, event_id=awaiting.delivery.event_id)
+        raw, signature = acknowledge_bytes(unknown.delivery)
+        done = self.call("ACK", unknown.head, event_id=unknown.delivery.event_id,
+                         ack_raw=raw, ack_signature=signature)
+        self.assertEqual(done.head.sequence, 64)
+        self.assertEqual(done.delivery.state, "ACKNOWLEDGED")
+        self.assertFalse(done.delivery.downstream_work_completed)
+        self.assertEqual(self.call("ACK", done.head, event_id=done.delivery.event_id,
+                                   ack_raw=raw, ack_signature=signature), done)
+        with self.assertRaises(c.LedgerError):
+            self.call(expected=done.head, source=replace(source(), version=22))
+        self.assertEqual(EventLedgerEntry.objects.count(), 64)
+        self.assertEqual(self.read(done.head), done)
+
+    def test_new_capture_denied_when_full_completion_has_insufficient_room(self):
+        prior = self.legacy_history(["CAPTURE", "RESERVE", "ACK"] * 19
+                                    + ["CAPTURE", "RESERVE", "UNKNOWN", "ACK"])
+        self.assertEqual(prior.head.sequence, 61)
+        self.assertEqual(self.call(expected=prior.head, source=prior.delivery.source), prior)
+        with self.assertRaisesRegex(c.LedgerError, "event_ledger_completion_capacity"):
+            self.call(expected=prior.head, source=replace(source(), version=21))
+        self.assertEqual(EventLedgerEntry.objects.count(), 61)
+        self.assertEqual(self.read(prior.head), prior)
+
+    def test_legacy_ready_prefix_cannot_reserve_without_late_ack_headroom(self):
+        ready = self.legacy_history(["CAPTURE", "RESERVE", "ACK"] * 19
+                                    + ["CAPTURE", "RESERVE", "UNKNOWN", "ACK", "CAPTURE"])
+        self.assertEqual(ready.head.sequence, 62)
+        self.assertEqual(ready.delivery.state, "READY")
+        self.assertEqual(self.call(expected=ready.head, source=ready.delivery.source), ready)
+        with self.assertRaisesRegex(c.LedgerError, "event_ledger_completion_capacity"):
+            self.call("RESERVE", ready.head, event_id=ready.delivery.event_id)
+        self.assertEqual(EventLedgerEntry.objects.count(), 62)
+        self.assertEqual(self.read(ready.head), ready)
+
+    def test_legacy_awaiting_prefix_keeps_last_slot_for_authentic_ack(self):
+        awaiting = self.legacy_history(["CAPTURE", "RESERVE", "ACK"] * 19
+                                       + ["CAPTURE", "RESERVE", "UNKNOWN", "ACK",
+                                          "CAPTURE", "RESERVE"])
+        self.assertEqual(awaiting.head.sequence, 63)
+        self.assertEqual(awaiting.delivery.state, "AWAITING_ACK")
+        with self.assertRaisesRegex(c.LedgerError, "event_ledger_completion_capacity"):
+            self.call("UNKNOWN", awaiting.head, event_id=awaiting.delivery.event_id)
+        self.assertEqual(EventLedgerEntry.objects.count(), 63)
+        raw, signature = acknowledge_bytes(awaiting.delivery)
+        done = self.call("ACK", awaiting.head, event_id=awaiting.delivery.event_id,
+                         ack_raw=raw, ack_signature=signature)
+        self.assertEqual(done.head.sequence, 64)
+        self.assertEqual(done.delivery.state, "ACKNOWLEDGED")
+        self.assertEqual(self.read(done.head), done)
 
     def test_current_floor_blocks_stale_backup_prefix(self):
         one = self.call(source=source())

@@ -101,6 +101,16 @@ all existing signed records through the pure protocol, and appends at most one
 record. Exact repeated capture/ACK/current UNKNOWN under the current head do
 not create another row. A source version may advance only after authentic
 receipt acknowledgement; an unresolved attempt cannot be reserved again.
+New append admission preserves sufficient space in the existing 64-entry
+stream for the longest remaining legal completion path: CAPTURE needs four
+slots, RESERVE three, UNKNOWN two, and ACK one. Denial leaves the exact prior
+head and authority unchanged. Exact idempotent no-ops remain available at full
+capacity; previously signed history remains replayable. A legacy awaiting
+attempt may still record an authentic ACK in the last slot, but must not
+consume that slot by marking UNKNOWN. Existing history already exhausting all
+slots cannot be repaired by this rule; it does not reset a stream, enlarge the
+cap, reopen an attempt, or enable automatic resend.
+
 The immutable SQL trigger enforces sequence, owner binding, previous digest,
 state shape, exact indexed payload SHA and row update/delete denials. Service
 replay additionally checks the HMAC-sealed record and exact protocol transition;
