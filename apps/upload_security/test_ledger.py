@@ -121,14 +121,20 @@ class UploadScanLedgerTests(ScanFixture, TransactionTestCase):
 
     def test_timeout_keeps_the_single_slot_and_discards_all_late_output(self):
         started, release = Event(), Event()
-        self.scanner.hook = lambda: (started.set(), release.wait(2))
+        self.scanner.hook = lambda: (started.set(), release.wait())
         try:
-            with override_settings(
-                FATWA_UPLOAD_SCAN_POLICY=replace(self.policy, timeout_seconds=0.02)
+            # Isolate the controller's real Queue timeout and occupied worker.
+            # The service's policy deadline also includes PostgreSQL admission;
+            # a slow preflight must not decide this slot-specific assertion.
+            with (
+                override_settings(
+                    FATWA_UPLOAD_SCAN_POLICY=replace(self.policy, timeout_seconds=0.02)
+                ),
+                patch.object(services, "monotonic", return_value=100.0),
             ):
                 with self.assertRaises(services.UploadSecurityDenied):
                     self.prepare()
-                self.assertTrue(started.is_set())
+                self.assertTrue(started.wait(timeout=2))
                 with self.assertRaises(services.UploadSecurityDenied):
                     self.prepare(RAW + b"another")
             self.assertEqual(
@@ -141,6 +147,25 @@ class UploadScanLedgerTests(ScanFixture, TransactionTestCase):
             execution.SLOT.release()
         self.assertFalse(ScanAttempt.objects.filter(status="CLEAN").exists())
         self.assertEqual(ScanAttempt.objects.count(), 2)
+
+    def test_expired_preflight_deadline_retains_quarantine_without_dispatch(self):
+        # A request can time out before the worker slot is even considered.
+        # Keep this boundary covered separately from the slot-occupancy test.
+        with (
+            override_settings(
+                FATWA_UPLOAD_SCAN_POLICY=replace(self.policy, timeout_seconds=0.02)
+            ),
+            patch.object(services, "monotonic", side_effect=[100.0, 100.03]),
+            patch.object(services, "invoke", wraps=execution.invoke) as dispatch,
+            self.assertRaisesRegex(services.UploadSecurityDenied, "timed_out"),
+        ):
+            self.prepare()
+        dispatch.assert_not_called()
+        self.assertEqual(self.scanner.calls, [])
+        self.assertEqual(bytes(QuarantinedFile.objects.get().original), RAW)
+        self.assertEqual(ScanAttempt.objects.get().status, "TIMED_OUT")
+        self.assertEqual(UploadAdmission.objects.count(), 1)
+        self.assertEqual(CaseAttachment.objects.count(), 0)
 
     def test_sql_mutation_false_coverage_and_forged_predecessor_are_rejected(self):
         self.prepare()
