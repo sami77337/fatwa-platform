@@ -2,6 +2,8 @@
 
 import json
 from dataclasses import replace
+from threading import Event
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
@@ -10,6 +12,7 @@ from django.test import TransactionTestCase, override_settings
 from apps.casework.services import CaseConflict
 from apps.precise_citations.boundary import digest, seal
 
+from . import execution, rerank as rerank_services
 from .models import CandidateBatch, RerankAuditEntry
 from .rerank import rerank
 from .rerank_audit import DatabaseRerankAudit, read_boundary
@@ -85,7 +88,12 @@ class RerankAuditTests(GatewayFixture, TransactionTestCase):
 
     def test_abstention_and_rejected_output_have_only_fixed_terminal_metadata(self):
         for raw, status in ((b'{"ranking":[]}', "ABSTAINED"),
-                            (b'{"ranking":["invented"]}', "OUTPUT_REJECTED")):
+                            (b'{"ranking":["invented"]}', "OUTPUT_REJECTED"),
+                            (b'{"ranking":[],"ranking":[]}', "OUTPUT_REJECTED"),
+                            (b"invalid json", "OUTPUT_REJECTED"),
+                            (b"x"*4097, "OUTPUT_REJECTED"),
+                            (b"\xff", "OUTPUT_REJECTED"),
+                            ("not bytes", "OUTPUT_REJECTED")):
             self.rank_provider.raw = raw
             result = self.rank()
             rows = self.rows(result["audit_attempt_id"])
@@ -100,6 +108,77 @@ class RerankAuditTests(GatewayFixture, TransactionTestCase):
                 self.rank()
         self.assertEqual(self.rank_provider.calls, [])
         self.assertEqual(RerankAuditEntry.objects.count(), 0)
+
+    def test_durable_gate_revoked_during_admission_rolls_back_before_provider(self):
+        gate = override_settings(FATWA_AI_RERANK_AUDIT_DURABLE_ENABLED=False)
+
+        class GateRevokingAudit(DatabaseRerankAudit):
+            def record(inner, event):
+                accepted = super().record(event)
+                if event.status == "ADMITTED":
+                    gate.enable()
+                return accepted
+
+        with override_settings(FATWA_AI_RERANK_AUDIT=GateRevokingAudit()):
+            try:
+                with self.assertRaises(CaseConflict):
+                    self.rank()
+            finally:
+                gate.disable()
+        self.assertEqual(RerankAuditEntry.objects.count(), 0)
+        self.assertEqual(self.rank_provider.calls, [])
+
+    def test_durable_gate_revoked_after_final_insert_rolls_back_rank(self):
+        gate = override_settings(FATWA_AI_RERANK_AUDIT_DURABLE_ENABLED=False)
+
+        class GateRevokingAudit(DatabaseRerankAudit):
+            def record(inner, event):
+                accepted = super().record(event)
+                if event.status == "SUCCEEDED":
+                    gate.enable()
+                return accepted
+
+        with override_settings(FATWA_AI_RERANK_AUDIT=GateRevokingAudit()):
+            try:
+                with self.assertRaises(CaseConflict):
+                    self.rank()
+            finally:
+                gate.disable()
+        self.assertEqual(RerankAuditEntry.objects.count(), 2)
+        self.assertEqual(self.rows()["FINAL"].status, "REVOKED")
+        self.assertEqual(self.rows()["FINAL"].rank_digest, "")
+
+    def test_timed_out_rerank_worker_cannot_complete_late_or_spawn_another(self):
+        entered, release = Event(), Event()
+        def wait_for_release():
+            entered.set()
+            release.wait()
+        self.rank_provider.hook = wait_for_release
+        try:
+            with patch.object(rerank_services, "DEADLINE_SECONDS", 0.05):
+                timed_out = self.rank()
+                self.assertTrue(entered.wait(timeout=2))
+                busy = self.rank()
+            for result in (timed_out, busy):
+                self.assertEqual((result["status"], result["ranking"]), ("PROVIDER_FAILED", ()))
+                row = self.rows(result["audit_attempt_id"])["FINAL"]
+                self.assertEqual((row.status, row.rank_digest), ("PROVIDER_FAILED", ""))
+            self.assertEqual(len(self.rank_provider.calls), 1)
+            before = list(RerankAuditEntry.objects.order_by("pk").values())
+        finally:
+            release.set()
+        self.assertTrue(execution.SLOT.acquire(timeout=2))
+        execution.SLOT.release()
+        self.assertEqual(list(RerankAuditEntry.objects.order_by("pk").values()), before)
+        self.rank_provider.hook = None
+        self.assertEqual(self.rank()["status"], "SUCCEEDED")
+
+    def test_valid_provider_result_after_deadline_is_not_ranked_or_audited_success(self):
+        with patch.object(rerank_services, "monotonic", side_effect=[100.0, 121.0]):
+            result = self.rank()
+        self.assertEqual((result["status"], result["ranking"]), ("PROVIDER_FAILED", ()))
+        row = self.rows(result["audit_attempt_id"])["FINAL"]
+        self.assertEqual((row.status, row.rank_digest), ("PROVIDER_FAILED", ""))
 
     def test_post_provider_revocation_closes_admission_even_with_kill_switch(self):
         change = override_settings(FATWA_AI_CITATION_RERANK_ENABLED=False)
