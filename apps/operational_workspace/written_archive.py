@@ -212,7 +212,7 @@ def _image_forms(result):
 def _image_response(result):
     png=result["image"]
     if (result["media_type"]!="image/png" or result["projection_kind"]!="PRIVATE_RASTER_DERIVATIVE"
-        or type(png) is not bytes or not 8<len(png)<=MAX_BYTES or not png.startswith(b"\\x89PNG\\r\\n\\x1a\\n")
+        or type(png) is not bytes or not 8<len(png)<=MAX_BYTES or not png.startswith(bytes.fromhex("89504e470d0a1a0a"))
         or sha256(png).hexdigest()!=result["derivative_sha256"]):
         _fail()
     response=private(HttpResponse(png,content_type="image/png"))
