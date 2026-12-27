@@ -51,6 +51,7 @@ COLLECTION_ACTIONS = {
     "research_collection_archive",
     "research_collection_restore",
     "research_collect",
+    "research_collect_book",
     "research_save_search",
     "research_collection_add",
     "research_collection_add_fatwa",

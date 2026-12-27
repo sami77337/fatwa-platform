@@ -134,3 +134,8 @@ first PostgreSQL18 startup required its provisioned library path, with that fail
 startup preserved separately.
 
 Gate B **NOT_PASSED**; C/D/E **HOLD**; Phase01 **BLOCKED**; **NOT_DEPLOYED**.
+
+Follow-up: [BOOK_VERSION](BOOK_COLLECTIONS.md) is the candidate direct native book
+adapter; approved fatwa already has its own [extension](APPROVED_FATWA_COLLECTIONS.md).
+The original three-kind implementation described above is historical. No whole
+owner point 339 or production approval is claimed.

@@ -26,6 +26,25 @@ class CollectionMigrationAlignmentTests(TestCase):
         )
         self.assertEqual(operation.sql.strip(), expected)
         kinds = re.search(r"NEW.resource->>'kind' NOT IN \((.*?)\)", operation.sql).group(1)
-        self.assertEqual(set(re.findall(r"'([^']+)'", kinds)), SUPPORTED)
+        self.assertEqual(set(re.findall(r"'([^']+)'", kinds)), SUPPORTED - {"BOOK_VERSION"})
         self.assertFalse(operation.reversible)
         self.assertEqual(new.Migration.dependencies, [("research_workspace", "0002_collection_integrity")])
+
+    def test_book_kind_forward_migration_only_expands_the_existing_guard(self):
+        previous = importlib.import_module(
+            "apps.research_workspace.migrations.0003_approved_fatwa_resource_kind"
+        )
+        current = importlib.import_module(
+            "apps.research_workspace.migrations.0004_book_version_resource_kind"
+        )
+        operation, = current.Migration.operations
+        expected = previous.SQL.replace(
+            "'KNOWLEDGE','APPROVED_FATWA')",
+            "'KNOWLEDGE','APPROVED_FATWA','BOOK_VERSION')",
+        )
+        self.assertEqual(operation.sql.strip(), expected.strip())
+        kinds = re.search(r"NEW.resource->>'kind' NOT IN \((.*?)\)", operation.sql).group(1)
+        self.assertEqual(set(re.findall(r"'([^']+)'", kinds)), SUPPORTED)
+        self.assertFalse(operation.reversible)
+        self.assertEqual(current.Migration.dependencies,
+                         [("research_workspace", "0003_approved_fatwa_resource_kind")])
