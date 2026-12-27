@@ -71,7 +71,7 @@ class Selection:
         if self.context.action == "OPEN":
             # Ordinary OPEN uses READ. Filtered reopening additionally requires
             # the exact source be SEARCH-eligible before metadata is examined.
-            self.context.require_organization_search_source(case, opened_pin)
+            self.context.require_search_source(case, opened_pin)
         if not any(
             kind == "ALL" or source.kind == kind
             for source in self.context.documents[key].values()

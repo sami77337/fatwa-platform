@@ -164,7 +164,7 @@ class Scope:
         self.documents = {}
         self.extra_permissions = set()
         self.organization_selection = None
-        self.organization_search_sources = {}
+        self.extra_search_sources = {}
         self.semantic_snapshot = None
 
     def permit(self, case):
@@ -221,14 +221,15 @@ class Scope:
             raise cases.CaseConflict("search_document_capacity")
         return result
 
-    def require_organization_search_source(self, case, pin):
+    def require_search_source(self, case, pin):
         key = str(case.pk)
         if (key, "SEARCH") not in self.extra_permissions:
             raise cases.CaseConflict("search_action_denied")
         current = {row.key: row for row in self._read(case, privacy_action="SEARCH")}
         if not any(row.pin == pin for row in current.values()):
             raise cases.CaseConflict("search_result_stale_or_unavailable")
-        self.organization_search_sources[key] = current
+        if self.extra_search_sources.setdefault(key, current) != current:
+            raise cases.CaseConflict("search_current_sources_changed")
 
     def wrote(self, generation, documents):
         self.expected_generations.add((str(generation.pk), generation.digest))
@@ -245,7 +246,7 @@ class Scope:
                     raise cases.CaseConflict("search_current_sources_changed")
         for case_id, action in sorted(self.extra_permissions):
             self._permit(self.cases[case_id], action)
-        for case_id, expected in self.organization_search_sources.items():
+        for case_id, expected in self.extra_search_sources.items():
             current = {row.key: row for row in self._read(self.cases[case_id], privacy_action="SEARCH")}
             if current != expected:
                 raise cases.CaseConflict("search_current_sources_changed")
