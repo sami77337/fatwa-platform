@@ -100,6 +100,8 @@ class AuditEvent:
     context_digest: str
     status: str
     rank_digest: str = ""
+    run_id: str = ""
+    batch_digest: str = ""
 
 
 class RerankAudit(ABC):

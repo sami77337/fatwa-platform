@@ -102,3 +102,21 @@ class NumberedVerseNativeTests(LibraryFixture, TransactionTestCase):
             native.read_numbered_verse(**self.common, locator=self.locator)
         self.assertGreaterEqual(count, 2)
         self.assertFalse(CitationSet.objects.exists())
+
+    def test_one_policy_object_cannot_supply_both_independent_authorities(self):
+        class CombinedAuthority(FixtureAuthority, Authority):
+            def projection_epoch(self):
+                return "combined-policy-v1"
+
+            def permits(self, **kwargs):
+                return True
+
+        combined = CombinedAuthority(self.receipt["public_ref"])
+        registry = EditionRegistry((self.source,), authority=combined)
+        with override_settings(
+            FATWA_PRECISE_CITATIONS_AUTHORITY=combined,
+            FATWA_PRECISE_NUMBERED_VERSES_REGISTRY=registry,
+        ):
+            for read in (native.read_numbered_verse, native.cite_numbered_verse_candidate):
+                with self.assertRaises(cases.CaseConflict):
+                    read(**self.common, locator=self.locator)
