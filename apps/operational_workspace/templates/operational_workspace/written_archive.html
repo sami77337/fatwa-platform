@@ -2,7 +2,7 @@
 {% block content %}
 <p><a href="/casework/operations/">العودة إلى مساحة التشغيل</a></p>
 <h2>معاينة دفعة الفتاوى (تجريبية خاصة)</h2>
-<p>المعاينة لا تحفظ الحزمة في قاعدة البيانات ولا تنشر الفتاوى. الفحص الفني ليس اعتمادًا علميًا أو إذنًا باستعمال المصدر. لا تُعرض الملفات الأصلية أو الصور.</p>
+<p>المعاينة لا تحفظ الحزمة في قاعدة البيانات ولا تنشر الفتاوى. الفحص الفني ليس اعتمادًا علميًا أو إذنًا باستعمال المصدر. لا تُعرض الملفات الأصلية أو الصور في المعاينة.</p>
 <form method="post" action="/casework/operations/written-archive/" enctype="multipart/form-data">
 {% csrf_token %}
 <p><label for="archive-file">ملف ZIP تجريبي (حتى 192000 بايت)</label>
@@ -13,7 +13,7 @@
 {% if storage_enabled %}
 <section>
 <h2>حفظ وقراءة الأرشيف التجريبي</h2>
-<p>الحفظ اختياري ومستقل عن المعاينة. استخدم نفس الملف وبصمته الظاهرة في المعاينة. تُحفظ البايتات الأصلية داخل الأرشيف الخاص، دون إنشاء قضية أو اعتماد أو نشر. لا تتاح تنزيلات الملف أو الصور.</p>
+<p>الحفظ اختياري ومستقل عن المعاينة. استخدم نفس الملف وبصمته الظاهرة في المعاينة. تُحفظ البايتات الأصلية داخل الأرشيف الخاص، دون إنشاء قضية أو اعتماد أو نشر. لا تتاح تنزيلات الملف أو الصور الأصلية.</p>
 <form method="post" action="/casework/operations/written-archive/" enctype="multipart/form-data">
 {% csrf_token %}
 <input type="hidden" name="action" value="store">
@@ -103,6 +103,30 @@
 <p>الدفعة <bdi>{{ preview.batch_id }}</bdi> — الفتاوى {{ preview.records|length }} — الصور {{ preview.assets|length }}</p>
 <p>بصمة الحزمة <bdi>{{ preview.package_sha256 }}</bdi></p>
 <details><summary>بصمات المصادر والصور</summary><ul>{% for source in preview.sources %}<li>{{ source.original_name }} — <bdi>{{ source.sha256 }}</bdi></li>{% endfor %}{% for asset in preview.assets %}<li><bdi>{{ asset.id }}</bdi> — {{ asset.width }} × {{ asset.height }} — <bdi>{{ asset.sha256 }}</bdi></li>{% endfor %}</ul></details>
+</section>
+{% endif %}
+{% if image_forms %}
+<section aria-label="مواضع الصور في الدفعة المحفوظة">
+<h2>عرض الصور المشتقة الخاصة من مواضع محددة</h2>
+<p>كل طلب مستقل ويتطلب صلاحية قراءة الصورة الحالية. الناتج PNG مشتق من البكسلات فقط، وليس الملف الأصلي أو إذنًا بالنشر أو استعمال المصدر.</p>
+{% for placement in image_forms %}
+<form method="post" action="/casework/operations/written-archive/" target="_blank" rel="noopener">
+{% csrf_token %}
+<input type="hidden" name="action" value="view_image"><input type="hidden" name="synthetic" value="yes">
+<input type="hidden" name="namespace" value="{{ placement.namespace }}">
+<input type="hidden" name="producer_batch_id" value="{{ placement.producer_batch_id }}">
+<input type="hidden" name="raw_sha256" value="{{ placement.raw_sha256 }}">
+<input type="hidden" name="receipt_digest" value="{{ placement.receipt_digest }}">
+<input type="hidden" name="source_row_id" value="{{ placement.source_row_id }}">
+<input type="hidden" name="record_sha256" value="{{ placement.record_sha256 }}">
+<input type="hidden" name="section" value="{{ placement.section }}">
+<input type="hidden" name="block_id" value="{{ placement.block_id }}">
+<input type="hidden" name="asset_id" value="{{ placement.asset_id }}">
+<input type="hidden" name="asset_sha256" value="{{ placement.asset_sha256 }}">
+<button type="submit">عرض الصورة المشتقة: فتوى <bdi>{{ placement.source_row_id }}</bdi> — {% if placement.section == "question" %}السؤال{% else %}الجواب{% endif %} — <bdi>{{ placement.block_id }}</bdi> — <bdi>{{ placement.asset_id }}</bdi></button>
+</form>
+{% endfor %}
+{% if image_forms_truncated %}<p>تُعرض أول 256 موضعًا فقط في هذه الواجهة التجريبية.</p>{% endif %}
 </section>
 {% endif %}
 {% for record in records %}

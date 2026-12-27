@@ -2,17 +2,19 @@
 from datetime import timedelta
 from dataclasses import replace
 from hashlib import sha256
+from io import BytesIO
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TransactionTestCase, override_settings
 from django.utils import timezone
+from PIL import Image, PngImagePlugin
 
 from apps.casework.models import Case, AnswerRevision, CaseDecision
 from apps.written_archive.authority import ArchiveStoreAuthority, ArchiveReviewAuthority
 from apps.written_archive.models import ArchiveBatch, ArchiveRecord, ArchiveReviewEvent
-from apps.written_archive import services as store_services
+from apps.written_archive import services as store_services, image_projection
 from apps.staff_mfa.native_test_support import NativeFixture, NATIVE
 from apps.upload_security.models import QuarantinedFile, ScanAttempt, UploadAdmission
 from apps.upload_security.test_support import configure_scanner
@@ -83,6 +85,25 @@ class ReviewAuthority(ArchiveReviewAuthority):
             and values["auth_epoch"] == "epoch-1"
             and values["resource"].get("namespace") == "synthetic-a"
             and values["action"] in {"APPEND_REVIEW","READ_REVIEW_HISTORY"} - self.denied):
+            return self.until
+        return None
+
+
+class NativeImageAuthority(image_projection.ImageReadAuthority):
+    def __init__(self):
+        self.denied=False
+        self.until=timezone.now()+timedelta(minutes=10)
+        self.calls=[]
+
+    def projection_epoch(self):
+        return repr((self.denied,self.until.isoformat()))
+
+    def authorize(self, **values):
+        self.calls.append(values)
+        if (not self.denied and values["provider_id"]=="synthetic-mfa-directory"
+            and values["subject_id"]=="admin" and values["role"]=="ORGANIZER_ADMIN"
+            and values["auth_epoch"]=="epoch-1" and values["action"]=="IMAGE_READ"
+            and values["resource"].get("namespace")=="synthetic-a"):
             return self.until
         return None
 
@@ -371,3 +392,97 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertGreaterEqual(response.status_code,400)
         self.assertNotIn(event.digest.encode(),response.content)
         self.assertEqual(ArchiveReviewEvent.objects.count(),1)
+
+    def enable_images(self):
+        self.enable_store()
+        self.image_authority=NativeImageAuthority()
+        self.enterContext(override_settings(
+            FATWA_WRITTEN_ARCHIVE_IMAGE_ENABLED=True,
+            FATWA_WRITTEN_ARCHIVE_IMAGE_AUTHORITY=self.image_authority,
+        ))
+        buffer=BytesIO()
+        metadata=PngImagePlugin.PngInfo()
+        metadata.add_text("fixture-secret","PRIVATE_IMAGE_METADATA")
+        Image.new("RGB",(5,3),"red").save(buffer,format="PNG",pnginfo=metadata)
+        self.files["assets/A.png"]=buffer.getvalue()
+        self.raw=package(self.m,self.files)
+        client,page=self.login()
+        self.assertEqual(self.store_post(client,page).status_code,200)
+        batch=ArchiveBatch.objects.get()
+        row=ArchiveRecord.objects.get(batch=batch,source_row_id="000001")
+        self.image_exact=dict(namespace="synthetic-a",producer_batch_id=batch.producer_batch_id,
+            raw_sha256=batch.raw_sha256,receipt_digest=batch.digest,source_row_id=row.source_row_id,
+            record_sha256=row.record_sha256,section="question",block_id="q2",asset_id="A",
+            asset_sha256=sha256(self.files["assets/A.png"]).hexdigest())
+        return client,page
+
+    def image_post(self, client, page, **changes):
+        values={"csrfmiddlewaretoken":hidden(page,"csrfmiddlewaretoken"),
+                "action":"view_image","synthetic":"yes",**self.image_exact}
+        return client.post(PATH,urlencode({**values,**changes}),
+                           content_type="application/x-www-form-urlencoded")
+
+    def test_native_exact_image_post_derivative_no_original_or_domain_write(self):
+        client,page=self.enable_images()
+        before=self.counts()
+        batch=self.exact_read(client,page)
+        self.assertEqual(batch.status_code,200,batch.content)
+        self.assertContains(batch,'value="view_image"')
+        self.assertContains(batch,self.image_exact["asset_sha256"])
+        self.assertNotContains(batch,"data:image")
+        self.assertNotContains(batch,"PRIVATE_IMAGE_METADATA")
+        preview=self.request_preview(client,page)
+        self.assertNotContains(preview,'value="view_image"')
+        response=self.image_post(client,batch)
+        self.assertEqual(response.status_code,200,response.content)
+        self.assertEqual(response["Content-Type"],"image/png")
+        self.assertIn("no-store",response["Cache-Control"])
+        self.assertIn("default-src 'none'",response["Content-Security-Policy"])
+        self.assertEqual(response["X-Content-Type-Options"],"nosniff")
+        self.assertIn(response["Referrer-Policy"],{"no-referrer","same-origin"})
+        self.assertEqual(response["Cross-Origin-Resource-Policy"],"same-origin")
+        self.assertNotEqual(response.content,self.files["assets/A.png"])
+        self.assertNotIn(b"PRIVATE_IMAGE_METADATA",response.content)
+        with Image.open(BytesIO(response.content)) as im:
+            self.assertEqual(im.format,"PNG")
+            self.assertEqual(im.size,(5,3))
+            self.assertEqual(im.info,{})
+        self.assertEqual(self.counts(),before)
+        self.assertEqual(ArchiveBatch.objects.count(),1)
+        self.assertEqual(ArchiveRecord.objects.count(),2)
+        self.assertEqual(ArchiveReviewEvent.objects.count(),0)
+
+    def test_native_image_wrong_placement_identity_and_independent_grants_denied(self):
+        client,page=self.enable_images()
+        for changes in ({"block_id":"q1"},{"section":"answer"},{"asset_id":"B"},
+                        {"record_sha256":"a"*64},{"raw_sha256":"b"*64},
+                        {"asset_sha256":"c"*64},{"subject_id":"admin"}):
+            response=self.image_post(client,page,**changes)
+            self.assertGreaterEqual(response.status_code,400)
+            self.assertNotEqual(response["Content-Type"],"image/png")
+        self.image_authority.denied=True
+        self.assertGreaterEqual(self.image_post(client,page).status_code,400)
+        self.image_authority.denied=False
+        self.store_authority.denied={"READ_RECORD"}
+        self.assertGreaterEqual(self.image_post(client,page).status_code,400)
+        self.store_authority.denied.clear()
+        with override_settings(FATWA_WRITTEN_ARCHIVE_IMAGE_ENABLED=False):
+            self.assertGreaterEqual(self.image_post(client,page).status_code,400)
+        self.scanner.changes={"complete":False}
+        self.assertGreaterEqual(self.image_post(client,page).status_code,400)
+
+    def test_native_image_csrf_and_revocation_after_response_creation(self):
+        client,page=self.enable_images()
+        self.assertEqual(self.image_post(client,page,csrfmiddlewaretoken="bad").status_code,403)
+        anonymous=Client(enforce_csrf_checks=True,REMOTE_ADDR="127.0.0.1",HTTP_HOST="127.0.0.1")
+        self.assertGreaterEqual(self.image_post(anonymous,page).status_code,400)
+        actual=archive._image_response
+        def revoke_after_response(*args,**kwargs):
+            response=actual(*args,**kwargs)
+            self.image_authority.denied=True
+            return response
+        with patch.object(archive,"_image_response",side_effect=revoke_after_response):
+            response=self.image_post(client,page)
+        self.assertGreaterEqual(response.status_code,400)
+        self.assertNotEqual(response["Content-Type"],"image/png")
+        self.assertNotIn(b"\x89PNG",response.content)

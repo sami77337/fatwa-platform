@@ -13,6 +13,7 @@ import re
 from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
 from django.db import DatabaseError
+from django.http import HttpResponse
 from django.shortcuts import render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_protect
@@ -174,6 +175,74 @@ def _review_enabled():
         return False
 
 
+def _image_enabled():
+    from apps.written_archive import image_projection
+    if not _storage_enabled():
+        return False
+    try:
+        image_projection._policy()
+        return True
+    except cases.CaseConflict:
+        return False
+
+
+def _image_forms(result):
+    """Exact placements from an already authorized, freshly verified batch only."""
+    from apps.written_archive import contract
+    receipt,preview=result["receipt"],result["preview"]
+    assets={asset["id"]:asset for asset in preview["assets"]}
+    forms=[]
+    for record in preview["records"]:
+        digest=contract.digest(contract.canonical(record))
+        for section in ("question","answer"):
+            for block in record[section]:
+                if block["type"]=="image":
+                    asset=assets[block["asset_id"]]
+                    if len(forms)>=256:
+                        return forms,True
+                    forms.append(dict(namespace=receipt["namespace"],
+                        producer_batch_id=receipt["producer_batch_id"],
+                        raw_sha256=receipt["raw_sha256"],receipt_digest=receipt["receipt_digest"],
+                        source_row_id=record["id"],record_sha256=digest,
+                        section=section,block_id=block["id"],asset_id=asset["id"],
+                        asset_sha256=asset["sha256"]))
+    return forms,False
+
+
+def _image_response(result):
+    png=result["image"]
+    if (result["media_type"]!="image/png" or result["projection_kind"]!="PRIVATE_RASTER_DERIVATIVE"
+        or type(png) is not bytes or not 8<len(png)<=MAX_BYTES or not png.startswith(b"\\x89PNG\\r\\n\\x1a\\n")
+        or sha256(png).hexdigest()!=result["derivative_sha256"]):
+        _fail()
+    response=private(HttpResponse(png,content_type="image/png"))
+    response["Content-Security-Policy"]="default-src 'none'; sandbox; base-uri 'none'; frame-ancestors 'none'"
+    response["Content-Disposition"]='inline; filename="archive-image.png"'
+    response["Referrer-Policy"]="no-referrer"
+    response["Cross-Origin-Resource-Policy"]="same-origin"
+    return response
+
+
+def _image_action(request,scope):
+    from apps.written_archive import image_projection
+    keys={"namespace","producer_batch_id","raw_sha256","receipt_digest","source_row_id",
+          "record_sha256","section","block_id","asset_id","asset_sha256"}
+    fields=keys|{"csrfmiddlewaretoken","action","synthetic"}
+    if (request.content_type!="application/x-www-form-urlencoded" or request.FILES
+        or set(request.POST)!=fields or any(len(request.POST.getlist(k))!=1 for k in request.POST)
+        or request.POST["synthetic"]!="yes" or request.POST["action"]!="view_image"):
+        raise ArchiveError("wrong_form")
+    scope.recheck()
+    result=image_projection.read_image(**{key:request.POST[key] for key in keys},
+        provider=scope.provider,subject_id=scope.actor.subject_id,
+        synthetic_fixtures_only=True,request_pins=scope.pins)
+    response=_image_response(result)
+    scope.recheck()
+    sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,
+                                code="written_archive_response_unavailable")
+    return response
+
+
 def _context():
     return {"storage_enabled":_storage_enabled(),"review_enabled":_review_enabled()}
 
@@ -217,6 +286,8 @@ def _storage_action(request,scope):
     action=request.POST.get("action")
     if action in {"append_review","read_history"}:
         return _review_action(request,scope)
+    if action=="view_image":
+        return _image_action(request,scope)
     if action=="store":
         raw=_form(request,storage=True)
     else:
@@ -238,6 +309,8 @@ def _storage_action(request,scope):
     elif action=="read_batch":
         result=services.read_batch(producer_batch_id=request.POST[key],**common)
         context.update(staged_receipt=result["receipt"],preview=result["preview"],records=result["preview"]["records"])
+        if _image_enabled():
+            context["image_forms"],context["image_forms_truncated"]=_image_forms(result)
     else:
         result=services.read_record(source_row_id=request.POST[key],**common)
         context["stored_record"]=result
@@ -263,7 +336,7 @@ def can_open(request,directory,actor,deadline):
 
 
 @mfa.native
-@sensitive_post_parameters("synthetic","namespace","expected_digest","producer_batch_id","source_row_id","confirm","receipt_digest","record_sha256","previous_digest","kind","finding")
+@sensitive_post_parameters("synthetic","namespace","expected_digest","producer_batch_id","source_row_id","confirm","receipt_digest","record_sha256","previous_digest","kind","finding","raw_sha256","section","block_id","asset_id","asset_sha256")
 @csrf_protect
 def workspace(request):
     if not enabled():return denied("written_archive_unavailable",404)
