@@ -1,5 +1,7 @@
 """Native private collection forms; signed state binds browser, owner and case."""
 
+from dataclasses import asdict
+
 from django.core import signing
 from django.core.exceptions import SuspiciousOperation
 from django.db import DatabaseError
@@ -30,6 +32,7 @@ ACTIONS = {
     "research_collection_archive",
     "research_collection_restore",
     "research_collect",
+    "research_collect_book",
     "research_save_search",
     "research_collection_add",
     "research_collection_add_fatwa",
@@ -118,6 +121,8 @@ def workspace(request):
         required = {"action", "case_ref"}
         if action in {"research_collect", "research_save_search"}:
             required.add("source_state")
+        elif action == "research_collect_book":
+            required.add("version_id")
         elif action != "research_collections":
             required.add("state")
         if action in {
@@ -180,18 +185,30 @@ def workspace(request):
             policy_boundary(),
         ):
             changes = {}
-            chooser = action in {"research_collect", "research_save_search"}
+            chooser = action in {"research_collect", "research_collect_book", "research_save_search"}
             if chooser or action == "research_collections":
                 pending = None
+                source_state = fields.get("source_state", "")
                 if action == "research_collect":
                     resource = collections._resource(source["resource"])
                     pending = views.services.open_resource(**common, resource=resource)
+                elif action == "research_collect_book":
+                    resource = collections.library_book_resource(
+                        **common, version_id=fields["version_id"]
+                    )
+                    pending = views.services.open_resource(**common, resource=resource)
                 result = _states(binding, collections.list_collections(**common))
+                if action == "research_collect_book":
+                    source_state = views._token(
+                        binding, result,
+                        dict(query="", kind="all", edition_id=None, printed_part="", printed_page=None),
+                        asdict(resource),
+                    )
                 return _page(
                     request,
                     result=result,
-                    chooser="item" if action == "research_collect" else "search" if chooser else "",
-                    source_state=fields.get("source_state", ""),
+                    chooser="item" if action in {"research_collect", "research_collect_book"} else "search" if chooser else "",
+                    source_state=source_state,
                     pending=pending,
                 )
             if action == "research_collection_create":
@@ -287,7 +304,7 @@ def workspace(request):
                     expected_revision=state["collection_revision"],
                 )["opened"]
                 for item in opened:
-                    if item["kind"] == "APPROVED_FATWA":
+                    if item["kind"] in {"APPROVED_FATWA", "BOOK_VERSION"}:
                         # This case-owned answer is not an editable reference.
                         # Its current signed comparison is the authorized reader.
                         continue

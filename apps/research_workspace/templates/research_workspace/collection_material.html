@@ -21,6 +21,17 @@
     <p>نسخة الجواب {{ item.opened.answer_revision }} · القضية <bdi>{{ item.opened.case_ref }}</bdi></p>
     <pre class="original">
 {{ item.opened.text }}</pre>
+  {% elif item.kind == 'BOOK_VERSION' %}
+    <p>نسخة كتاب محددة من المكتبة الداخلية؛ اختيارها لا يثبت استدلالًا علميًا ولا يمنح نشرًا أو تصديرًا.</p>
+    <dl>
+      <dt>العمل</dt><dd>{{ item.opened.work_title }}</dd>
+      <dt>الطبعة</dt><dd>{{ item.opened.edition_label|default:"غير موصوفة" }}</dd>
+      <dt>صاحب المادة كما ورد</dt><dd>{{ item.opened.creator|default:"غير متوفر" }}</dd>
+      <dt>الموضع</dt><dd>{{ item.opened.source_locator|default:"غير محدد" }}</dd>
+      <dt>نسخة المصدر</dt><dd>{{ item.opened.source_version }} · {{ item.opened.number }}</dd>
+    </dl>
+    {% if item.opened.has_file %}<p>ملف هذه النسخة محفوظ ويُفتح عبر القارئ الأصلي بعد التحقق الحالي.</p>{% else %}<p>مرجع وصفي؛ لا يوجد ملف رقمي مرفق.</p>{% endif %}
+    <form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="rl_item"><input type="hidden" name="case_ref" value="{{ result.public_ref }}"><input type="hidden" name="version_id" value="{{ item.resource.identifier }}"><button>فتح النسخة المحددة في المكتبة</button></form>
   {% elif item.kind == 'KNOWLEDGE' %}
     <p>علاقة معتمدة بشريًا ضمن المنشور المصرح.</p>
     {% if item.opened.source %}<p>{{ item.opened.source.work_title }} · {{ item.opened.source.edition_title }}</p><p>جزء {{ item.opened.source.printed_part }} · صفحة {{ item.opened.source.printed_page }} · مرجع فهرسي.</p>{% endif %}

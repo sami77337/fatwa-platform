@@ -2,6 +2,8 @@
 
 import uuid
 
+from django.apps import apps
+from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
 from django.db import DatabaseError
 from django.http import HttpResponse
@@ -237,6 +239,11 @@ def _page(request, common, *, selected_id=None, edit=False, message="", query=""
                     {
                         "result": result,
                         "selected": selected,
+                        "book_collections_enabled": (
+                            apps.is_installed("apps.research_workspace")
+                            and getattr(settings, "FATWA_RESEARCH_WORKSPACE_ENABLED", False) is True
+                            and getattr(settings, "FATWA_RESEARCH_COLLECTIONS_ENABLED", False) is True
+                        ),
                         "editing": edit,
                         "fields": fields,
                         "kinds": LABELS,
