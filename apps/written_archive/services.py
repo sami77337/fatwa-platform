@@ -1,0 +1,395 @@
+"""Owned PostgreSQL synthetic archive storage, private and case-independent.
+
+The service exposes no HTTP route, source-byte reader, or scientific/public
+transition. A future HTTP caller must supply its own current request-bound
+operational directory and keep final response pins in the native boundary.
+"""
+import json
+import os
+from copy import deepcopy
+from dataclasses import asdict
+from hashlib import sha256
+
+from django.conf import settings
+from django.db import IntegrityError, connection
+from django.utils import timezone
+
+from apps.casework import services as cases
+from apps.delivery_queue.services import synthetic_queue_atomic
+from apps.operational_workspace import identity
+from apps.operational_workspace.written_archive import (
+    _existing_blocked_or_unavailable, _scanner_selected,
+)
+from apps.platform_recovery.integration import mutation_service, require_admission
+from apps.staff_sessions import integration as sessions
+from apps.upload_security.contract import MAX_BYTES
+from tools.written_fatwa_preview.archive_word import ArchiveError
+from tools.written_fatwa_preview.native_preflight import prepare
+
+from . import contract
+from .authority import ArchiveStoreAuthority
+from .models import ArchiveBatch, ArchiveRecord
+
+
+def deny():
+    raise cases.CaseConflict("written_archive_store_unavailable")
+
+
+def enabled():
+    return (
+        os.environ.get("FATWA_PRODUCTION") == "0"
+        and getattr(settings, "FATWA_WRITTEN_ARCHIVE_STORE_ENABLED", False) is True
+        and getattr(settings, "FATWA_OPERATIONAL_WORKSPACE_ENABLED", False) is True
+    )
+
+
+def policy():
+    authority = getattr(settings, "FATWA_WRITTEN_ARCHIVE_STORE_AUTHORITY", None)
+    if not enabled() or not isinstance(authority, ArchiveStoreAuthority):
+        deny()
+    try:
+        revision = authority.projection_epoch()
+    except Exception:
+        deny()
+    if type(revision) is not str or not 1 <= len(revision) <= 131072:
+        deny()
+    return authority, revision
+
+
+class Scope:
+    """Exact, independent grants; direct trusted owned fixture calls only."""
+
+    def __init__(self, provider, subject_id, synthetic_fixtures_only):
+        cases._guard(synthetic_fixtures_only)
+        require_admission()
+        self.policy = policy()
+        self.directory = identity.configured(provider)
+        # When the application has staff sessions, accept only an actual
+        # request-bound operations provider; no raw identity fallback.
+        if sessions.enabled() and type(provider) is not identity.RequestDirectory:
+            deny()
+        if getattr(settings, "FATWA_STAFF_MFA_ENABLED", False) is True and not sessions.enabled():
+            deny()
+        self.provider = provider
+        self.epoch = identity.epoch(provider)
+        self.actor = identity.resolve(provider, subject_id)
+        self.actor_pin = identity.pin(self.actor)
+        self.deadline = self.actor.valid_until
+        self.calls = []
+        self.pins()
+
+    def pins(self):
+        require_admission()
+        current = policy()
+        if (
+            current[0] is not self.policy[0] or current[1] != self.policy[1]
+            or identity.configured(self.provider) is not self.directory
+            or identity.epoch(self.provider) != self.epoch
+            or self.deadline <= timezone.now()
+        ):
+            deny()
+
+    def _grant(self, action, resource):
+        try:
+            until = self.policy[0].authorize(
+                provider_id=self.provider.provider_id,
+                subject_id=self.actor.subject_id,
+                role=self.actor.role,
+                auth_epoch=self.actor.auth_epoch,
+                action=action,
+                resource=deepcopy(resource),
+            )
+        except Exception:
+            deny()
+        if not identity.valid_deadline(until):
+            deny()
+        self.deadline = min(self.deadline, until)
+
+    def permit(self, action, resource):
+        self.pins()
+        self._grant(action, resource)
+        self.calls.append((action, deepcopy(resource)))
+        self.pins()
+
+    def check(self):
+        self.pins()
+        actor = identity.resolve(self.provider, self.actor.subject_id)
+        if identity.pin(actor) != self.actor_pin or actor.valid_until < self.deadline:
+            deny()
+        for action, resource in self.calls:
+            self._grant(action, resource)
+        self.pins()
+
+
+def _namespace(value):
+    try:
+        return contract.namespace(value)
+    except ArchiveError:
+        deny()
+
+
+def _identifier(value):
+    try:
+        return contract.identifier(value)
+    except ArchiveError:
+        deny()
+
+
+def _resource(namespace, raw):
+    if type(raw) is not bytes or not 1 <= len(raw) <= MAX_BYTES:
+        deny()
+    return {"namespace": namespace, "raw_sha256": sha256(raw).hexdigest(), "raw_size": len(raw)}
+
+
+def _scan(raw, scope):
+    if connection.in_atomic_block:
+        deny()  # no external scanner or waiting under a database transaction
+    selected = _scanner_selected()
+
+    def check():
+        scope.check()
+        if _scanner_selected() != selected:
+            deny()
+
+    def blocked(value):
+        return _existing_blocked_or_unavailable(value, selected)
+
+    try:
+        return prepare(raw, scanner=selected[3], policy=selected[1],
+                       allow_synthetic=selected[5], check=check, blocked=blocked)
+    except ArchiveError:
+        deny()
+
+
+def _scan_evidence(receipt):
+    return contract.canonical({
+        "kind": "EPHEMERAL_EXACT_SCAN_AT_INTAKE",
+        "durable_clearance": False,
+        "scanner": asdict(receipt.spec),
+        "policy": asdict(receipt.policy),
+        "files": [list(value) for value in receipt.files],
+    })
+
+
+def _seal_body(batch):
+    keys = (
+        "id", "namespace", "producer_batch_id", "raw_size", "raw_sha256",
+        "manifest_sha256", "preview_schema", "preview_sha256", "scan_sha256",
+        "record_count", "provider_id", "subject_id", "auth_epoch",
+    )
+    return {key: str(batch.id) if key == "id" else getattr(batch, key) for key in keys}
+
+
+def _entries(batch):
+    return list(batch.records.order_by("ordinal").values(
+        "ordinal", "source_row_id", "record_payload", "record_sha256", "namespace"
+    ))
+
+
+def _fingerprint():
+    # Used under the archive write lock; cannot silently accept an unexpected
+    # append performed by a grant callback.
+    return (
+        set(ArchiveBatch.objects.values_list("id", "digest")),
+        set(ArchiveRecord.objects.values_list("id", "batch_id", "record_sha256")),
+    )
+
+
+def _check_receipt(receipt):
+    try:
+        receipt.check()
+    except ArchiveError:
+        deny()
+
+
+def _verify(batch, preview, receipt, entries=None):
+    try:
+        raw = bytes(batch.raw)
+        expected = contract.derive_index(raw, preview)
+        payload = contract.canonical(preview)
+        scan = json.loads(batch.scan_payload)
+        body = contract.canonical(_seal_body(batch))
+        if (
+            batch.raw_size != len(raw)
+            or batch.raw_sha256 != sha256(raw).hexdigest()
+            or batch.producer_batch_id != preview["batch_id"]
+            or batch.preview_schema != preview["schema"]
+            or batch.manifest_sha256 != preview["manifest_sha256"]
+            or batch.preview_payload != payload
+            or batch.preview_sha256 != contract.digest(payload)
+            or batch.record_count != len(expected)
+            or type(scan) is not dict
+            or set(scan) != {"kind", "durable_clearance", "scanner", "policy", "files"}
+            or scan["kind"] != "EPHEMERAL_EXACT_SCAN_AT_INTAKE"
+            or scan["durable_clearance"] is not False
+            or scan["files"] != [list(value) for value in receipt.files]
+            or batch.scan_payload != contract.canonical(scan)
+            or batch.scan_sha256 != contract.digest(batch.scan_payload)
+            or batch.canonical_payload != body
+            or batch.digest != contract.digest(body)
+            or (entries if entries is not None else _entries(batch))
+                != [{**row, "namespace": batch.namespace} for row in expected]
+        ):
+            deny()
+    except (ArchiveError, ValueError, TypeError, KeyError):
+        deny()
+
+
+def _summary(batch):
+    return {
+        "id": str(batch.id),
+        "namespace": batch.namespace,
+        "producer_batch_id": batch.producer_batch_id,
+        "raw_sha256": batch.raw_sha256,
+        "raw_size": batch.raw_size,
+        "manifest_sha256": batch.manifest_sha256,
+        "record_count": batch.record_count,
+        "receipt_digest": batch.digest,
+        "status": "REVIEW_REQUIRED",
+        "scientific_approval": False,
+        "publication_authorized": False,
+        "source_rights_verified": False,
+    }
+
+
+@mutation_service
+def stage(*, namespace, raw, provider, subject_id, synthetic_fixtures_only=False):
+    scope = Scope(provider, subject_id, synthetic_fixtures_only)
+    namespace = _namespace(namespace)
+    resource = _resource(namespace, raw)
+    scope.permit("SCAN_STAGE", resource)
+    preview, receipt = _scan(raw, scope)
+    try:
+        entries = contract.derive_index(raw, preview)
+        payload = contract.canonical(preview)
+    except ArchiveError:
+        deny()
+    exact = {**resource, "producer_batch_id": preview["batch_id"],
+             "preview_sha256": contract.digest(payload)}
+    scope.permit("STORE", exact)
+    try:
+        with synthetic_queue_atomic():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(748663,1)")
+            expected = _fingerprint()
+            _check_receipt(receipt)
+            if _fingerprint() != expected:
+                deny()
+            old = ArchiveBatch.objects.filter(
+                namespace=namespace, producer_batch_id=preview["batch_id"]
+            ).first()
+            if old is not None:
+                if (old.provider_id, old.subject_id) != (scope.provider.provider_id, scope.actor.subject_id):
+                    deny()
+                if old.raw_sha256 != resource["raw_sha256"] or bytes(old.raw) != raw:
+                    deny()
+                _verify(old, preview, receipt)
+                _check_receipt(receipt)
+                if _fingerprint() != expected:
+                    deny()
+                return _summary(old)
+            if ArchiveBatch.objects.count() >= contract.MAX_BATCHES:
+                deny()
+            if ArchiveRecord.objects.filter(
+                namespace=namespace, source_row_id__in=[e["source_row_id"] for e in entries]
+            ).exists():
+                deny()
+            evidence = _scan_evidence(receipt)
+            batch = ArchiveBatch(
+                namespace=namespace,
+                producer_batch_id=preview["batch_id"],
+                raw=raw,
+                raw_size=len(raw),
+                raw_sha256=resource["raw_sha256"],
+                manifest_sha256=preview["manifest_sha256"],
+                preview_schema=preview["schema"],
+                preview_payload=payload,
+                preview_sha256=exact["preview_sha256"],
+                scan_payload=evidence,
+                scan_sha256=contract.digest(evidence),
+                record_count=len(entries),
+                provider_id=scope.provider.provider_id,
+                subject_id=scope.actor.subject_id,
+                auth_epoch=scope.actor.auth_epoch,
+            )
+            batch.canonical_payload = contract.canonical(_seal_body(batch))
+            batch.digest = contract.digest(batch.canonical_payload)
+            batch.save(force_insert=True)
+            rows = [ArchiveRecord(batch=batch, namespace=namespace, **value) for value in entries]
+            ArchiveRecord.objects.bulk_create(rows)
+            expected[0].add((batch.pk, batch.digest))
+            expected[1].update((row.pk, batch.pk, row.record_sha256) for row in rows)
+            _verify(batch, preview, receipt)
+            _check_receipt(receipt)
+            if _fingerprint() != expected:
+                deny()
+            return _summary(batch)
+    except IntegrityError:
+        deny()
+
+
+def _project(scope, namespace, batch, row=None):
+    if batch is None or batch.namespace != namespace:
+        deny()
+    raw = bytes(batch.raw)
+    resource = {**_resource(namespace, raw), "producer_batch_id": batch.producer_batch_id}
+    if resource["raw_sha256"] != batch.raw_sha256 or resource["raw_size"] != batch.raw_size:
+        deny()
+    scope.permit("SCAN_READ", resource)
+    preview, receipt = _scan(raw, scope)
+    _verify(batch, preview, receipt)
+    exact = {**resource, "preview_sha256": batch.preview_sha256, "receipt_digest": batch.digest}
+    if row is None:
+        scope.permit("READ_ARCHIVE", exact)
+        result = {"receipt": _summary(batch), "preview": deepcopy(preview)}
+    else:
+        # Independent permission to disclose just one indexed record.
+        scope.permit("READ_RECORD", {
+            **exact, "source_row_id": row.source_row_id, "record_sha256": row.record_sha256,
+        })
+        if (
+            row.batch_id != batch.id or row.namespace != namespace
+            or not 1 <= row.ordinal <= batch.record_count
+            or row.record_payload != contract.canonical(preview["records"][row.ordinal - 1])
+        ):
+            deny()
+        result = {
+            "namespace": namespace,
+            "source_row_id": row.source_row_id,
+            "record": deepcopy(preview["records"][row.ordinal - 1]),
+            "record_sha256": row.record_sha256,
+            "status": "REVIEW_REQUIRED",
+            "scientific_approval": False,
+            "publication_authorized": False,
+            "source_rights_verified": False,
+        }
+    # All bytes are reverified on read. No raw package/blob is returned.
+    _check_receipt(receipt)
+    fresh = ArchiveBatch.objects.filter(pk=batch.pk).first()
+    if fresh is None or bytes(fresh.raw) != raw or fresh.digest != batch.digest:
+        deny()
+    _verify(fresh, preview, receipt)
+    scope.pins()
+    return result
+
+
+@mutation_service
+def read_batch(*, namespace, producer_batch_id, provider, subject_id, synthetic_fixtures_only=False):
+    scope = Scope(provider, subject_id, synthetic_fixtures_only)
+    namespace, producer_batch_id = _namespace(namespace), _identifier(producer_batch_id)
+    scope.permit("READ_INDEX", {"namespace": namespace, "producer_batch_id": producer_batch_id})
+    batch = ArchiveBatch.objects.filter(namespace=namespace, producer_batch_id=producer_batch_id).first()
+    return _project(scope, namespace, batch)
+
+
+@mutation_service
+def read_record(*, namespace, source_row_id, provider, subject_id, synthetic_fixtures_only=False):
+    scope = Scope(provider, subject_id, synthetic_fixtures_only)
+    namespace, source_row_id = _namespace(namespace), _identifier(source_row_id)
+    scope.permit("READ_INDEX", {"namespace": namespace, "source_row_id": source_row_id})
+    row = ArchiveRecord.objects.select_related("batch").filter(
+        namespace=namespace, source_row_id=source_row_id
+    ).first()
+    if row is None:
+        deny()
+    return _project(scope, namespace, row.batch, row=row)

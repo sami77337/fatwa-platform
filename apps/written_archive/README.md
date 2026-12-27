@@ -1,0 +1,91 @@
+# Historical written-fatawa archive (synthetic native service candidate)
+
+This is a new private, write-once historical archive, independent of Case. It
+does **not** turn an uploaded manuscript into a fatwa draft, canonical answer,
+scholarly decision, or public edition.
+
+## API and identity
+
+The app is installed only in the campaign development composition, with the
+explicit `FATWA_WRITTEN_ARCHIVE_STORE_ENABLED=False` and independent
+`FATWA_WRITTEN_ARCHIVE_STORE_AUTHORITY=None` defaults. It exposes **no HTTP route**.
+The earlier ephemeral preview (OPEN/SCAN/PREVIEW) neither enables this store nor
+grants archive access. The internal synthetic service requires a current
+configured operational identity, a separate ArchiveStoreAuthority, the
+owned PostgreSQL guard and existing recovery admission. When sessions are
+enabled, only a current operations RequestDirectory may be passed. No browser
+inputs supply provider, subject, epoch, or role. A future HTTP integration must
+bind MFA, CSRF, current route grants and final response/middleware checks; this
+slice does not implement that integration.
+
+Independently authorized actions:
+
+* SCAN_STAGE: exact namespace, package SHA-256 and size.
+* STORE: same plus explicit producer batch ID and preview digest.
+* READ_INDEX: namespace and requested batch ID or source row ID, before lookup.
+* SCAN_READ: exact stored package bytes in scoped archive.
+* READ_ARCHIVE: exact package plus preview/receipt digests.
+* READ_RECORD: exact package and exactly selected stable record ID/digest.
+  Returns only the selected record (no whole-batch preview or count).
+
+All methods require synthetic_fixtures_only=True and explicit current grants.
+A stable lowercase namespace is separately authorized; producer batch_id never
+creates or chooses that namespace. IDs are exact strings (leading zeroes remain).
+The same uploader provider/subject may replay the **same exact ZIP** in the same
+namespace under current STORE permission; a different ZIP with the same producer
+batch ID, a conflicting namespace+record ID in any batch, or another actor's
+replay is rejected as a whole. Different independently authorized namespaces
+never silently merge, even when raw bytes match. There is no destructive update,
+idempotency-key substitute, replacement, or reinterpretation of old approval.
+
+## Storage and scanning
+
+ArchiveBatch retains original inline ZIP bytea, canonical preview, historical
+ephemeral scan-file list/spec/policy, exact SHA-256/size/manifest/preview hashes,
+fixed review-required schema, and actual uploading provider/subject/epoch.
+ArchiveRecord indexes each fatwa in declared order using exact source ID,
+canonical record text and SHA-256. All source and image member bytes remain
+inside the ZIP: source version locators and digests are unverified manifest
+metadata, **not** rights or attribution authority.
+
+The existing native preflight bounds the raw and expanded ZIP to 192000 bytes,
+21 members, and 4M aggregate decoded pixels. It checks the envelope and all
+members with current scanner admission before interpretation, rejects old
+blocked/stale ledger bytes, and records historical evidence only. No canonical
+quarantine admission or durable CLEAN receipt is created; each full read
+reverifies/re-scans exact archived bytes under current scanner/identity/grants.
+The private service returns no original bytes or downloadable URL.
+No file storage adapter, source rights, source byte exposure, human archive
+review decision, scientific approval, canonical Case or publication is created.
+The initial archive is additionally bounded to 32 batches globally. Larger real
+corpora, dedicated archive scope retention/classification, source-version rights
+decisions and technical/scientific review remain future work, not implicit
+support now.
+
+## Integrity and recovery
+
+SQL triggers check original byte hash/size, payload seals, immutable relationships,
+namespace/row identity, and deferred completeness of the archive index. UPDATE
+and DELETE reject on both tables. SQL does not implement a ZIP interpreter; the
+trusted service re-parses original bytes and checks every indexed record at read.
+Application custody does not defend against arbitrary privileged PostgreSQL/Python
+administration. Migration 0002 only adds guards; reversing migration 0001 would
+delete historical data and is not a retention operation.
+
+Inline bytea is covered by the database backup baseline of all rows. No
+private-filesystem GC owner registration is needed. The recovery service fixture
+creates a neutral two-record ZIP through the archive service; the actual
+functional encrypted recovery harness is explicitly registered for both new
+tables and verifies fresh-process exact bytes, ordered index, read-after-denial
+with an independent current synthetic identity, and rejection of mutable history.
+No sessions, rights or source permissions are restored from archive contents.
+Native PG17/18 tests and the full encrypted drill remain mandatory; the isolated
+local run in the authoring environment has only pure tests and Python compilation.
+
+Verification:
+
+    python infra/dev/with_casework_postgres.py --pg-bin /path/to/pgsql/bin --major 17 --settings config.settings.campaign_review -- python manage.py test apps.written_archive.test_contract apps.written_archive.tests apps.written_archive.test_recovery --noinput --verbosity 2
+
+Repeat on PG18, then the existing aggregate native functional and encrypted restore
+campaign. No production configuration, deployment or real source ingestion is
+included by this candidate.

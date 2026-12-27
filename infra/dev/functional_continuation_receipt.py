@@ -179,8 +179,20 @@ NEW_WORKFLOWS = {
         "derived_maintenance_derivativeclear",
         "derived_maintenance_derivativerebuild",
     ),
+    "apps.written_archive.recovery_support": (
+        "written_archive_archivebatch",
+        "written_archive_archiverecord",
+    ),
 }
 RESTORED_DENIAL_CHECKS = {
+    "apps.written_archive.recovery_support": {
+        "store_disabled": 1,
+        "missing_store_authority": 1,
+        "inactive_current_identity": 1,
+        "foreign_namespace": 1,
+        "revoked_archive_read": 1,
+        "incomplete_current_scan": 1,
+    },
     "apps.research_library.recovery_support": {
         "missing_authority": 3,
         "missing_identity_provider": 3,
@@ -1175,10 +1187,10 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
     expected_tables = {*PRIOR_TABLES, *new_tables}
     require(
         len(PRIOR_TABLES) == 22
-        and len(new_tables) == 86
-        and len(expected_tables) == 108
+        and len(new_tables) == 88
+        and len(expected_tables) == 110
         and set(recovery["tables"]) == expected_tables,
-        "Exactly the 108 prior and new recovery tables are required",
+        "Exactly the 110 prior and new recovery tables are required",
     )
     require(
         all(
@@ -1192,7 +1204,7 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
         isinstance(restored_results, dict)
         and set(restored_results) == expected_workflows
         and all(isinstance(value, dict) and value for value in restored_results.values()),
-        "All forty-two fresh-process workflow result records are required",
+        "All forty-three fresh-process workflow result records are required",
     )
     for helper, expected in RESTORED_DENIAL_CHECKS.items():
         result = restored_results[helper]

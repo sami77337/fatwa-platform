@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     "apps.development_taxonomy",
     "apps.public_teaching",
     "apps.operational_workspace",
+    "apps.written_archive",
     "apps.ai_gateway",
     "apps.staff_sessions",
     "apps.data_privacy",
@@ -88,6 +89,8 @@ FATWA_STAFF_SESSION_RUNTIME_EPOCH = None
 FATWA_DATA_PRIVACY_ENABLED = False
 FATWA_DATA_PRIVACY_AUTHORITY = None
 FATWA_WRITTEN_ARCHIVE_PREVIEW_ENABLED = False
+FATWA_WRITTEN_ARCHIVE_STORE_ENABLED = False
+FATWA_WRITTEN_ARCHIVE_STORE_AUTHORITY = None
 FATWA_WRITTEN_ARCHIVE_AUTHORITY = None
 FATWA_OPERATIONAL_WORKSPACE_ENABLED = False
 FATWA_OPERATIONAL_WORKSPACE_AUTHORITY = None

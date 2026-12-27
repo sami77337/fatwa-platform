@@ -57,6 +57,7 @@ ADDITIONAL_WORKFLOWS = (
     "apps.media_derivatives.recovery_support",
     "apps.derived_maintenance.recovery_support",
     "apps.record_suppression.recovery_support",
+    "apps.written_archive.recovery_support",
 )
 
 
