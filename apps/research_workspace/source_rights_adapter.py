@@ -43,6 +43,37 @@ class SourceRightsAdapter(ResearchRights):
                 and sha256(answer.text.encode("utf-8")).hexdigest() == answer.text_sha256
                 and resource == Resource("APPROVED_FATWA", str(answer.pk), answer.text_sha256)
             )
+        if resource.kind == "BOOK_VERSION":
+            # Native library versions are not external TOC/transcript records.
+            # Identity-only predicate; book_sources.authorized must separately
+            # require native LibraryAuthority READ and the current use lease.
+            if action not in {"DISCOVER", "READ_METADATA"}:
+                return False
+            case = Case.objects.filter(public_ref=case_ref).first()
+            if case is None:
+                return False
+            from . import book_sources
+            from apps.casework.services import CaseConflict
+
+            try:
+                return book_sources.row_resource(case, resource.identifier) == resource
+            except CaseConflict:
+                return False
+        if resource.kind == "LESSON_VERSION":
+            # Native scholarly lesson identity only. The domain reader
+            # separately rechecks READ_LESSON and never grants READ_MEDIA.
+            if action not in {"DISCOVER", "READ_METADATA"}:
+                return False
+            case = Case.objects.filter(public_ref=case_ref).first()
+            if case is None:
+                return False
+            from apps.casework.services import CaseConflict
+            from . import lesson_sources
+
+            try:
+                return lesson_sources.row_resource(case, resource.identifier) == resource
+            except CaseConflict:
+                return False
         if resource.kind in {"ATTACHMENT", "ANSWER_MEDIA"}:
             return (
                 action in {"DISCOVER", "READ_MEDIA"}
