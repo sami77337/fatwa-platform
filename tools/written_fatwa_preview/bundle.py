@@ -118,7 +118,7 @@ def _source_ref(value,sources,*kinds):
     _text(value['locator'],'source_locator',2000)
 
 
-def _image(raw,path):
+def _image(raw,path,*,pixel_budget=MAX_PIXELS):
     ext=path.rsplit('.',1)[1].lower()
     _require(ext in IMAGE_FORMATS,'unsupported_image_type')
     expected,media=IMAGE_FORMATS[ext]
@@ -128,7 +128,7 @@ def _image(raw,path):
             with Image.open(io.BytesIO(raw),formats=[expected]) as im:
                 _require(im.format==expected and getattr(im,'n_frames',1)==1,'invalid_image_format')
                 w,h=im.size
-                _require(0<w<=8192 and 0<h<=8192 and w*h<=MAX_PIXELS,'image_dimensions')
+                _require(0<w<=8192 and 0<h<=8192 and w*h<=min(MAX_PIXELS,pixel_budget),'image_dimensions')
                 im.verify()
             # verify() alone does not force decoding JPEG data.
             with Image.open(io.BytesIO(raw),formats=[expected]) as im: im.load()
@@ -215,7 +215,7 @@ def _citation(value,by_block,sources,seen,semantic_seen,issues):
     return {**value,'status':'SUPPLIED_UNVERIFIED'}
 
 
-def read_bundle(data):
+def read_bundle(data,*,native_pixel_budget=None):
     """Return review-only preview for one exact ZIP; fail entire malformed input."""
     _require(type(data) is bytes and 0<len(data)<=MAX_ZIP,'archive_size')
     try:
@@ -236,13 +236,17 @@ def read_bundle(data):
                 raw=_read(z,members[p])
                 sources[sid]={**s,'sha256':_digest(raw),'size':len(raw),'status':'SUPPLIED_UNVERIFIED'}
             assets={}
+            remaining_pixels=native_pixel_budget
+            _require(remaining_pixels is None or (type(remaining_pixels) is int and remaining_pixels>0),'invalid_pixel_budget')
             for a in _list(m['assets'],1500,'assets'):
                 _shape(a,'id path original_name source','asset')
                 aid=_id(a['id'],'asset');_require(aid not in assets,'duplicate_asset_id')
                 p=_declare_path(a['path'],aid,'assets',members,declared)
                 _original_name(a['original_name']);_source_ref(a['source'],sources,'EDITED_FATWAS')
                 raw=_read(z,members[p])
-                assets[aid]={**a,**_image(raw,p),'sha256':_digest(raw),'size':len(raw),'status':'SUPPLIED_UNVERIFIED'}
+                info=_image(raw,p,pixel_budget=MAX_PIXELS if remaining_pixels is None else remaining_pixels)
+                if remaining_pixels is not None:remaining_pixels-=info['width']*info['height']
+                assets[aid]={**a,**info,'sha256':_digest(raw),'size':len(raw),'status':'SUPPLIED_UNVERIFIED'}
             _require(declared==set(members),'undeclared_archive_member')
             ids=set(); used=set(); records=[]
             for r in _list(m['fatwas'],1000,'fatwas'):
