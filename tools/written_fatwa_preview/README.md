@@ -15,3 +15,15 @@ All checked-in fixtures are neutral synthetic examples. No owner document, sourc
 Next: bind actual three-file input/source receipts, validate every source version/right, keep the Sheikh's authorship assertion separate from actual uploader/editor identity, obtain exact human scholarly/meaning and publication decisions through the existing canonical workflows. No URL is resolved as evidence by its existence alone.
 
 **NOT_DEPLOYED / GATES_HOLD.**
+
+## Media-aware normalized bundle (v1)
+The owner clarified that fixed Word parsing is not required; ChatGPT can normalize the three inputs and include question/answer images as ordered blocks. The new preferred **development preview** is a ZIP with `manifest.json`, `assets/` and optional `sources/`. See [the Arabic producer instructions](PRODUCER_AR.md) for the precise input contract and example. The prior Word/three-way adapter remains isolated and optional.
+
+```
+python -m tools.written_fatwa_preview.bundle path/to/batch.zip
+python -m unittest -v tools.written_fatwa_preview.test_bundle tools.written_fatwa_preview.test_archive_word tools.written_fatwa_preview.test_three_way
+```
+
+The preview computes exact package, manifest, source and image SHA-256 internally, preserves supplied text/ordered placements, verifies static PNG/JPEG decoding and structure, rejects conflicting/unsafe ZIP members, unknown IDs, exact anchor mismatches and unexpected authority claims. Missing references, image descriptions, source mappings, timestamps and unanchored citations remain review issues, not fabricated evidence. The CLI prints only counts, receipt and issue codes. Pillow is already pinned in the project's requirements.
+
+No raw owner material is checked in. A neutral fixture includes identical original filenames for distinct images and reuses one image in several blocks. Original source documents are inert receipts: not parsed by this validator; locator and normalized content remain producer assertions until a real comparison takes place. Raster decoding is not publication clearance or malware scanning; never serve untrusted originals directly, and perform protected storage, content sanitization/privacy, source rights and human review before publication. No Django storage, authentication or canonical state transitions are introduced here.
