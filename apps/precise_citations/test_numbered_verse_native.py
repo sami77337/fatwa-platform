@@ -1,5 +1,8 @@
 """Native case/authority boundary for neutral numbered-source fixtures."""
 from dataclasses import replace
+from unittest.mock import patch
+
+from django.conf import settings
 
 from django.test import TransactionTestCase, override_settings
 
@@ -101,6 +104,67 @@ class NumberedVerseNativeTests(LibraryFixture, TransactionTestCase):
         with self.assertRaises(cases.CaseConflict):
             native.read_numbered_verse(**self.common, locator=self.locator)
         self.assertGreaterEqual(count, 2)
+        self.assertFalse(CitationSet.objects.exists())
+
+    def test_final_source_epoch_cannot_disable_or_replace_registry(self):
+        for action, method, setting, replacement in (
+            ("READ", native.read_numbered_verse, native.FLAG, False),
+            ("CITE", native.cite_numbered_verse_candidate, native.REGISTRY,
+             EditionRegistry((self.source,), authority=self.authority_verse)),
+        ):
+            self.authority_verse.grants.clear()
+            self.authority_verse.allow(self.context, action, self.locator)
+            citation_calls, changes = [], []
+            self.citation_authority.hook = citation_calls.append
+            original = self.authority_verse.projection_epoch
+
+            def mutate_after_return_value_is_captured():
+                epoch = original()
+                # Only after the registry projection and the later independent
+                # citation checks, not during the earlier registry reads.
+                if len(citation_calls) >= 2:
+                    changes.append(setting)
+                    setattr(settings, setting, replacement)
+                return epoch
+
+            with self.subTest(action=action), override_settings(
+                **{native.FLAG: True, native.REGISTRY: self.registry}
+            ), patch.object(
+                self.authority_verse, "projection_epoch",
+                side_effect=mutate_after_return_value_is_captured,
+            ):
+                with self.assertRaises(cases.CaseConflict):
+                    method(**self.common, locator=self.locator)
+            self.assertTrue(changes, "The actual last source epoch callback must execute")
+        self.assertFalse(CitationSet.objects.exists())
+        self.assertFalse(CitationAnchor.objects.exists())
+        self.assertFalse(CitationReview.objects.exists())
+
+    def test_later_citation_epoch_cannot_remove_numbered_registry(self):
+        self.authority_verse.allow(self.context, "READ", self.locator)
+        citation_calls, source_final, changes = [], [], []
+        self.citation_authority.hook = citation_calls.append
+        source_epoch = self.authority_verse.projection_epoch
+        citation_epoch = self.citation_authority.projection_epoch
+
+        def mark_source_final():
+            if len(citation_calls) >= 2:
+                source_final.append(True)
+            return source_epoch()
+
+        def remove_registry():
+            epoch = citation_epoch()
+            if source_final:
+                changes.append(True)
+                setattr(settings, native.REGISTRY, None)
+            return epoch
+
+        with override_settings(**{native.REGISTRY: self.registry}), patch.object(
+            self.authority_verse, "projection_epoch", side_effect=mark_source_final,
+        ), patch.object(self.citation_authority, "projection_epoch", side_effect=remove_registry):
+            with self.assertRaises(cases.CaseConflict):
+                native.read_numbered_verse(**self.common, locator=self.locator)
+        self.assertTrue(changes, "The citation epoch callback after source final pin must execute")
         self.assertFalse(CitationSet.objects.exists())
 
     def test_one_policy_object_cannot_supply_both_independent_authorities(self):

@@ -4,6 +4,7 @@ import uuid
 from dataclasses import replace
 from unittest.mock import patch
 
+from django.conf import settings
 from django.test import TransactionTestCase, override_settings
 
 from apps.casework import services as cases
@@ -170,6 +171,36 @@ class HadithNativeTests(LibraryFixture, TransactionTestCase):
             with self.subTest(action=action), self.assertRaises(cases.CaseConflict):
                 method(**self.common, locator=self.locator)
             self.assertGreaterEqual(len(hits), 2)
+        self.assert_no_persisted_citation()
+
+    def test_final_source_epoch_cannot_disable_or_replace_registry(self):
+        for action, method, setting, replacement in (
+            ("READ", native.read_hadith, native.FLAG, False),
+            ("CITE", native.cite_hadith_candidate, native.REGISTRY,
+             HadithRegistry((self.source,), authority=self.source_authority)),
+        ):
+            self.source_authority.grants.clear()
+            self.allow(action)
+            citation_calls, changes = [], []
+            self.citation_authority.hook = citation_calls.append
+            original = self.source_authority.projection_epoch
+
+            def mutate_after_return_value_is_captured():
+                epoch = original()
+                if len(citation_calls) >= 2:
+                    changes.append(setting)
+                    setattr(settings, setting, replacement)
+                return epoch
+
+            with self.subTest(action=action), override_settings(
+                **{native.FLAG: True, native.REGISTRY: self.registry}
+            ), patch.object(
+                self.source_authority, "projection_epoch",
+                side_effect=mutate_after_return_value_is_captured,
+            ):
+                with self.assertRaises(cases.CaseConflict):
+                    method(**self.common, locator=self.locator)
+            self.assertTrue(changes, "The actual last source epoch callback must execute")
         self.assert_no_persisted_citation()
 
     def test_source_grant_does_not_cross_to_another_authorized_case(self):

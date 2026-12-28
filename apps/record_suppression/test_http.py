@@ -78,6 +78,149 @@ class HTTPFixture(Fixture):
 
 @override_settings(**FEATURES)
 class SuppressionHTTPTests(HTTPFixture, TransactionTestCase):
+    def impact(self, page, identifier=None):
+        return send(
+            self.client,
+            views.OPERATIONAL_PATH,
+            {"action": "rs_impact", "identifier": identifier or self.receipt["case_id"]},
+            page,
+        )
+
+    def test_case_impact_only_counts_independently_authorized_catalog_targets(self):
+        before = self.read()
+        page = self.item(self.login())
+        self.assertContains(page, 'data-action="impact"')
+        report = self.impact(page)
+        self.assertContains(report, 'data-impact-complete="false"')
+        self.assertContains(report, 'data-kind="ANSWER"')
+        self.assertContains(report, 'data-visible-count="1"')
+        self.assertContains(report, "ليست معاينة إتلاف")
+        self.assertNotContains(report, self.answer_id)
+        self.assertNotContains(report, self.receipt["case_id"])
+        self.assertNotContains(report, self.intake["original_question"])
+        self.assertNotContains(report, before["answers"][-1]["text"])
+        self.assertNotContains(report, "rs_apply")
+        self.assertIn("no-store", report["Cache-Control"])
+        self.assertEqual(SuppressionEvent.objects.count(), 0)
+        self.assertEqual(self.journal.snapshot(), [])
+        self.assertEqual(self.read(), before)
+
+        # Revocation of the exact child audit permission must not leak a hidden
+        # resource count or identify the resource; case audit alone is insufficient.
+        self.suppression_authority.grants = {
+            entry for entry in self.suppression_authority.grants
+            if not (entry[0:4] == ("admin", "READ_AUDIT", "ANSWER", self.answer_id))
+        }
+        hidden = self.impact(report)
+        self.assertEqual(hidden.status_code, 200)
+        self.assertNotContains(hidden, 'data-kind="ANSWER"')
+        self.assertNotContains(hidden, 'data-visible-count="0"')
+        self.assertNotContains(hidden, self.answer_id)
+        self.assertEqual(self.read(), before)
+        self.assertEqual(SuppressionEvent.objects.count(), 0)
+        self.assertEqual(self.journal.snapshot(), [])
+
+    def test_case_impact_denies_ungranted_case_unknown_and_child_target_without_mutation(self):
+        page = self.item(self.login())
+        import uuid
+
+        denied = self.impact(page, identifier=self.answer_id)
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotIn(self.answer_id.encode(), denied.content)
+        missing_id = str(uuid.uuid4())
+        denied = self.impact(page, identifier=missing_id)
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotIn(missing_id.encode(), denied.content)
+
+        self.suppression_authority.grants = {
+            entry for entry in self.suppression_authority.grants
+            if not (entry[:4] == ("admin", "READ_AUDIT", "CASE", self.receipt["case_id"]))
+        }
+        denied = self.impact(page)
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotIn(self.receipt["public_ref"].encode(), denied.content)
+        self.assertEqual(SuppressionEvent.objects.count(), 0)
+        self.assertEqual(self.journal.snapshot(), [])
+
+    def test_case_impact_excludes_other_authorized_case_and_no_destructive_operation(self):
+        import uuid
+        from dataclasses import replace
+
+        from apps.casework import services as cases
+        from apps.casework.models import Case
+
+        suffix = uuid.uuid4().hex
+        other = cases.intake_case(
+            **{
+                **self.intake,
+                "requester_id": "suppression-requester-" + suffix,
+                "source_event_id": "suppression-source-" + suffix,
+                "idempotency_key": "suppression-intake-" + suffix,
+            }
+        )
+        other_case = Case.objects.get(pk=other["case_id"])
+        for subject, actor in self.directory.identities.items():
+            self.directory.identities[subject] = replace(
+                actor, case_keys=actor.case_keys | {other["public_ref"]}
+            )
+        saved = cases.save_answer(
+            case_id=other["case_id"],
+            provider=self.directory,
+            subject_id="mufti",
+            text="جواب لقضية أخرى خارج الجرد المطلوب",
+            expected_revision=other_case.revision,
+            expected_evidence_version=other_case.evidence_version,
+            synthetic_fixtures_only=True,
+        )
+        other_answer = saved["answers"][-1]["id"]
+        for kind, identifier in (("CASE", other["case_id"]), ("ANSWER", other_answer)):
+            self.suppression_authority.choices += ((kind, identifier),)
+            target = catalog.target(kind, identifier)
+            self.suppression_authority.grants.add(
+                ("admin", "READ_AUDIT", kind, identifier, target.source_digest)
+            )
+
+        page = self.item(self.login())
+        report = self.impact(page)
+        self.assertContains(report, 'data-visible-count="1"')
+        self.assertNotContains(report, 'data-visible-count="2"')
+        self.assertNotContains(report, other["public_ref"])
+        self.assertNotContains(report, other_answer)
+
+        # Impact is not an admission route for either future irreversible action.
+        fields = {
+            key: hidden(page, key)
+            for key in ("kind", "identifier", "source_digest", "head", "watermark", "request_key")
+        }
+        for operation in ("PURGE", "ANONYMIZATION"):
+            denied = send(
+                self.client,
+                views.OPERATIONAL_PATH,
+                {"action": "rs_preview", **fields, "operation": operation, "reason": "test"},
+                page,
+            )
+            self.assertEqual(denied.status_code, 409)
+        self.assertEqual(SuppressionEvent.objects.count(), 0)
+        self.assertEqual(self.journal.snapshot(), [])
+        self.assertTrue(self.read())
+
+    def test_case_impact_late_render_revocation_withholds_whole_report(self):
+        page = self.item(self.login())
+        original = views.render
+
+        def render(*args, **kwargs):
+            response = original(*args, **kwargs)
+            if args[1] == "record_suppression/impact.html":
+                self.suppression_authority.revoke("READ_AUDIT")
+            return response
+
+        with patch.object(views, "render", side_effect=render):
+            failed = self.impact(page)
+        self.assertEqual(failed.status_code, 409)
+        self.assertNotIn(b"data-visible-count", failed.content)
+        self.assertEqual(SuppressionEvent.objects.count(), 0)
+        self.assertEqual(self.journal.snapshot(), [])
+
     def test_already_suppressed_requester_reload_denies_the_actual_status_route(self):
         from apps.casework_web.requester_workspace import COOKIE
 

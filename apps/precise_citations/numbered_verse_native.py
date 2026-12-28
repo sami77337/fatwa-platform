@@ -81,6 +81,16 @@ def _project(*, case_id, subject_id, provider, locator, action, synthetic_fixtur
             if current is not registry or current.authority is not authority or _epoch(current) != epoch:
                 raise cases.CaseConflict("numbered_source_unavailable")
             guard.final_pins(verify_files=False)
+            # Epoch callbacks can return the old snapshot while disabling or
+            # replacing a configured authority. Re-read the live configuration
+            # after *both* final epoch callbacks, without another callback.
+            current = _configured(provider)
+            if (
+                current is not registry
+                or current.authority is not authority
+                or getattr(settings, "FATWA_PRECISE_CITATIONS_AUTHORITY", None) is not guard.authority
+            ):
+                raise cases.CaseConflict("numbered_source_unavailable")
 
         # Scope has invoked its citation/identity callbacks and closed privacy
         # readers. The outer canonical transaction retains the case locks.

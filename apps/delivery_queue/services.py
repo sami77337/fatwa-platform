@@ -413,6 +413,12 @@ def record_receipt(*, lease, receipt_reference, provider_message_id, reported, v
                     or not compare_digest(saved.envelope_sha256, evidence_sha)):
                     raise QueueConflict("signed_provider_evidence_replay_mismatch")
             _verify_locked_head(_locked_head())
+            # Initial signature verification may precede a contended receipt,
+            # intent or audit-head lock. An exact replay is still a current
+            # use of the signed receipt, not historical audit verification.
+            if signed_evidence is not None:
+                _verify(verify_provider_receipt, MappingProxyType(proof),
+                        error="provider_receipt_unverified")
             return intent
         if target not in _TRANSITIONS.get(intent.state, set()):
             raise QueueConflict("provider_receipt_state_not_advancing")
@@ -434,6 +440,12 @@ def record_receipt(*, lease, receipt_reference, provider_message_id, reported, v
                 envelope_sha256=evidence_sha,
             )
         _audit(intent, old, target, receipt_reference, payload)
+        # Recheck current provider evidence after all receipt and audit locks
+        # and writes. Failure rolls back the intent, receipt, signed envelope
+        # and audit together. The legacy fixture callback path is unchanged.
+        if signed_evidence is not None:
+            _verify(verify_provider_receipt, MappingProxyType(proof),
+                    error="provider_receipt_unverified")
         return intent
 
 

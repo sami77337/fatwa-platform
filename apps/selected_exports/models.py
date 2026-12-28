@@ -28,7 +28,7 @@ class ExportJob(models.Model):
                 name="selected_export_prepare_once",
             ),
             models.CheckConstraint(
-                condition=Q(format__in=["JSON", "CSV", "JSONL"]), name="selected_export_format"
+                condition=Q(format__in=["JSON", "CSV", "JSONL", "XLSX"]), name="selected_export_format"
             ),
         ]
 

@@ -161,6 +161,30 @@ Chromium sandbox, and records screenshots at 320/1280 plus trace/result artifact
 under `.local/qa/functional-continuation/record-suppression-browser/`. Local service
 or HTTP success is not hosted-browser evidence.
 
+### Read-only case impact inventory (owner 390, partial preflight only)
+
+The native CASE audit detail offers **معاينة نطاق الموارد المرتبطة المصرح بها**.
+The `rs_impact` POST is CSRF-protected and renders an explicitly incomplete
+metadata-only report, not a purge/anonymization proposal. It requires the current
+administrative directory, finite SuppressionAuthority resource mandate, ENTER,
+and separate exact READ_AUDIT for the selected case and each counted same-case
+catalog target. A case grant alone does not grant access to the answer or any
+other child. The existing projection boundary rechecks configuration, grants,
+source pins, identity/session and deadlines through final rendering.
+
+The report groups visible catalog targets by kind, never enumerates outside the
+finite mandate, and returns no target IDs, digest values, sensitive text, zero
+counts for hidden kinds, or total withheld count. It includes only registered
+same-case associations, not a database FK graph or a complete deletion-impact
+inventory. Absence in this report proves nothing about the existence of hidden,
+unregistered, cross-case or external dependencies. The unresolved review includes
+shared physical files, human-reviewed content, citations, derived data/AI/cache,
+managed export archives, backups and already external copies. No grant, policy
+decision, action token, confirmation, durable operation, data change or retention
+schedule is introduced; the existing SOFT_DELETE/RESTORE/RECONCILE actions are
+unchanged. An authenticated current audit of the case is not authority to purge or
+anonymize. The feature does not count owner 389/390 as implemented or accepted.
+
 ### Deliberately unresolved: points 389 and 390
 
 Anonymization (389) requires a decided identity-data scope, authorized process,

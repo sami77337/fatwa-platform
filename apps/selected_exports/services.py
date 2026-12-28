@@ -313,7 +313,7 @@ def prepare(
     if (
         type(selected) not in (list, tuple)
         or not 1 <= len(selected) <= MAX_ITEMS
-        or format not in {"JSON", "CSV", "JSONL"}
+        or format not in {"JSON", "CSV", "JSONL", "XLSX"}
         or type(include_files) is not bool
     ):
         raise cases.CaseConflict("export_selection_invalid")
@@ -326,6 +326,7 @@ def prepare(
     ):
         cases._versions(case, expected_revision, expected_evidence_version)
         selection = []
+        xlsx_records = []
         for ordinal, value in enumerate(chosen, 1):
             record, _ = resources.read(
                 case=case,
@@ -336,6 +337,11 @@ def prepare(
                 include_files=include_files,
             )
             selection.append(resources.pin(value, record))
+            if format == "XLSX":
+                xlsx_records.append(record)
+        if format == "XLSX":
+            # Reject unrepresentable spreadsheet scope before persisting a job.
+            data_file(format, xlsx_records)
         ttl = getattr(settings, "FATWA_SELECTED_EXPORTS_TTL_SECONDS", 1800)
         if type(ttl) is not int or not 1 <= ttl <= 1800:
             raise cases.CaseConflict("export_expiry_configuration")
