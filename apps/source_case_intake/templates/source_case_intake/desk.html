@@ -127,10 +127,11 @@
 <h3>التسلسل الزمني للقضية <bdi>{{ history.public_ref }}</bdi></h3><form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="open"><input type="hidden" name="case_ref" value="{{ history.public_ref }}"><button>متابعة العمل في القضية الحالية</button></form>
 <p>إصدار الوقائع الحالي {{ history.evidence_version }}. ترتيب السجل بحسب إصدارات الوقائع المحفوظة، وليس ادعاء ترتيب وصول المزود.</p>
 {% for item in history.timeline %}
-<article data-evidence-version="{{ item.version }}">
+<article id="source-evidence-{{ item.version }}" data-evidence-version="{{ item.version }}">
   <h4>الوقائع {{ item.version }}{% if item.file %} · مرفق{% elif item.version == 1 %} · السؤال الأصلي{% else %} · تعقيب{% endif %}</h4>
   <p>{{ item.created_at }}</p><p class="original">{{ item.text }}</p>
   {% if item.origin %}<p>الأصل: {{ item.origin.source }} · <bdi>{{ item.origin.conversation }} / {{ item.origin.message_id }}</bdi> · هوية السائل <bdi>{{ item.origin.sender }}</bdi></p>
+  {% if item.parent_evidence_version %}<p>تعقيب مسجل على <a href="#source-evidence-{{ item.parent_evidence_version }}">الوقائع {{ item.parent_evidence_version }}</a> في القضية نفسها.</p>{% endif %}
   <form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="source_open"><input type="hidden" name="receipt_id" value="{{ item.origin.receipt_id }}">{% if history.public_ref %}<input type="hidden" name="case_ref" value="{{ history.public_ref }}">{% endif %}<button>فتح أصل الوقائع {{ item.version }}</button></form>
   {% else %}<p>هذه الوقائع محفوظة في القضية دون حدث مرتبط من مكتب المصادر.</p>{% endif %}
   {% if item.file %}

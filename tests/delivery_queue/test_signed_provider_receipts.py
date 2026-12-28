@@ -354,6 +354,32 @@ class SignedProviderReceiptsTests(TransactionTestCase):
             receipt_reference="signed-event-1", verifier=self.verifier
         ))
 
+    def test_signed_receipt_cannot_extend_audit_from_an_unaudited_old_state(self):
+        lease = self.lease()
+        event = self.signed_event(lease)
+        # The legacy identity trigger intentionally allows state changes.
+        # Reproduce a persisted status without a corresponding audit event,
+        # rather than forging the provider signature or disabling constraints.
+        queue.DeliveryIntent.objects.filter(pk=lease.intent_key).update(
+            state="SENT_UNCONFIRMED", provider_message_id=event.provider_message_id,
+            provider_status="ACCEPTED", lease_token_sha256=None,
+            lease_owner=None, lease_expires_at=None,
+        )
+        before = list(DeliveryAuditEvent.objects.values())
+        with self.assertRaises(queue.QueueConflict):
+            queue.verify_audit_chain()
+        with self.assertRaises(queue.QueueConflict):
+            self.record(lease, event)
+        # An error from the later summary is insufficient: the receipt,
+        # signature, and contradictory audit event must never commit.
+        self.assertEqual(ProviderReceipt.objects.count(), 0)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 0)
+        self.assertEqual(list(DeliveryAuditEvent.objects.values()), before)
+        self.assertEqual(
+            queue.DeliveryIntent.objects.get(pk=lease.intent_key).state,
+            "SENT_UNCONFIRMED",
+        )
+
     def test_crash_during_audit_write_rolls_back_signed_receipt_and_intent(self):
         lease = self.lease()
         event = self.signed_event(lease)

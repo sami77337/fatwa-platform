@@ -124,7 +124,10 @@ Mixed preexisting/new batches are denied; exact all-present replay is allowed.
 The returned receipt covers the supplied set, not a new durable parent ledger.
 The original parent digest is producer-asserted; no original parent bytes,
 source rights, scholarly approval, Case creation or publication are verified.
-There is no HTTP route or production activation.
+The optional MFA/CSRF-protected operational route now admits a *limited*
+single-file transport of this supplied set when the bulk setting is explicitly
+enabled. It does not activate production or extend the request/upload cap.
+See the operational archive contract for exact framing and retained bounds.
 
 ### Exact-record canonical feasibility projection (synthetic service only)
 

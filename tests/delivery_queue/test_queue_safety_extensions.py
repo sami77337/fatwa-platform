@@ -103,6 +103,24 @@ class QueueSafetyExtensions(TransactionTestCase):
         self.concurrent(claim, audit)
         self.assertEqual(q.verify_audit_chain()[0], 3)
 
+    def test_claim_rejects_unrelated_unaudited_state_without_new_attempt(self):
+        first, second = self.stage(parts=((1, B), (2, A)))
+        # A valid-shaped but unaudited status must not be treated as part of
+        # the one intended transition's exception to snapshot validation.
+        DeliveryIntent.objects.filter(pk=first.pk).update(
+            state="DELIVERED", provider_message_id="unreconciled-message",
+            provider_status="DELIVERED",
+        )
+        before = list(DeliveryAuditEvent.objects.values())
+        with self.assertRaises(q.QueueConflict):
+            q.verify_audit_chain()
+        with self.assertRaises(q.QueueConflict):
+            q.claim_next(provider="reply-source", worker_id="worker-test")
+        self.assertEqual(DeliveryAttempt.objects.count(), 0)
+        self.assertEqual(list(DeliveryAuditEvent.objects.values()), before)
+        self.assertEqual(DeliveryIntent.objects.get(pk=second.pk).state, "STAGED")
+        self.assertEqual(DeliveryIntent.objects.get(pk=first.pk).state, "DELIVERED")
+
     def test_attempt_and_state_roll_back_together_when_audit_fails(self):
         self.stage()
         with patch.object(q, '_audit', side_effect=RuntimeError('injected-audit-failure')):

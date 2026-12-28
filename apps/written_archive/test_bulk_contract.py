@@ -5,6 +5,8 @@ from tools.written_fatwa_preview.bundle import read_bundle
 from tools.written_fatwa_preview.partitioner import partition_bundle
 from tools.written_fatwa_preview.test_bundle import fixture, package
 from tools.written_fatwa_preview.archive_word import ArchiveError
+from tools.written_fatwa_preview import native_transport as transport
+from . import contract
 from .bulk_contract import validate_envelope, validate_previews
 
 
@@ -40,3 +42,34 @@ class BulkContractTests(unittest.TestCase):
                 bad["parts"][0]["sources"][0]["sha256"] = "a"*64
             with self.assertRaises(ArchiveError):
                 validate_previews(validate_envelope(self.result.parts, bad), self.previews)
+
+    def test_native_transport_exact_one_bounded_frame(self):
+        raw = transport.encode_transport(self.result.parts, self.result.lineage)
+        parsed = transport.decode_transport(raw)
+        self.assertEqual(parsed, self.result)
+        self.assertLessEqual(len(raw), transport.MAX_TRANSPORT_BYTES)
+        for key in ("scanner_clearance", "scientific_approval",
+                    "publication_authorized", "source_rights_verified"):
+            self.assertIs(parsed.lineage[key], False)
+        self.assertNotIn("parent_bytes_verified", parsed.lineage)
+
+    def test_native_transport_rejects_malformed_header_trailing_size_and_reordered_parts(self):
+        raw = transport.encode_transport(self.result.parts, self.result.lineage)
+        header = contract.canonical(self.result.lineage).encode("ascii")
+        prefix = transport.MAGIC + len(header).to_bytes(4, "big") + header
+        noncanonical = b" " + header
+        duplicate = header[:-1] + b',"part_count":2}'
+        bad_headers = (noncanonical, duplicate, b'{"parts":[{"size":true}]}',
+                       b'{"parts":[{"size":192001}]}')
+        malformed = tuple(
+            transport.MAGIC + len(value).to_bytes(4, "big") + value + b"".join(self.result.parts)
+            for value in bad_headers
+        )
+        for bad in (*malformed, b"not framed", raw + b"x", raw[:-1],
+                    transport.MAGIC + (transport.MAX_HEADER_BYTES+1).to_bytes(4, "big") + b"x",
+                    prefix + b"".join(reversed(self.result.parts)),
+                    raw + b"x" * transport.MAX_TRANSPORT_BYTES):
+            with self.subTest(size=len(bad)), self.assertRaises(ArchiveError):
+                transport.decode_transport(bad)
+        with self.assertRaises(ArchiveError):
+            transport.encode_transport(tuple(reversed(self.result.parts)), self.result.lineage)

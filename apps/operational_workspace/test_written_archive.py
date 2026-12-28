@@ -14,13 +14,14 @@ from PIL import Image, PngImagePlugin
 from apps.casework.models import Case, AnswerRevision, CaseDecision
 from apps.written_archive.authority import ArchiveStoreAuthority, ArchiveReviewAuthority
 from apps.written_archive.models import ArchiveBatch, ArchiveRecord, ArchiveReviewEvent
-from apps.written_archive import services as store_services, image_projection
+from apps.written_archive import services as store_services, image_projection, contract as archive_contract
 from apps.staff_mfa.native_test_support import NativeFixture, NATIVE
 from apps.staff_sessions import middleware as session_middleware
 from apps.upload_security.models import QuarantinedFile, ScanAttempt, UploadAdmission
 from apps.upload_security.test_support import configure_scanner
 from tests.casework.test_http import hidden
 from tools.written_fatwa_preview.test_bundle import fixture, package
+from tools.written_fatwa_preview.partitioner import partition_bundle
 from . import written_archive as archive
 
 PATH="/casework/operations/written-archive/"
@@ -62,7 +63,7 @@ class StoreAuthority(ArchiveStoreAuthority):
                  and values["action"] in {"READ_INDEX","SCAN_READ","READ_RECORD"})
             and values["auth_epoch"] == "epoch-1"
             and values["resource"].get("namespace") == "synthetic-a"
-            and values["action"] in {"SCAN_STAGE", "STORE", "READ_INDEX", "SCAN_READ",
+            and values["action"] in {"STORE_PARTITION", "SCAN_STAGE", "STORE", "READ_INDEX", "SCAN_READ",
                                      "READ_ARCHIVE", "READ_RECORD", "PLAN_CANONICAL"} - self.denied):
             return self.until
         return None
@@ -199,6 +200,133 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
             "bundle":SimpleUploadedFile("sample.zip",self.raw,content_type="application/zip"),
         }
         return client.post(PATH,{**values,**changes})
+
+    def partition_carrier(self):
+        files = {**self.files, "sources/W.txt": b"w" * 160000}
+        self.m["fatwas"][0]["answer"][0]["text"] += "x" * 17000
+        self.m["fatwas"][1]["answer"][0]["text"] += "y" * 17000
+        split = partition_bundle(package(self.m, files))
+        self.assertEqual(len(split.parts), 2)
+        header = archive_contract.canonical(split.lineage).encode("ascii")
+        raw = b"FATWA-PARTITION-1\n" + len(header).to_bytes(4, "big") + header + b"".join(split.parts)
+        return split, raw
+
+    def partition_post(self, client, page, raw, **changes):
+        fields = {
+            "csrfmiddlewaretoken": hidden(page, "csrfmiddlewaretoken"),
+            "action": "store_partition", "synthetic": "yes", "confirm": "yes",
+            "namespace": "synthetic-a", "expected_digest": sha256(raw).hexdigest(),
+            "partition": SimpleUploadedFile("set.fatwa-parts", raw,
+                                            content_type="application/octet-stream"),
+            **changes,
+        }
+        return client.post(PATH, fields)
+
+    @override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True)
+    def test_native_mfa_partition_atomic_store_exact_replay_and_parent_unverified(self):
+        self.enable_store()
+        split, raw = self.partition_carrier()
+        client, page = self.login()
+        self.assertContains(page, 'value="store_partition"')
+        before = self.counts()
+        response = self.partition_post(client, page, raw)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertContains(response, 'data-partition-status="REVIEW_REQUIRED"')
+        self.assertContains(response, 'data-parent-verified="false"')
+        self.assertContains(response, "بصمة الأصل كما وردت من المنتج")
+        self.assertNotContains(response, "PRIVATE_TEST_ONLY")
+        self.assertEqual(ArchiveBatch.objects.count(), 2)
+        self.assertEqual(ArchiveRecord.objects.count(), 2)
+        for part, line in zip(split.parts, split.lineage["parts"], strict=True):
+            stored = ArchiveBatch.objects.get(producer_batch_id=line["batch_id"])
+            self.assertEqual(bytes(stored.raw), part)
+            self.assertContains(response, stored.digest)
+            self.assertTrue(any(call.sha256 == sha256(part).hexdigest()
+                                for call in self.scanner.calls))
+        self.assertEqual(self.counts(), before)
+        replay = self.partition_post(client, page, raw)
+        self.assertEqual(replay.status_code, 200, replay.content)
+        self.assertEqual(ArchiveBatch.objects.count(), 2)
+        self.assertEqual(ArchiveRecord.objects.count(), 2)
+        self.assertEqual(self.counts(), before)
+
+    @override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True)
+    def test_native_partition_exact_single_carrier_denials_without_scans_or_writes(self):
+        self.enable_store()
+        split, raw = self.partition_carrier()
+        client, page = self.login()
+        before = self.counts()
+        header = archive_contract.canonical(split.lineage).encode("ascii")
+        reversed_parts = (b"FATWA-PARTITION-1\n" + len(header).to_bytes(4, "big")
+                          + header + b"".join(reversed(split.parts)))
+        for data, changes in (
+            (raw, {"expected_digest": "0" * 64}),
+            (raw + b"x", {}),
+            (raw[:-1], {}),
+            (reversed_parts, {}),
+            (raw + b"x" * (250001 - len(raw)), {}),
+            (raw + b"x" * 262144, {}),
+            (raw, {"confirm": "no"}),
+            (raw, {"namespace": "synthetic-wrong"}),
+        ):
+            failure = self.partition_post(client, page, data, **changes)
+            self.assertGreaterEqual(failure.status_code, 400)
+        for action in ("STORE_PARTITION", "SCAN_STAGE"):
+            self.store_authority.denied = {action}
+            self.assertGreaterEqual(self.partition_post(client, page, raw).status_code, 400)
+        self.assertEqual(len(self.scanner.calls), 0)
+        self.assertFalse(ArchiveBatch.objects.exists())
+        self.assertFalse(ArchiveRecord.objects.exists())
+        self.assertEqual(self.counts(), before)
+        self.store_authority.denied.clear()
+        with override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=False):
+            self.assertNotContains(client.get(PATH), 'value="store_partition"')
+            self.assertGreaterEqual(self.partition_post(client, page, raw).status_code, 400)
+        self.assertEqual(len(self.scanner.calls), 0)
+
+    @override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True)
+    def test_native_partition_second_scan_denial_no_partial_commit(self):
+        self.enable_store()
+        split, raw = self.partition_carrier()
+        client, page = self.login()
+        before = self.counts()
+        second = sha256(split.parts[1]).hexdigest()
+
+        def block():
+            if self.scanner.calls[-1].sha256 == second:
+                self.scanner.changes = {"complete": False}
+
+        self.scanner.hook = block
+        response = self.partition_post(client, page, raw)
+        self.assertGreaterEqual(response.status_code, 400)
+        self.assertTrue(any(call.sha256 == second for call in self.scanner.calls))
+        self.assertFalse(ArchiveBatch.objects.exists())
+        self.assertFalse(ArchiveRecord.objects.exists())
+        self.assertEqual(self.counts(), before)
+
+    @override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True)
+    def test_native_partition_late_store_grant_revocation_withholds_entire_receipt(self):
+        self.enable_store()
+        _, raw = self.partition_carrier()
+        client, page = self.login()
+        before = self.counts()
+        real = archive.render
+
+        def revoke(*args, **kwargs):
+            response = real(*args, **kwargs)
+            if args[2].get("partition_receipt") is not None:
+                self.store_authority.denied.add("STORE_PARTITION")
+            return response
+
+        with patch.object(archive, "render", side_effect=revoke):
+            response = self.partition_post(client, page, raw)
+        self.assertGreaterEqual(response.status_code, 400)
+        self.assertNotIn(b"data-partition-status", response.content)
+        # The service commit is append-only; a final-render authority change
+        # withholds the whole receipt but does not erase committed part bytes.
+        self.assertEqual(ArchiveBatch.objects.count(), 2)
+        self.assertEqual(ArchiveRecord.objects.count(), 2)
+        self.assertEqual(self.counts(), before)
 
     def exact_read(self, client, page, action="read_batch", **changes):
         key="producer_batch_id" if action=="read_batch" else "source_row_id"

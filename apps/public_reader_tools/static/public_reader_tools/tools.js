@@ -5,8 +5,10 @@
   const digest = /^[0-9a-f]{64}$/;
   const status = document.getElementById("reader-tool-status");
   const say = text => { if (status) status.textContent = text; };
-  const validPin = item => item && typeof item === "object" && uuid.test(item.publication_id)
-    && digest.test(item.content_sha256) && Number.isInteger(item.version)
+  const validPin = item => item && typeof item === "object"
+    && typeof item.publication_id === "string" && uuid.test(item.publication_id)
+    && typeof item.content_sha256 === "string" && digest.test(item.content_sha256)
+    && Number.isInteger(item.version)
     && item.version >= 1 && item.version <= 2147483647;
   const pin = item => ({publication_id:item.publication_id, content_sha256:item.content_sha256, version:item.version});
   const stored = () => {
@@ -81,7 +83,23 @@
   if (list) (async () => {
     let rows;
     try { rows = stored(); }
-    catch (_) { say("تعذر قراءة المراجع المحلية؛ لا توجد نسخة محفوظة على الخادم."); return; }
+    catch (_) {
+      say("تعذر قراءة المراجع المحلية؛ لا توجد نسخة محفوظة على الخادم.");
+      const repair = document.getElementById("saved-references-repair");
+      const reset = document.getElementById("reset-saved-references");
+      if (repair && reset) {
+        repair.hidden = false;
+        reset.addEventListener("click", () => {
+          if (!window.confirm("هل تريد مسح قائمة المراجع المحلية كاملة من هذا الجهاز فقط؟")) return;
+          try { localStorage.removeItem(key); }
+          catch (_) { say("تعذر مسح قائمة المراجع المحلية؛ حاول مجددًا."); return; }
+          repair.hidden = true;
+          say("مُسحت قائمة المراجع المحلية؛ يمكنك حفظ المراجع المصرح بها من جديد.");
+          document.getElementById("saved-references-heading")?.focus();
+        });
+      }
+      return;
+    }
     if (!rows.length) { say("لم تحفظ مراجع على هذا الجهاز بعد."); return; }
     // Build every removal control before the first network request.
     const pending = rows.map(saved => {

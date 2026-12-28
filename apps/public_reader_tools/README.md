@@ -35,7 +35,11 @@ The local saved list is intentionally not an account, server bookmark table or
 offline cache. It explains that references remain on this device and do not
 promise synchronization. A withdrawn or inaccessible saved publication shows a
 generic unavailable label, without replaying its old title/text. Each reference
-can be removed explicitly. Another browser context receives no saved list.
+can be removed explicitly. Another browser context receives no saved list. If the local list has an invalid
+JSON or pin shape, the saved page offers a local-list reset only after explicit
+confirmation. Canceling leaves the stored value intact. The reset does not
+remove other browser-storage keys or touch the server. Valid lists retain their
+individual removal controls; saving a fresh authorized reference remains possible.
 
 ## Current source and response boundary
 

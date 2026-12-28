@@ -24,6 +24,20 @@
 <p><label><input type="checkbox" name="confirm" value="yes" required> أؤكد حفظ هذا الملف الأصلي في الأرشيف الخاص.</label></p>
 <button type="submit">حفظ الدفعة</button>
 </form>
+{% if partition_enabled %}
+<h3>حفظ مجموعة محدودة من أجزاء دفعة اختبار</h3>
+<p>استعمل ملف النقل الواحد الناتج من أداة التحقق المستقلة، مع بصمته SHA-256. حد الملف 250000 بايت، وكل جزء لا يتجاوز 192000 بايت، ولا يتغير حد الطلب العام. المجموعات الأكبر غير مدعومة بهذه الواجهة. تُفحص الأجزاء كلها وتُحفظ معًا أو لا يُحفظ شيء جديد. لا يثبت الخادم صحة الأصل الذي يذكره المنتج، ولا يعتمد العلم أو الحقوق أو النشر.</p>
+<form method="post" action="/casework/operations/written-archive/" enctype="multipart/form-data">
+{% csrf_token %}
+<input type="hidden" name="action" value="store_partition">
+<p><label>حيز الأرشيف <input name="namespace" maxlength="80" required></label></p>
+<p><label>ملف النقل المحدود <input type="file" name="partition" accept=".fatwa-parts,application/octet-stream" required></label></p>
+<p><label>بصمة ملف النقل SHA-256 <input name="expected_digest" minlength="64" maxlength="64" pattern="[a-f0-9]{64}" required></label></p>
+<p><label><input type="checkbox" name="synthetic" value="yes" required> أؤكد أن هذه أجزاء دفعة اختبار اصطناعية فقط.</label></p>
+<p><label><input type="checkbox" name="confirm" value="yes" required> أؤكد حفظ المجموعة المحددة في الأرشيف الخاص.</label></p>
+<button type="submit">حفظ المجموعة المحدودة</button>
+</form>
+{% endif %}
 <form method="post" action="/casework/operations/written-archive/">
 {% csrf_token %}
 <input type="hidden" name="action" value="read_batch"><input type="hidden" name="synthetic" value="yes">
@@ -96,6 +110,16 @@
 <ol>{% for event in review_history.events %}<li>التسلسل {{ event.sequence }} — المراجع <bdi>{{ event.subject_id }}</bdi> — <bdi>{{ event.kind }}</bdi> — <bdi>{{ event.finding }}</bdi> — <bdi>{{ event.digest }}</bdi></li>{% empty %}<li>لا ملاحظات مسجلة</li>{% endfor %}</ol>
 </section>
 {% endif %}
+{% endif %}
+{% if partition_receipt %}
+<section data-partition-status="REVIEW_REQUIRED" data-parent-verified="false">
+<h2>إيصال المجموعة المحددة — يحتاج مراجعة</h2>
+<p>بصمة الأصل كما وردت من المنتج (لم يتحقق منها الخادم): <bdi>{{ partition_receipt.producer_asserted_parent_sha256 }}</bdi></p>
+<p>بصمة سجل الأجزاء المصرح به: <bdi>{{ partition_receipt.lineage_sha256 }}</bdi></p>
+<p>هذه إيصالات الأجزاء المحددة فقط، وليست إيصال تحقق من الأصل الكامل. لا تُنشئ قضية أو اعتمادًا علميًا أو حقوقًا للمصادر أو نشرًا.</p>
+<ol>{% for part in partition_receipt.parts %}<li>الدفعة <bdi>{{ part.producer_batch_id }}</bdi> — عدد السجلات {{ part.record_count }}
+<p>بصمة الحزمة <bdi>{{ part.raw_sha256 }}</bdi></p><p>بصمة الإيصال <bdi>{{ part.receipt_digest }}</bdi></p></li>{% endfor %}</ol>
+</section>
 {% endif %}
 {% if staged_receipt %}
 <section>

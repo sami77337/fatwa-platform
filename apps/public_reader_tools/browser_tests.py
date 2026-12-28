@@ -153,6 +153,71 @@ class ReaderToolsBrowserTests(ReaderFixture, LiveServerTestCase):
                     )
                     proof["separate_device_has_no_bookmarks"] = True
 
+                    # A corrupt or obsolete device list must not permanently
+                    # disable saving and removal. The actual local value is
+                    # retained until the reader explicitly confirms repair.
+                    repair = other_device.get_by_role(
+                        "button", name="مسح قائمة المراجع المحلية التالفة", exact=True
+                    )
+                    expect(repair).not_to_be_visible()
+                    unrelated_key = "reader-test-unrelated"
+                    other_device.evaluate(
+                        "key => localStorage.setItem(key, 'preserved')", unrelated_key
+                    )
+                    malformed_values = (
+                        "{broken-json",
+                        json.dumps([{**saved[0], "publication_id": [saved[0]["publication_id"]]}]),
+                    )
+                    for malformed in malformed_values:
+                        other_device.evaluate(
+                            "([key, value]) => localStorage.setItem(key, value)", [KEY, malformed]
+                        )
+                        self.assertEqual(other_device.reload().status, 200)
+                        expect(other_device.locator("#reader-tool-status")).to_contain_text(
+                            "تعذر قراءة المراجع المحلية"
+                        )
+                        expect(repair).to_be_visible(timeout=3000)
+                        self.assertEqual(
+                            other_device.evaluate("key => localStorage.getItem(key)", KEY), malformed
+                        )
+                        repair.focus()
+                        other_device.once("dialog", lambda dialog: dialog.dismiss())
+                        repair.press("Enter")
+                        self.assertEqual(
+                            other_device.evaluate("key => localStorage.getItem(key)", KEY), malformed
+                        )
+                        other_device.once("dialog", lambda dialog: dialog.accept())
+                        repair.press("Enter")
+                        expect(other_device.locator("#reader-tool-status")).to_contain_text(
+                            "مُسحت قائمة المراجع المحلية"
+                        )
+                        expect(other_device.locator("#saved-references-heading")).to_be_focused()
+                        expect(repair).not_to_be_visible()
+                        self.assertIsNone(
+                            other_device.evaluate("key => localStorage.getItem(key)", KEY)
+                        )
+                        self.assertEqual(
+                            other_device.evaluate("key => localStorage.getItem(key)", unrelated_key),
+                            "preserved",
+                        )
+                    self.assertEqual(other_device.goto(origin + tools_url).status, 200)
+                    with other_device.expect_response(
+                        lambda r: r.url.endswith("/save-reference/")
+                    ) as repaired_save:
+                        other_device.get_by_role(
+                            "button", name="حفظ المرجع على هذا الجهاز", exact=True
+                        ).click()
+                    self.assertEqual(repaired_save.value.status, 200)
+                    expect(other_device.locator("#reader-tool-status")).to_contain_text("حُفظ المرجع")
+                    self.assertEqual(
+                        json.loads(other_device.evaluate("key => localStorage.getItem(key)", KEY)),
+                        saved,
+                    )
+                    self.assertEqual(
+                        json.loads(page.evaluate("key => localStorage.getItem(key)", KEY)), saved
+                    )
+                    proof["local_reference_corruption_repaired_only_after_confirmation"] = True
+
                     with page.expect_response(lambda r: r.url.endswith("/share-link/")) as event:
                         page.get_by_role(
                             "button", name="نسخ رابط النسخة العامة", exact=True

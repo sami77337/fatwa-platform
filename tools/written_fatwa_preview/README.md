@@ -48,7 +48,28 @@ python -m tools.written_fatwa_preview.transfer \
 A success means the exact parts reconstruct the supplied pinned parent content.
 It is not proof of the external origin, scientific accuracy, source rights, malware
 clearance, or native admission. Do not obtain the expected parent digest from the
-received lineage itself. This command does not alter or store the files; all
-native scan and authority requirements remain independent. The native bulk service
+received lineage itself. Without the optional carrier output below, this command does not alter or
+store the files; all native scan and authority requirements remain independent. The native bulk service
 still treats unverified parent lineage as producer-asserted and is not changed by
 this offline check.
+
+
+### Optional native single-file carrier for a small supplied part set
+
+After obtaining the independent original parent SHA-256, the same offline
+verification command can additionally create a private carrier:
+
+    python -m tools.written_fatwa_preview.transfer --parent original.zip \
+      --parent-sha256 EXPECTED_SHA256 --lineage lineage.json \
+      --native-transport set.fatwa-parts part-0001.zip part-0002.zip
+
+The file is created exclusively (no overwrite), with owner read/write
+permissions where supported; the report gives its SHA-256 and byte length,
+without printing its contents. It is a compact, uncompressed, canonical
+lineage header and the exact ordered ZIP bytes and must fit 250000 bytes.
+A set that does not fit requires a different authorized transport; do not
+split the set into separate admission actions or relax HTTP bounds. The
+private optional native operational store form still requires actual MFA,
+session, explicit exact aggregate/part grants and a fresh independent scan
+of every part. It treats the parent as producer-asserted even after this
+offline comparison; no scientific approval, source rights or publication.

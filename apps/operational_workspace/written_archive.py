@@ -328,8 +328,71 @@ def _image_action(request,scope):
     return response
 
 
+def _partition_enabled():
+    return getattr(settings, "FATWA_WRITTEN_ARCHIVE_BULK_ENABLED", False) is True
+
+
 def _context():
-    return {"storage_enabled":_storage_enabled(),"review_enabled":_review_enabled()}
+    storage = _storage_enabled()
+    return {"storage_enabled": storage, "review_enabled": _review_enabled(),
+            "partition_enabled": storage and _partition_enabled()}
+
+
+def _partition_action(request, scope):
+    from apps.written_archive import bulk, contract
+    from tools.written_fatwa_preview.native_transport import MAX_TRANSPORT_BYTES, decode_transport
+
+    fields = {"csrfmiddlewaretoken", "action", "synthetic", "namespace", "confirm", "expected_digest"}
+    if (not _partition_enabled() or request.content_type != "multipart/form-data"
+            or set(request.POST) != fields
+            or any(len(request.POST.getlist(key)) != 1 for key in fields)
+            or request.POST["synthetic"] != "yes" or request.POST["confirm"] != "yes"
+            or re.fullmatch(r"[0-9a-f]{64}", request.POST["expected_digest"]) is None
+            or set(request.FILES) != {"partition"} or len(request.FILES.getlist("partition")) != 1):
+        raise ArchiveError("wrong_form")
+    upload = request.FILES["partition"]
+    if not 0 < upload.size <= MAX_TRANSPORT_BYTES:
+        raise ArchiveError("archive_partition_transport_size")
+    raw = upload.read(MAX_TRANSPORT_BYTES + 1)
+    if len(raw) != upload.size or sha256(raw).hexdigest() != request.POST["expected_digest"]:
+        raise ArchiveError("wrong_digest")
+    # Transport parsing does not interpret or unpack any ZIP. The bulk service
+    # receives the exact parts and rechecks ordered hashes/lineage and the
+    # independent aggregate and per-part grants before any native write.
+    supplied = decode_transport(raw)
+    scope.recheck()
+    result = bulk.stage_partition(
+        namespace=request.POST["namespace"], parts=supplied.parts, lineage=supplied.lineage,
+        provider=scope.provider, subject_id=scope.actor.subject_id,
+        synthetic_fixtures_only=True, request_pins=scope.pins,
+    )
+    if (result["status"] != "REVIEW_REQUIRED"
+            or result["lineage_sha256"] != contract.digest(contract.canonical(supplied.lineage))
+            or result["producer_asserted_parent_sha256"] != supplied.lineage["parent_sha256"]
+            or result["ordered_record_ids"] != supplied.lineage["ordered_record_ids"]
+            or len(result["parts"]) != len(supplied.parts)
+            or any(result[key] is not False for key in (
+                "parent_bytes_verified", "source_rights_verified",
+                "scientific_approval", "publication_authorized"))):
+        _fail()
+    for receipt, line in zip(result["parts"], supplied.lineage["parts"], strict=True):
+        if (receipt["namespace"] != request.POST["namespace"]
+                or receipt["status"] != "REVIEW_REQUIRED"
+                or receipt["producer_batch_id"] != line["batch_id"]
+                or receipt["raw_sha256"] != line["sha256"]
+                or receipt["manifest_sha256"] != line["manifest_sha256"]
+                or receipt["raw_size"] != line["size"]
+                or receipt["record_count"] != len(line["record_ids"])
+                or any(receipt[key] is not False for key in (
+                    "source_rights_verified", "scientific_approval", "publication_authorized"))):
+            _fail()
+    response = private(render(request, "operational_workspace/written_archive.html", {
+        **_context(), "partition_receipt": result,
+    }))
+    scope.recheck()
+    sessions.retain_final_guard(scope.pins, failure=cases.CaseConflict,
+                                code="written_archive_response_unavailable")
+    return response
 
 
 def _review_action(request,scope):
@@ -369,6 +432,8 @@ def _storage_action(request,scope):
     from apps.written_archive import services
     services.policy()
     action=request.POST.get("action")
+    if action == "store_partition":
+        return _partition_action(request, scope)
     if action in {"append_review","read_history"}:
         return _review_action(request,scope)
     if action in {"view_image","view_record_image"}:

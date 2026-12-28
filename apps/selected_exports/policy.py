@@ -9,7 +9,7 @@ from django.conf import settings
 from apps.case_citations.services import _projection_expiry_guard
 from apps.casework import services as cases
 from apps.delivery_queue.services import synthetic_queue_atomic
-from apps.platform_recovery.integration import mutation_context
+from apps.platform_recovery.integration import mutation_context, require_admission
 from apps.research_workspace.reference_batch import _epoch
 from apps.research_workspace.rights import ResearchRights
 from apps.research_workspace.source_rights_adapter import SourceRightsAdapter
@@ -60,21 +60,8 @@ def permit(case, actor, provider, action, resource=None):
         raise cases.CaseConflict("export_not_authorized")
 
 
-def _snapshot(case, kinds):
-    export = authority()
-    policies = [(id(export), epoch(export), export)]
-    if kinds:
-        research = getattr(settings, "FATWA_RESEARCH_WORKSPACE_RIGHTS", None)
-        if not isinstance(research, ResearchRights):
-            raise cases.CaseConflict("export_source_policy_required")
-        policies.append((id(research), _epoch(research), research))
-        if isinstance(research, SourceRightsAdapter) and kinds & {"ATTACHMENT", "ANSWER_MEDIA"}:
-            media = research.media_rights
-            policies.append((id(media), epoch(media), media))
-        if kinds & {"TRANSCRIPT", "KNOWLEDGE"}:
-            knowledge = getattr(settings, "FATWA_KNOWLEDGE_LINKS_AUTHORITY", None)
-            policies.append((id(knowledge), epoch(knowledge), knowledge))
-    configuration = tuple(
+def _configuration():
+    return tuple(
         (name, getattr(settings, name, None))
         for name in (
             "FATWA_RESEARCH_WORKSPACE_ENABLED",
@@ -87,6 +74,38 @@ def _snapshot(case, kinds):
             "FATWA_PRIVATE_MEDIA_STORAGE",
         )
     )
+
+
+def _authority_objects():
+    # Keep identities even for the outer scope of a nested source operation.
+    # Its final epoch callback must not replace an authority used within.
+    research = getattr(settings, "FATWA_RESEARCH_WORKSPACE_RIGHTS", None)
+    return (
+        authority(),
+        research,
+        research.media_rights if isinstance(research, SourceRightsAdapter) else None,
+        getattr(settings, "FATWA_KNOWLEDGE_LINKS_AUTHORITY", None),
+        getattr(settings, "FATWA_SOURCE_RIGHTS_AUTHORITY", None),
+    )
+
+
+def _snapshot(case, kinds):
+    enabled()
+    configuration = _configuration()
+    authorities = _authority_objects()
+    export = authorities[0]
+    policies = [(id(export), epoch(export), export)]
+    if kinds:
+        research = getattr(settings, "FATWA_RESEARCH_WORKSPACE_RIGHTS", None)
+        if not isinstance(research, ResearchRights):
+            raise cases.CaseConflict("export_source_policy_required")
+        policies.append((id(research), _epoch(research), research))
+        if isinstance(research, SourceRightsAdapter) and kinds & {"ATTACHMENT", "ANSWER_MEDIA"}:
+            media = research.media_rights
+            policies.append((id(media), epoch(media), media))
+        if kinds & {"TRANSCRIPT", "KNOWLEDGE"}:
+            knowledge = getattr(settings, "FATWA_KNOWLEDGE_LINKS_AUTHORITY", None)
+            policies.append((id(knowledge), epoch(knowledge), knowledge))
     ledger = []
     if kinds and apps.is_installed("apps.source_rights"):
         from apps.source_rights.models import (
@@ -136,7 +155,19 @@ def _snapshot(case, kinds):
         .values_list("revision", "evidence_version", "answer_revision", "approved_answer_id")
         .get()
     )
-    return policies, configuration, ledger, knowledge_state, canonical
+    # Epoch values are not sufficient when a callback disables the feature
+    # or rotates its own/another configured authority while returning an old
+    # epoch. Recheck the live configuration after the last epoch callback,
+    # without another authority invocation or exposing the projected result.
+    enabled()
+    if configuration != _configuration() or any(
+        before is not after for before, after in zip(authorities, _authority_objects())
+    ):
+        raise cases.CaseConflict("export_policy_or_source_changed")
+    require_admission()
+    return policies, configuration, ledger, knowledge_state, canonical, tuple(
+        (id(value), value) for value in authorities
+    )
 
 
 def _identity(actor):
