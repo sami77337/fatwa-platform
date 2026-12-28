@@ -4,11 +4,13 @@ import json
 import os
 import sys
 from pathlib import Path
+from threading import Timer
 from urllib.parse import urlsplit
 
 from django.test import LiveServerTestCase, override_settings
 
 from apps.ai_gateway.models import CandidateBatch
+from apps.canonical_search import browser_governance
 from apps.canonical_search.models import SearchDocument
 from apps.casework import services as cases
 from apps.casework.models import Case
@@ -32,13 +34,31 @@ class DerivedMaintenanceBrowserTests(Fixture, LiveServerTestCase):
     host = "127.0.0.1"
     sync = operational_browser.OperationalWorkspaceBrowserTests.sync
     submit = operational_browser.OperationalWorkspaceBrowserTests.submit
+    hold_casework_stylesheet = (
+        browser_governance.SearchGovernanceBrowserTests.hold_casework_stylesheet
+    )
 
     def capture(self, page, name):
+        # A native POST returns at DOMContentLoaded, before the external CSS may
+        # arrive. Measure the real styled layout, not the transient default one.
+        page.wait_for_load_state("load", timeout=15000)
+        self.assertTrue(
+            page.evaluate("""() => {
+                const link = document.querySelector('link[href="/casework/casework.css"]');
+                const body = getComputedStyle(document.body);
+                return Boolean(link?.sheet?.cssRules.length
+                    && body.margin === '0px' && body.boxSizing === 'border-box');
+            }"""),
+            "casework stylesheet must be loaded and applied before measurement",
+        )
+        measured = {}
         for width in (320, 1280):
             page.set_viewport_size({"width": width, "height": 900})
             self.assertEqual(page.locator("html").get_attribute("dir"), "rtl")
-            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+            measured[str(width)] = page.evaluate("document.documentElement.scrollWidth")
+            self.assertLessEqual(measured[str(width)], width)
             page.screenshot(path=str(OUT / f"{name}-{width}.png"), full_page=True)
+        return measured
 
     def inspect_native(self, page, kind):
         self.assertEqual(page.goto(self.live_server_url + views.STAFF_PATH).status, 200)
@@ -150,11 +170,40 @@ class DerivedMaintenanceBrowserTests(Fixture, LiveServerTestCase):
                     page.locator('form:has([name="action"][value="cs_search"]) button'),
                 )
                 self.assertEqual(page.locator('.canonical-hit[data-kind="ANSWER"]').count(), 1)
-                self.submit(page, page.locator('.canonical-hit[data-kind="ANSWER"] form button'))
-                self.assertEqual(
-                    page.locator("#canonical-source-text").text_content(), self.answer_text
-                )
-                self.capture(page, "rebuilt-search-human-source")
+                # DOMContentLoaded is earlier than stylesheet readiness. Hold the
+                # actual HTTP response and measure the transient, unstyled document.
+                page.wait_for_load_state("load", timeout=15000)
+                page.set_viewport_size({"width": 320, "height": 900})
+                with self.hold_casework_stylesheet() as (requested, release):
+                    self.submit(
+                        page, page.locator('.canonical-hit[data-kind="ANSWER"] form button')
+                    )
+                    self.assertEqual(
+                        page.locator("#canonical-source-text").text_content(), self.answer_text
+                    )
+                    self.assertTrue(requested.wait(5), "stylesheet request did not reach server")
+                    unstyled = page.evaluate("""() => ({
+                        width: document.documentElement.scrollWidth,
+                        cssLoaded: Boolean(document.querySelector(
+                            'link[href="/casework/casework.css"]').sheet),
+                        margin: getComputedStyle(document.body).margin,
+                        overflows: [...document.querySelectorAll('body *')]
+                            .filter(el => el.scrollWidth > 320)
+                            .slice(-8).map(el => ({tag: el.tagName, id: el.id,
+                                scrollWidth: el.scrollWidth}))
+                    })""")
+                    print("DERIVED_PRE_CSS=" + json.dumps(unstyled), flush=True)
+                    self.assertFalse(unstyled["cssLoaded"])
+                    self.assertGreater(unstyled["width"], 320)
+                    timer = Timer(2, release.set)
+                    timer.start()
+                    try:
+                        styled_widths = self.capture(page, "rebuilt-search-human-source")
+                        print("DERIVED_POST_CSS=" + json.dumps(styled_widths), flush=True)
+                    finally:
+                        release.set()
+                        timer.cancel()
+                        timer.join()
 
                 self.inspect_native(page, "AI_CANDIDATES")
                 self.assertEqual(page.locator('[data-state="PRESENT"]').count(), 1)
@@ -244,6 +293,10 @@ class DerivedMaintenanceBrowserTests(Fixture, LiveServerTestCase):
                     "page_errors": errors,
                     "external_requests": external,
                     "widths": [320, 1280],
+                    "stylesheet_readiness": {
+                        "unstyled": unstyled,
+                        "styled_widths": styled_widths,
+                    },
                 },
                 ensure_ascii=False,
                 indent=2,
