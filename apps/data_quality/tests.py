@@ -22,6 +22,7 @@ from apps.casework import services as cases
 from apps.casework.models import AnswerRevision, Case, CaseEvent, CaseSource
 from apps.content_reports.tests import SETTINGS as REPORT_SETTINGS
 from apps.content_reports.tests import ReportFixture
+from apps.data_privacy.services import PrivacyDenied
 from apps.delivery_queue.services import synthetic_queue_atomic
 from apps.private_media.filesystem import FileSystemStorage
 from apps.reference.models import ReferenceHeading
@@ -106,30 +107,61 @@ class IncompleteQualitySummaryTests(SimpleTestCase):
     @override_settings(FATWA_CONTENT_REPORTS_ENABLED=True)
     def test_canonical_prerequisite_failure_reports_every_unexecuted_check(self):
         case = SimpleNamespace(public_ref="synthetic", revision=1, evidence_version=1)
-        for state, unchecked, technical in (("TECHNICAL", 5, 1), ("NOT_CHECKED", 6, 0)):
+        with (
+            patch.object(
+                services,
+                "_verify_available",
+                side_effect=cases.CaseConflict("case_source_inconsistent"),
+            ),
+            patch.object(services, "_reports") as reports,
+            patch.object(services.apps, "is_installed", return_value=True),
+        ):
+            result = services._inspect_case(case, None, {}, None)
+            self.assertEqual(result["unchecked_count"], 5)
+            self.assertEqual(result["technical_count"], 1)
+            self.assertEqual(result["review_count"], 0)
+            self.assertEqual(
+                [(row["code"], row["state"]) for row in result["checks"][1:]],
+                [
+                    (code, "NOT_CHECKED")
+                    for code in (
+                        "attribution",
+                        "attachments",
+                        "answer_files",
+                        "references",
+                        "reports",
+                    )
+                ],
+            )
+            reports.assert_not_called()
+
+    @override_settings(FATWA_CONTENT_REPORTS_ENABLED=True)
+    def test_unavailable_prerequisite_keeps_only_generic_incomplete_check(self):
+        case = SimpleNamespace(public_ref="synthetic", revision=1, evidence_version=1)
+        for failure in (
+            PrivacyDenied("privacy_quality_source_unavailable"),
+            cases.CaseConflict("quality_policy_unavailable"),
+        ):
             with (
-                self.subTest(state=state),
-                patch.object(
-                    services, "_probe", return_value={"code": "canonical", "state": state}
-                ) as probe,
+                self.subTest(failure=type(failure).__name__),
+                patch.object(services, "_verify_available", side_effect=failure),
+                patch.object(services, "_attribution") as attribution,
+                patch.object(services, "_attachments") as attachments,
+                patch.object(services, "_answer_files") as answer_files,
+                patch.object(services, "_references") as references,
                 patch.object(services, "_reports") as reports,
-                patch.object(services.apps, "is_installed", return_value=True),
             ):
                 result = services._inspect_case(case, None, {}, None)
-                self.assertEqual(result["unchecked_count"], unchecked)
-                self.assertEqual(result["technical_count"], technical)
+                self.assertEqual(result["unchecked_count"], 1)
+                self.assertEqual(result["technical_count"], 0)
                 self.assertEqual(result["review_count"], 0)
                 self.assertEqual(
-                    [(row["code"], row["state"]) for row in result["checks"][1:]],
-                    [
-                        (code, "NOT_CHECKED")
-                        for code in (
-                            "attribution", "attachments", "answer_files", "references", "reports"
-                        )
-                    ],
+                    [(row["code"], row["state"]) for row in result["checks"]],
+                    [("canonical", "NOT_CHECKED")],
                 )
-                probe.assert_called_once()
-                reports.assert_not_called()
+                self.assertNotIn(str(failure), repr(result))
+                for callback in (attribution, attachments, answer_files, references, reports):
+                    callback.assert_not_called()
 
 
 @override_settings(**FEATURES)

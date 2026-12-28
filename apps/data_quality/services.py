@@ -234,9 +234,11 @@ def _inspect_case(case, actor, common, report_policy):
             else:
                 checks.append(_check(code, title, "NOT_CHECKED", "الفاحص غير متاح في هذه البيئة."))
         checks.append(_reports(case, common, report_policy))
-    else:
-        # A failed prerequisite means the dependent checks did not run.
-        # Keep the incomplete count honest without accessing their inputs.
+    elif integrity["state"] == "TECHNICAL":
+        # A confirmed technical fault means the dependent checks did not run.
+        # List the fixed check categories without accessing their inputs.
+        # An unavailable/withheld prerequisite instead retains the single
+        # generic NOT_CHECKED result, with no secondary findings or counts.
         detail = "لم يبدأ هذا الفحص لتعذر اجتياز الفحص الأساسي."
         for code, title in (
             ("attribution", "نسبة الحفظ والاعتماد إلى صاحب الإجراء"),
