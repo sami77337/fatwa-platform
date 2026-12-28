@@ -26,6 +26,18 @@ When the default-off IMAGE_READ authority is configured, the authorized exact ba
 
 The existing native HTTP module adds actual-MFA tests for sanitized successful PNG projection, mismatched placement and independent grants, CSRF and authority revocation after response creation. Independent image service and raster tests are in apps.written_archive.test_image_projection and apps.written_archive.test_image_raster. Production remains off.
 
+### Record-only image access
+
+An authorized single-record read now supplies up to 256 forms for that record's
+image placements. A special POST takes only namespace, source row ID, immutable
+record digest, section, block ID and asset ID. The caller receives neither the
+parent receipt nor asset hash; the server derives and verifies those exact pins
+from the freshly scanned immutable archive under READ_INDEX, SCAN_READ and
+READ_RECORD, then requires the identical independent exact IMAGE_READ grant.
+READ_ARCHIVE is not implied or required. This path has the same final session,
+scanner and authority checks and returns only the private PNG derivative, no
+sibling/parent metadata or original bytes. No source-use or publication grant.
+
 ## Optional exact historical conversion feasibility in the staff workspace
 
 A successfully authorized stored batch read provides bounded (first 256)

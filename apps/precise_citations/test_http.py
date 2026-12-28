@@ -76,6 +76,32 @@ class CitationHTTPTests(CitationFixture, TransactionTestCase):
         self.assertEqual(added.status_code, 200, added.content)
         return added
 
+    def test_metadata_choice_rechecks_view_revoked_during_citation_permission(self):
+        title = "Exact fabricated metadata-only title"
+        row = self.approve(self.write(payload=payload(title=title)), uses=["CITE"])
+        # Keep the existing file out of the choice list so a prior library
+        # projection cannot accidentally grandfather a VIEW permission epoch.
+        self.authority.denied.add(("CITE", self.material["digest"]))
+        client, home = self.login()
+        page = self.action(client, home, "precise_open")
+        self.assertContains(page, title)
+        fired = False
+
+        def revoke_view(values):
+            nonlocal fired
+            if (values["action"], values["resource_id"]) == ("READ_SOURCE", row["version_id"]):
+                self.authority.denied.add(("VIEW", row["digest"]))
+                fired = True
+
+        self.citation_authority.hook = revoke_view
+        page = self.action(client, home, "precise_open")
+        self.assertTrue(fired)
+        self.assertNotIn(title.encode(), page.content)
+        self.assertNotIn(row["version_id"].encode(), page.content)
+        self.citation_authority.hook = None
+        self.authority.denied.remove(("VIEW", row["digest"]))
+        self.assertContains(self.action(client, home, "precise_open"), title)
+
     def test_pending_limitation_survives_leaving_the_preview(self):
         client, home = self.login()
         page = self.action(client, home, "precise_open")

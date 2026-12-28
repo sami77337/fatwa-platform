@@ -209,6 +209,20 @@ def _image_forms(result):
     return forms,False
 
 
+def _record_image_forms(result):
+    """Only placements and immutable record digest already disclosed to this reader."""
+    forms=[]
+    for section in ("question","answer"):
+        for block in result["record"][section]:
+            if block["type"]=="image":
+                if len(forms)>=256:
+                    return forms,True
+                forms.append(dict(namespace=result["namespace"],
+                    source_row_id=result["source_row_id"],record_sha256=result["record_sha256"],
+                    section=section,block_id=block["id"],asset_id=block["asset_id"]))
+    return forms,False
+
+
 def _plan_forms(result):
     """Only already disclosed exact batch rows, bounded like image placements."""
     from apps.written_archive import contract
@@ -271,15 +285,22 @@ def _image_response(result):
 
 def _image_action(request,scope):
     from apps.written_archive import image_projection
-    keys={"namespace","producer_batch_id","raw_sha256","receipt_digest","source_row_id",
-          "record_sha256","section","block_id","asset_id","asset_sha256"}
+    action=request.POST.get("action")
+    keys={"namespace","source_row_id","record_sha256","section","block_id","asset_id"}
+    if action=="view_image":
+        keys|={"producer_batch_id","raw_sha256","receipt_digest","asset_sha256"}
+        project=image_projection.read_image
+    elif action=="view_record_image":
+        project=image_projection.read_record_image
+    else:
+        raise ArchiveError("wrong_form")
     fields=keys|{"csrfmiddlewaretoken","action","synthetic"}
     if (request.content_type!="application/x-www-form-urlencoded" or request.FILES
         or set(request.POST)!=fields or any(len(request.POST.getlist(k))!=1 for k in request.POST)
-        or request.POST["synthetic"]!="yes" or request.POST["action"]!="view_image"):
+        or request.POST["synthetic"]!="yes"):
         raise ArchiveError("wrong_form")
     scope.recheck()
-    result=image_projection.read_image(**{key:request.POST[key] for key in keys},
+    result=project(**{key:request.POST[key] for key in keys},
         provider=scope.provider,subject_id=scope.actor.subject_id,
         synthetic_fixtures_only=True,request_pins=scope.pins)
     response=_image_response(result)
@@ -332,7 +353,7 @@ def _storage_action(request,scope):
     action=request.POST.get("action")
     if action in {"append_review","read_history"}:
         return _review_action(request,scope)
-    if action=="view_image":
+    if action in {"view_image","view_record_image"}:
         return _image_action(request,scope)
     if action=="plan_record":
         return _plan_action(request,scope)
@@ -364,6 +385,8 @@ def _storage_action(request,scope):
         result=services.read_record(source_row_id=request.POST[key],**common)
         context["stored_record"]=result
         context["records"]=[result["record"]]
+        if _image_enabled():
+            context["record_image_forms"],context["record_image_forms_truncated"]=_record_image_forms(result)
     response=private(render(request,"operational_workspace/written_archive.html",context))
     scope.recheck()
     sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,

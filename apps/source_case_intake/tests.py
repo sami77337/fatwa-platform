@@ -61,6 +61,61 @@ class SourceIntakeTests(TransactionTestCase):
             )
         self.assertEqual(Case.objects.count(), 1)
 
+    def test_explicit_youtube_video_scope_mismatch_cannot_create_or_followup(self):
+        data = json.loads(f.youtube())
+        data["snippet"]["videoId"] = "synthetic-foreign-video"
+        raw = f.raw(data)
+        held = self.ingest(raw, "youtube")
+        self.assertEqual(held["status"], "NEEDS_REVIEW")
+        self.assertEqual(held["reason"], "youtube_video_scope_mismatch")
+        receipt = SourceReceipt.objects.get(pk=held["receipt_id"])
+        self.assertEqual(bytes(receipt.raw), raw)
+        self.assertEqual(receipt.original_text, "")
+        self.assertIsNone(held["token"])
+        self.assertFalse(Case.objects.exists())
+        with self.assertRaisesMessage(IntakeError, "correlation_review_required"):
+            self.review(held)
+
+        root = self.ingest(f.youtube(2), "youtube")
+        data = json.loads(f.youtube(3, parent=2))
+        data["snippet"]["videoId"] = "synthetic-foreign-video"
+        held = self.ingest(f.raw(data), "youtube", token=root["token"])
+        self.assertEqual(held["reason"], "youtube_video_scope_mismatch")
+        self.assertEqual(Case.objects.count(), 1)
+        self.assertEqual(Case.objects.get(pk=root["case_id"]).evidence_version, 1)
+        self.assertFalse(EvidenceBinding.objects.filter(receipt_id=held["receipt_id"]).exists())
+
+    def test_youtube_post_comments_do_not_enter_video_intake(self):
+        for number, snippet_fields in enumerate((
+            {"postId": "synthetic-post"},
+            {"postId": "synthetic-post", "videoId": "synthetic-video"},
+        ), start=1):
+            data = json.loads(f.youtube(number))
+            data["snippet"].update(snippet_fields)
+            raw = f.raw(data)
+            held = self.ingest(raw, "youtube")
+            self.assertEqual(held["status"], "NEEDS_REVIEW")
+            self.assertEqual(held["reason"], "youtube_post_comment_requires_review")
+            self.assertEqual(bytes(SourceReceipt.objects.get(pk=held["receipt_id"]).raw), raw)
+            with self.assertRaisesMessage(IntakeError, "correlation_review_required"):
+                self.review(held)
+        self.assertFalse(Case.objects.exists())
+        self.assertFalse(EvidenceBinding.objects.exists())
+
+    def test_youtube_explicit_matching_video_and_absent_video_remain_supported(self):
+        for number, context_video in ((1, "synthetic-video"), (2, "synthetic-video-two")):
+            data = json.loads(f.youtube(number))
+            if number == 1:
+                data["snippet"]["videoId"] = context_video
+            raw = f.raw(data)
+            created = self.ingest(raw, "youtube", context=f.context("youtube", conversation=context_video))
+            self.assertEqual(created["status"], "CREATED")
+            receipt = SourceReceipt.objects.get(pk=created["receipt_id"])
+            self.assertEqual(receipt.conversation, context_video)
+            self.assertEqual(receipt.original_text, data["snippet"]["textOriginal"])
+            self.assertEqual(bytes(receipt.raw), raw)
+        self.assertEqual(Case.objects.count(), 2)
+
     def ingest(self, raw=None, source="telegram", **kwargs):
         return s.ingest(
             raw=f.telegram() if raw is None else raw,

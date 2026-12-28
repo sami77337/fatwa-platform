@@ -23,7 +23,7 @@ checked on 2026-11-17, not invented provider endpoints:
 | Source | Contract and accepted subset | Explicit limits |
 | --- | --- | --- |
 | Telegram | [Bot API Update / Message](https://core.telegram.org/bots/api#update): `update_id`, `message.message_id`, `chat.id`, `message_thread_id`, `from.id`, `reply_to_message.message_id`, exact `text` or `caption`; declared document/audio/voice `file_id` | Ordinary human messages only. Edits, sender-chat identities, external replies, albums and other media are retained for review. No downloads, signatures or webhook receiver. |
-| YouTube | [Data API comment resource](https://developers.google.com/youtube/v3/docs/comments): `id`, `snippet.authorChannelId.value`, `parentId`, `textOriginal` | Original text is available only in the circumstances documented by Google; no fallback to transformed/HTML `textDisplay`. Video/conversation context is supplied by the trusted simulator, not an invented `snippet.videoId`. Missing author/original holds. Changes to the same comment ID hold as conflicts. |
+| YouTube | [Data API comment resource](https://developers.google.com/youtube/v3/docs/comments): `id`, `snippet.authorChannelId.value`, `parentId`, `textOriginal` | Original text is available only in the circumstances documented by Google; no fallback to transformed/HTML `textDisplay`. Video/conversation context is supplied by the trusted simulator; an optional documented `snippet.videoId` in an embedded comment must agree with it. Conflicting video metadata or any `snippet.postId` is held with exact raw bytes, without creating a case or permitting correlation review to override source identity. Missing author/original holds. Changes to the same comment ID hold as conflicts. |
 | Website | Local owned `fatwa.source-case.website.v1` contract below | Simulator/server projection only; not an external API or browser-authentication protocol. |
 
 Website envelope: `schema`, `event_id`, `message_id`, `conversation_id`,
@@ -165,3 +165,7 @@ cases and three added checks, not 43 independent acceptance claims.
 PG18, campaign CI, actual desk/browser integration and production transport are
 **NOT_RUN in this lane**. The integrator owns the one combined PG17/18/Chrome run.
 No engineering completion percentage is inferred from these tests or line counts.
+
+### Video-comment source identity (2026-12-28)
+
+Google's current [Comment resource contract](https://developers.google.com/static/youtube/data/reference/rest/v3/comments) documents an optional video ID for comments embedded in a commentThread and a separate post ID for pilot post comments. The existing trusted video scope remains mandatory when the video ID is absent, and explicit mismatches or post IDs now retain the raw receipt as a non-bindable review item. No live provider registration or post-comment intake is enabled. Native regression tests verify a conflicting comment cannot create or append a case even with a legitimate capability, while matching/absent video IDs preserve exact original text.

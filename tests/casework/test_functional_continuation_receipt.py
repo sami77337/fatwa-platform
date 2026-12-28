@@ -494,3 +494,51 @@ class NewLedgerRecoveryProofTests(unittest.TestCase):
         for key in events:
             with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "Registered-event ledger recovery"):
                 receipts.require_new_ledger_recovery(rerank, {k:v for k,v in events.items() if k != key})
+
+
+class SemanticBrowserProofTests(unittest.TestCase):
+    def test_separate_stage_exact_proof_and_denials(self):
+        import hashlib
+        from infra.dev.functional_verify import SEMANTIC_BROWSER_TEST, verify_semantic_browser
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+            os.environ, {"FATWA_BROWSER_SANDBOX": "1"}
+        ):
+            started = time.time() - 1
+            path = Path(folder) / "result.json"
+            hashes = {}
+            for width in (320, 1280):
+                image = path.parent / f"semantic-native-opt-in-{width}.png"
+                image.write_bytes(f"synthetic proof {width}".encode())
+                hashes[str(width)] = hashlib.sha256(image.read_bytes()).hexdigest()
+            proof = {
+                "test_id": SEMANTIC_BROWSER_TEST, "status": "PASS", "sandbox": True,
+                "widths": [320, 1280], "ordinary_separate": True,
+                "explicit_opt_in": True, "current_search_revocation": True,
+                "page_errors": 0, "external_requests": 0, "screenshots_sha256": hashes,
+            }
+            path.write_text(json.dumps(proof))
+            method = SEMANTIC_BROWSER_TEST.rsplit(".", 1)[-1]
+            log = f"{method} ({SEMANTIC_BROWSER_TEST}) ... ok\n\nRan 1 test in 1s\n\nOK\n"
+            self.assertEqual(verify_semantic_browser(log, started=started, proof_path=path)["test_id"],
+                             SEMANTIC_BROWSER_TEST)
+            for changed in (
+                log.replace("Ran 1 test", "Ran 2 tests"),
+                log.replace(SEMANTIC_BROWSER_TEST, "unrelated.test"),
+                log.replace("... ok", "... skipped"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    verify_semantic_browser(changed, started=started, proof_path=path)
+            for field, value in (
+                ("sandbox", False), ("page_errors", 1), ("external_requests", 1),
+                ("current_search_revocation", False), ("widths", [1280]),
+            ):
+                path.write_text(json.dumps({**proof, field: value}))
+                with self.assertRaises(RuntimeError):
+                    verify_semantic_browser(log, started=started, proof_path=path)
+            path.write_text(json.dumps(proof))
+            with self.assertRaises(RuntimeError):
+                verify_semantic_browser(log, started=time.time() + 10, proof_path=path)
+            (path.parent / "semantic-native-opt-in-320.png").write_bytes(b"changed")
+            with self.assertRaises(RuntimeError):
+                verify_semantic_browser(log, started=started, proof_path=path)

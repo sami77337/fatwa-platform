@@ -3,10 +3,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Barrier
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.conf import settings
 from django.db import IntegrityError, close_old_connections, transaction
-from django.test import Client, TransactionTestCase, override_settings
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 
 from apps.casework import services as cases
 from apps.experimental_publication import services as publications
@@ -123,6 +125,37 @@ class ClassificationTests(Fixture, TransactionTestCase):
             with self.assertRaises(cases.CaseConflict):
                 self.decision(row)
         self.assertEqual(ClassificationAction.objects.count(), 0)
+
+    def test_authority_replaced_by_last_callback_fails_closed(self):
+        row = self.proposal()
+        authority = self.classification_authority
+        original = authority.permits
+
+        def run(action, operation):
+            calls = 0
+
+            def revoked_after_grant(**kwargs):
+                nonlocal calls
+                allowed = original(**kwargs)
+                if kwargs["action"] == action:
+                    calls += 1
+                    if calls == 2:
+                        settings.FATWA_CLASSIFICATION_REVIEW_AUTHORITY = None
+                return allowed
+
+            try:
+                with patch.object(authority, "permits", side_effect=revoked_after_grant):
+                    with self.assertRaisesRegex(cases.CaseConflict, "classification_authority_changed"):
+                        operation()
+                self.assertEqual(calls, 2)
+            finally:
+                settings.FATWA_CLASSIFICATION_REVIEW_AUTHORITY = authority
+
+        run("PROPOSE", self.proposal)
+        self.assertEqual(ClassificationRevision.objects.count(), 1)
+        run("APPROVE", lambda: self.decision(row))
+        self.assertEqual(ClassificationAction.objects.count(), 0)
+        run("VIEW", self.desk)
 
     def test_reject_correction_and_withdrawal_never_reapprove(self):
         first = self.proposal()
@@ -397,3 +430,61 @@ class ClassificationTests(Fixture, TransactionTestCase):
                     self.desk()
                 self.decision(row, "WITHDRAW")
                 self.assertEqual(self.desk(history=True)["history"][0]["state"], "WITHDRAWN")
+
+
+class AlwaysAllowAuthority(ClassificationAuthority):
+    def permits(self, **kwargs):
+        return True
+
+
+@override_settings(
+    FATWA_EXPERIMENTAL_PUBLICATION_ENABLED=True,
+    FATWA_KNOWLEDGE_LINKS_ENABLED=True,
+    FATWA_CLASSIFICATION_REVIEW_ENABLED=True,
+)
+class ClassificationAuthorityBoundaryTests(SimpleTestCase):
+    def setUp(self):
+        super().setUp()
+        self.actor = SimpleNamespace(subject_id="synthetic-editor", auth_epoch="epoch-1")
+        self.case = SimpleNamespace(public_ref="synthetic-case")
+        self.provider = SimpleNamespace(provider_id="synthetic-directory")
+
+    def call(self):
+        services._permit(self.actor, self.provider, self.case, "PROPOSE")
+
+    def test_replacement_during_identity_recheck_is_denied(self):
+        authority = AlwaysAllowAuthority()
+
+        def replace_authority(*args):
+            settings.FATWA_CLASSIFICATION_REVIEW_AUTHORITY = AlwaysAllowAuthority()
+
+        with (
+            override_settings(FATWA_CLASSIFICATION_REVIEW_AUTHORITY=authority),
+            patch.object(services.knowledge, "_recheck", side_effect=replace_authority),
+            self.assertRaisesRegex(cases.CaseConflict, "classification_authority_changed"),
+        ):
+            self.call()
+
+    def test_feature_disabled_during_grant_is_denied(self):
+        authority = AlwaysAllowAuthority()
+
+        def disable(**kwargs):
+            settings.FATWA_CLASSIFICATION_REVIEW_ENABLED = False
+            return True
+
+        with (
+            override_settings(FATWA_CLASSIFICATION_REVIEW_AUTHORITY=authority),
+            patch.object(authority, "permits", side_effect=disable),
+            patch.object(services.knowledge, "_recheck"),
+            self.assertRaisesRegex(cases.CaseConflict, "classification_disabled"),
+        ):
+            self.call()
+
+    def test_unchanged_exact_authority_still_permits(self):
+        authority = AlwaysAllowAuthority()
+        with (
+            override_settings(FATWA_CLASSIFICATION_REVIEW_AUTHORITY=authority),
+            patch.object(services.knowledge, "_recheck") as recheck,
+        ):
+            self.call()
+            recheck.assert_called_once_with(self.case, self.actor, self.provider)

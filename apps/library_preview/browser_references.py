@@ -118,8 +118,22 @@ class FatwaReferenceBrowserTests(ReferenceFixture, LiveServerTestCase):
                     public, staff = page("public"), page("staff")
                     self.assertEqual(public.goto(origin + "/library-preview/").status, 200)
                     self.capture(public, "reference-search", proof)
-                    form = public.locator("#public-reference-lookup")
-                    form.locator('[name="ref"]').fill(self.receipt["public_ref"])
+                    self.assertEqual(public.get_by_role("search").count(), 2)
+                    form = public.get_by_role("search", name="فتح الفتوى برقم FT الكامل", exact=True)
+                    self.assertEqual(form.count(), 1)
+                    text_search = public.get_by_role(
+                        "search", name="البحث العربي في النصوص والإحالات المصرح بها", exact=True
+                    )
+                    self.assertEqual(text_search.count(), 1)
+                    self.assertEqual(
+                        text_search.get_by_role(
+                            "textbox", name="البحث العربي في النصوص والإحالات المصرح بها"
+                        ).count(),
+                        1,
+                    )
+                    form.get_by_role("textbox", name="فتح الفتوى برقم FT الكامل").fill(
+                        self.receipt["public_ref"]
+                    )
                     self.submit(public, form)
                     self.assertEqual(
                         public.locator("#published-fatwa-reference").inner_text(),
@@ -150,8 +164,11 @@ class FatwaReferenceBrowserTests(ReferenceFixture, LiveServerTestCase):
                     self.assertEqual(staff.goto(origin + "/casework/staff/login/").status, 200)
                     staff.locator('[name="credential"]').fill(CREDENTIALS["publisher"])
                     self.submit(staff, staff.locator("form").first)
-                    form = staff.locator("#staff-reference-lookup")
-                    form.locator('[name="case_ref"]').fill(self.receipt["public_ref"])
+                    form = staff.get_by_role("search", name="فتح القضية برقم FT الكامل", exact=True)
+                    self.assertEqual(form.count(), 1)
+                    form.get_by_role("textbox", name="فتح القضية برقم FT الكامل").fill(
+                        self.receipt["public_ref"]
+                    )
                     self.submit(staff, form)
                     self.assertEqual(
                         staff.locator("#selected-reference").inner_text(),

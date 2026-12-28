@@ -179,6 +179,26 @@
 {% if image_forms_truncated %}<p>تُعرض أول 256 موضعًا فقط في هذه الواجهة التجريبية.</p>{% endif %}
 </section>
 {% endif %}
+{% if record_image_forms %}
+<section aria-label="مواضع الصور في الفتوى المحددة">
+<h2>عرض الصور المشتقة الخاصة في الفتوى المحددة</h2>
+<p>كل صورة تتطلب تصريحًا مستقلاً. لا يُعرض الملف الأصلي أو بيانات الدفعة.</p>
+{% for placement in record_image_forms %}
+<form method="post" action="/casework/operations/written-archive/" target="_blank" rel="noopener">
+{% csrf_token %}
+<input type="hidden" name="action" value="view_record_image"><input type="hidden" name="synthetic" value="yes">
+<input type="hidden" name="namespace" value="{{ placement.namespace }}">
+<input type="hidden" name="source_row_id" value="{{ placement.source_row_id }}">
+<input type="hidden" name="record_sha256" value="{{ placement.record_sha256 }}">
+<input type="hidden" name="section" value="{{ placement.section }}">
+<input type="hidden" name="block_id" value="{{ placement.block_id }}">
+<input type="hidden" name="asset_id" value="{{ placement.asset_id }}">
+<button type="submit">عرض الصورة المشتقة: {% if placement.section == "question" %}السؤال{% else %}الجواب{% endif %} — <bdi>{{ placement.block_id }}</bdi> — <bdi>{{ placement.asset_id }}</bdi></button>
+</form>
+{% endfor %}
+{% if record_image_forms_truncated %}<p>تُعرض أول 256 موضعًا فقط في هذه الواجهة التجريبية.</p>{% endif %}
+</section>
+{% endif %}
 {% for record in records %}
 <article data-fatwa-id="{{ record.id }}">
 <h3><bdi>{{ record.id }}</bdi> {{ record.title }}</h3>

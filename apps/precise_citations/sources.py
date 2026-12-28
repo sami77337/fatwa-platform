@@ -385,6 +385,13 @@ def choices(guard, owner_case_id):
             library.authorize_material(
                 version_id=row.pk, usage="READ", **guard.library(row.item.case_id)
             )
+        else:
+            # A descriptive edition has no readable original, but its title
+            # and version still require current VIEW in the retained boundary.
+            # The preliminary exclusion probe is not a retained permission.
+            library.read_material(
+                version_id=row.pk, **guard.library(row.item.case_id)
+            )
         result.append(
             {
                 "selection": "LIBRARY:" + str(row.pk),

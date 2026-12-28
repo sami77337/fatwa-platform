@@ -24,12 +24,15 @@ from apps.editorial_workbench.reviewer_access import browser_proof
 from apps.intake_workflow.guards import SyntheticWriteDenied
 from apps.mufti_review.identity import IdentityUnavailable, resolve_identity
 
-from . import governance_pins, governance_views, matches, organization_filter, policy, services, taxonomy
+from . import governance_pins, governance_views, matches, organization_filter, policy, semantic_candidates, services, taxonomy
+from .text import digest
 
 SALT = "fatwa.canonical-search.native.v1"
 FIELDS = {
     "cs_open": set(),
     "cs_search": {"query", "mode", "kind", "page", "scope"},
+    "cs_semantic_search": {"query", "kind", "scope"},
+    "cs_semantic_source": {"state"},
     "cs_taxonomy_search": {
         "query", "mode", "kind", "page", "scope",
         "taxonomy_version", "taxonomy_node", "taxonomy_children",
@@ -99,7 +102,7 @@ def _read_state(request, base, fields):
     return state
 
 
-def _page(request, base, *, search=None, selected=None, message=""):
+def _page(request, base, *, search=None, selected=None, message="", semantic=False):
     action = "SEARCH" if search else ("OPEN" if selected else "VIEW")
     scope = search["scope"] if search else "CASE"
     selected_filter = search if search is not None else selected or {}
@@ -149,6 +152,35 @@ def _page(request, base, *, search=None, selected=None, message=""):
                         } if context.organization_selection is not None else {}),
                     },
                 )
+        semantic_result = None
+        semantic_unavailable = False
+        if semantic:
+            try:
+                semantic_result = semantic_candidates.in_context(
+                    context, value=search["query"], kind=search["kind"],
+                )
+            except cases.CaseConflict as exc:
+                # This does not swallow denials from the surrounding policy or
+                # final source guard. Traditional results remain independent.
+                if str(exc) not in {
+                    "semantic_candidates_disabled", "semantic_ranker_unconfigured",
+                    "semantic_ranker_pin_invalid_or_expired", "semantic_ranker_pin_changed",
+                    "semantic_index_not_current", "semantic_request_invalid_or_capacity",
+                    "semantic_ranker_unavailable", "semantic_ranker_response_invalid",
+                }:
+                    raise
+                context.semantic_snapshot = None
+                semantic_unavailable = True
+            if semantic_result:
+                for row in semantic_result["candidates"]:
+                    row["case_ref"] = context.cases[row["case_id"]].public_ref
+                    row["state"] = _state(request, base, {
+                        "case_ref": row["case_ref"],
+                        "generation_id": row["generation_id"],
+                        "document_id": row["document_id"],
+                        "source_pin_sha256": row["source_pin_sha256"],
+                        "ranker_pin_digest": semantic_result["ranker_pin_digest"],
+                    })
         opened = None
         if selected:
             if "query" in selected:
@@ -185,6 +217,21 @@ def _page(request, base, *, search=None, selected=None, message=""):
                                 "match_index": navigation["index"] + step,
                             },
                         )
+            elif "ranker_pin_digest" in selected:
+                governance_pins.require_configured_identity(context.provider)
+                initial = semantic_candidates._configured()
+                if semantic_candidates.pin_digest(initial[1]) != selected["ranker_pin_digest"]:
+                    raise cases.CaseConflict("semantic_ranker_pin_changed")
+                context.semantic_snapshot = initial
+                case = context.cases[str(base["case_id"])]
+                context.require(case, "SEARCH")
+                opened = services.open_in_context(
+                    context, case_id=base["case_id"],
+                    generation_id=selected["generation_id"], document_id=selected["document_id"],
+                )
+                if digest(opened["pin"]) != selected["source_pin_sha256"]:
+                    raise cases.CaseConflict("search_result_stale_or_unavailable")
+                context.require_search_source(case, opened["pin"])
             else:
                 # Existing dictionary/shadow source forms retain their exact
                 # source-opening contract without inventing a literal query.
@@ -209,6 +256,9 @@ def _page(request, base, *, search=None, selected=None, message=""):
                     "desk": desk,
                     "state": state,
                     "result": result,
+                    "semantic_result": semantic_result,
+                    "semantic_unavailable": semantic_unavailable,
+                    "semantic_available": getattr(settings, "FATWA_SEMANTIC_CANDIDATES_ENABLED", False) is True,
                     "opened": opened,
                     "message": message,
                     "modes": MODES,
@@ -290,6 +340,21 @@ def workspace(request):
                     organization_question_type=fields["organization_question_type"],
                 )
             return _page(request, base, search=search)
+        if action == "cs_semantic_search":
+            return _page(request, base, search={
+                "query": fields["query"], "mode": "FTS", "kind": fields["kind"],
+                "page": 1, "scope": fields["scope"],
+            }, semantic=True)
+        if action == "cs_semantic_source":
+            state = _read_state(request, base, fields)
+            if set(state) != {
+                "binding", "case_ref", "generation_id", "document_id",
+                "source_pin_sha256", "ranker_pin_digest",
+            }:
+                raise InvalidForm("search_result_state_invalid")
+            return _page(request, base, selected={
+                key: value for key, value in state.items() if key not in {"binding", "case_ref"}
+            })
         if action == "cs_source":
             state = _read_state(request, base, fields)
             source_keys = {"binding", "case_ref", "generation_id", "document_id"}

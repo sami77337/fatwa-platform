@@ -531,6 +531,60 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         return client.post(PATH,urlencode({**values,**changes}),
                            content_type="application/x-www-form-urlencoded")
 
+    def record_image_post(self, client, page, **changes):
+        keys = {"namespace", "source_row_id", "record_sha256", "section", "block_id", "asset_id"}
+        values = {"csrfmiddlewaretoken": hidden(page,"csrfmiddlewaretoken"),
+                  "action":"view_record_image", "synthetic":"yes",
+                  **{k: self.image_exact[k] for k in keys}}
+        return client.post(PATH, urlencode({**values, **changes}),
+                           content_type="application/x-www-form-urlencoded")
+
+    def test_record_image_access_without_batch_disclosure(self):
+        client,page=self.enable_images()
+        self.store_authority.denied.add("READ_ARCHIVE")
+        before=self.counts()
+        single=self.exact_read(client,page,"read_record",source_row_id="000001")
+        self.assertEqual(single.status_code,200,single.content)
+        self.assertContains(single,'value="view_record_image"')
+        self.assertContains(single,self.image_exact["record_sha256"])
+        for key in ("producer_batch_id","receipt_digest","raw_sha256","asset_sha256"):
+            self.assertNotContains(single,self.image_exact[key])
+        self.assertNotContains(single,'data-fatwa-id="000002"')
+        self.assertGreaterEqual(self.exact_read(client,page).status_code,400)
+        self.store_authority.calls.clear()
+        response=self.record_image_post(client,single)
+        self.assertEqual(response.status_code,200,response.content)
+        self.assertEqual(response["Content-Type"],"image/png")
+        self.assertIn("no-store",response["Cache-Control"])
+        self.assertNotEqual(response.content,self.files["assets/A.png"])
+        self.assertNotIn(b"PRIVATE_IMAGE_METADATA",response.content)
+        self.assertNotIn("READ_ARCHIVE",{call["action"] for call in self.store_authority.calls})
+        self.assertEqual(self.image_authority.calls[-1]["resource"]["asset_sha256"],self.image_exact["asset_sha256"])
+        with Image.open(BytesIO(response.content)) as im:
+            self.assertEqual(im.info,{})
+            self.assertEqual(im.size,(5,3))
+        self.assertEqual(self.counts(),before)
+        self.assertEqual(ArchiveBatch.objects.count(),1)
+        self.assertEqual(ArchiveRecord.objects.count(),2)
+        self.assertEqual(ArchiveReviewEvent.objects.count(),0)
+
+    def test_record_image_denies_wrong_pins_and_independent_grants(self):
+        client,page=self.enable_images()
+        for changes in ({"record_sha256":"0"*64}, {"asset_id":"unknown"},
+                        {"source_row_id":"000002"}, {"section":"answer"},
+                        {"block_id":"q1"}, {"receipt_digest":"0"*64}):
+            response=self.record_image_post(client,page,**changes)
+            self.assertGreaterEqual(response.status_code,400)
+            self.assertNotEqual(response["Content-Type"],"image/png")
+        self.store_authority.denied.add("READ_RECORD")
+        self.assertGreaterEqual(self.record_image_post(client,page).status_code,400)
+        self.store_authority.denied.clear()
+        self.image_authority.denied=True
+        self.assertGreaterEqual(self.record_image_post(client,page).status_code,400)
+        self.image_authority.denied=False
+        self.assertGreaterEqual(self.record_image_post(client,page,csrfmiddlewaretoken="bad").status_code,400)
+        self.assertEqual(self.record_image_post(client,page).status_code,200)
+
     def test_native_exact_image_post_derivative_no_original_or_domain_write(self):
         client,page=self.enable_images()
         before=self.counts()
@@ -633,6 +687,17 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
             lambda:self.exact_read(client,page),
             lambda:self.store_authority.denied.add("READ_ARCHIVE"),
             b"PRIVATE_TEST_ONLY","text/html",
+        )
+        self.assertEqual(self.counts(),before)
+
+    def test_native_record_image_discarded_if_final_session_use_callback_revokes_image_read(self):
+        client,page=self.enable_images()
+        self.store_authority.denied.add("READ_ARCHIVE")
+        before=self.counts()
+        self.late_use_revocation(
+            lambda:self.record_image_post(client,page),
+            lambda:setattr(self.image_authority,"denied",True),
+            bytes.fromhex("89504e470d0a1a0a"),"image/png",
         )
         self.assertEqual(self.counts(),before)
 

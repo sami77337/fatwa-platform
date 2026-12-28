@@ -38,6 +38,8 @@ REASONS = {
     "event_idempotency_conflict": "وصلت بايتات مختلفة بمعرّف الحدث نفسه؛ الأصل محفوظ",
     "source_edit_requires_review": "تعديل من المصدر؛ لا يستبدل السؤال الأصلي",
     "invalid_or_incomplete_source": "صيغة ناقصة أو غير مدعومة؛ الأصل الخام محفوظ",
+    "youtube_video_scope_mismatch": "معرّف الفيديو لا يطابق الفيديو المصرح به؛ الأصل الخام محفوظ",
+    "youtube_post_comment_requires_review": "تعليق على منشور وليس فيديو؛ الأصل الخام محفوظ دون ربط",
     "unsupported_media_requires_review": "نوع وسائط أو مجموعة رسائل غير مدعومة",
     "meta_batch_requires_review": "دفعة متعددة لا يجوز تحويلها إلى سؤال واحد؛ الأصل محفوظ",
     "meta_unsupported_update_requires_review": "حدث منصة غير مدعوم؛ يلزم مراجعة المصدر الأصلي",

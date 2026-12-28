@@ -43,8 +43,9 @@ def text(value: object) -> str:
 class SourceContext:
     """Server-owned simulator scope; never take account/conversation from an HTTP form.
 
-    YouTube comment resources do not supply their video's ID. Its documented
-    parent resource/query context must be supplied separately by the caller.
+    YouTube standalone comment resources may omit their video's ID. Their
+    documented video/query context must be supplied by the trusted caller.
+    A videoId present in the resource must match that trusted context.
     """
 
     source: str
@@ -161,6 +162,20 @@ def _youtube(data, p, context):
     p.event_id = p.message_id = identifier(data["id"])
     p.conversation = context.conversation
     snippet = data["snippet"]
+    if type(snippet) is not dict:
+        raise IntakeError("comment_resource_required")
+    # The official commentThread embedding can include snippet.videoId.
+    # Its absence on standalone comments does not erase the trusted context,
+    # but explicit conflicting metadata must never attach to another video.
+    # Post comments are a distinct provider resource, not this video contract.
+    if "postId" in snippet:
+        p.problem = "youtube_post_comment_requires_review"
+        return
+    if "videoId" in snippet and (
+        type(snippet["videoId"]) is not str or snippet["videoId"] != context.conversation
+    ):
+        p.problem = "youtube_video_scope_mismatch"
+        return
     p.sender = identifier(snippet["authorChannelId"]["value"])
     p.display_name = _name(snippet.get("authorDisplayName"))
     p.parent_id = identifier(snippet["parentId"]) if "parentId" in snippet else ""
