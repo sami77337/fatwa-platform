@@ -101,6 +101,20 @@ all existing signed records through the pure protocol, and appends at most one
 record. Exact repeated capture/ACK/current UNKNOWN under the current head do
 not create another row. A source version may advance only after authentic
 receipt acknowledgement; an unresolved attempt cannot be reserved again.
+The first immutable CAPTURE binds a subscription ID/revision to a single
+stream, across owner aliases. Before any new CAPTURE or RESERVE, the service
+checks other bounded first rows under the same global lock. A misconfigured
+authority offering the same subscription revision on another stream cannot
+create a second event cursor, replay a captured event into a second attempt,
+or advance a source version past an unresolved earlier stream. A genuinely
+different subscription revision may still use its own explicitly granted
+stream. This prospective guard does not reject historical signed rows or
+exact no-ops and does not prevent UNKNOWN or an authentic ACK for a previously
+reserved legacy attempt. Existing duplicated legacy histories cannot make
+further CAPTURE/RESERVE writes; an authentic receipt remains receipt evidence
+only, not proof of which ambiguous downstream attempt ran. This is not a
+real subscription registry or remediation/migration of old histories.
+
 New append admission preserves sufficient space in the existing 64-entry
 stream for the longest remaining legal completion path: CAPTURE needs four
 slots, RESERVE three, UNKNOWN two, and ACK one. Denial leaves the exact prior

@@ -79,6 +79,34 @@ def _fingerprint():
     return rows
 
 
+
+def _require_bound_subscription_stream(grant):
+    """Independent stream aliases cannot create another cursor for a subscription revision."""
+    # The first immutable CAPTURE pins the subscription revision for that
+    # stream. All service appends (and SQL inserts) share the advisory lock.
+    # Inspect at most the existing 32 first entries, and use other streams'
+    # indexed metadata only to deny; this is not a grant or HMAC verification
+    # of the unrelated streams.
+    first_entries = tuple(EventLedgerEntry.objects.filter(sequence=1)
+                          .exclude(stream=grant.stream)
+                          .order_by("pk")
+                          .values_list("payload", "payload_sha256")[:33])
+    c.require(len(first_entries) <= 32, "event_ledger_capacity")
+    current = (grant.subscription.subscription_id, grant.subscription.revision)
+    for payload, payload_sha256 in first_entries:
+        try:
+            c.require(type(payload) is str and 1 <= len(payload) <= c.MAX_PAYLOAD
+                      and sha256(payload.encode("ascii")).hexdigest() == payload_sha256,
+                      "event_ledger_stream_binding_unavailable")
+            subscription = json.loads(payload)["delivery"]["subscription"]
+            identity = (subscription["subscription_id"], subscription["revision"])
+            c.require(p._id(identity[0]) and p._version(identity[1]),
+                      "event_ledger_stream_binding_unavailable")
+        except (ValueError, TypeError, KeyError, AttributeError, UnicodeError, RecursionError):
+            raise c.LedgerError("event_ledger_stream_binding_unavailable") from None
+        c.require(identity != current, "event_ledger_subscription_stream_conflict")
+
+
 def _history(grant):
     rows = list(EventLedgerEntry.objects.filter(stream=grant.stream).order_by("sequence")[
         : c.MAX_ENTRIES + 1
@@ -167,6 +195,12 @@ def _run(*, owner, stream, action, expected, synthetic_fixtures_only,
                 ack_raw=ack_raw, ack_signature=ack_signature,
             )
             if rec is not None:
+                # Stream identity is independent of the signed event ID. A
+                # duplicate grant on a second stream must not reset its
+                # source-version cursor or permit a second reservation.
+                # Preserve historical exact no-ops and receipt reconciliation.
+                if action in {"CAPTURE", "RESERVE"}:
+                    _require_bound_subscription_stream(grant)
                 # Reserve enough journal slots for the longest remaining legal
                 # path, including UNKNOWN then an authentic late ACK. Apply
                 # admission only to new writes, never to historical replay or

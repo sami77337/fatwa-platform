@@ -70,11 +70,11 @@ class VerificationTests(unittest.TestCase):
         self.rights = self.item_grants()
 
     def verify(self, *, enabled=True, synthetic=True, release=None, item=None, previous=None,
-               epoch=lambda: 1):
+               epoch=lambda: 1, clock=lambda: 100):
         return v.verify(self.raw, self.files, release_current=release or (lambda: self.release),
                         item_current=item or self.rights.get, previous=previous,
                         projection_epoch=epoch,
-                        now=100, enabled=enabled, synthetic=synthetic)
+                        now=clock, enabled=enabled, synthetic=synthetic)
 
     def test_disabled_and_explicit_synthetic_flags(self):
         for enabled, synthetic in [(False, True), (True, False), (1, True), (True, 1)]:
@@ -162,6 +162,58 @@ class VerificationTests(unittest.TestCase):
             self.rights["synthetic-item-1"] = grant
             with self.subTest(grant=grant), self.assertRaises(v.ReleaseError):
                 self.verify()
+
+    def test_stale_fixed_clock_cannot_issue_a_receipt_after_review_expiry(self):
+        ticks = [100]
+        self.release = replace(self.release, expires_at=101)
+
+        def current():
+            ticks[0] = 101
+            return self.release
+
+        # The old one-shot now=100 API remains stale when finite grants expire
+        # during a callback without a durable policy-revision change.
+        with self.assertRaises(v.ReleaseError):
+            v.verify(self.raw, self.files, release_current=current,
+                     item_current=self.rights.get, projection_epoch=lambda: 1,
+                     now=ticks[0], enabled=True, synthetic=True)
+        self.assertEqual(ticks[0], 100)
+
+    def test_fresh_final_clock_rejects_release_expiring_during_callbacks(self):
+        ticks = [100]
+        self.release = replace(self.release, expires_at=101)
+
+        def current():
+            ticks[0] = 101
+            return self.release
+
+        with self.assertRaisesRegex(v.ReleaseError, "release_review_required"):
+            self.verify(release=current, clock=lambda: ticks[0])
+
+    def test_fresh_final_clock_rejects_item_expiring_during_final_epoch_read(self):
+        ticks = [100]
+        self.rights["synthetic-item-1"] = replace(
+            self.rights["synthetic-item-1"], expires_at=101)
+        epoch_reads = iter((100, 101))
+
+        def epoch():
+            ticks[0] = next(epoch_reads)
+            return 1
+
+        with self.assertRaisesRegex(v.ReleaseError, "redistribution_review_required"):
+            self.verify(epoch=epoch, clock=lambda: ticks[0])
+
+    def test_fresh_clock_before_expiry_accepts_and_regression_fails_closed(self):
+        ticks = iter((100, 999))
+        self.assertFalse(self.verify(clock=lambda: next(ticks)).published)
+        ticks = iter((100, 99))
+        with self.assertRaisesRegex(v.ReleaseError, "verification_clock_regressed"):
+            self.verify(clock=lambda: next(ticks))
+        for invalid in (True, -1, 2**53, None):
+            ticks = iter((100, invalid))
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(
+                    v.ReleaseError, "invalid_verification_clock"):
+                self.verify(clock=lambda: next(ticks))
 
     def test_late_release_revocation_rejects_whole_batch(self):
         reads = iter((self.release, None))

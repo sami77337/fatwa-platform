@@ -107,6 +107,27 @@ def query_rows(rows, query_pins, value_field):
     return result
 
 
+def validate_judgements(gold, ids, queries, manifest_sha256, expected_provenance):
+    """Shared strict pre-run and scoring gate, not a human-identity proof."""
+    require(type(expected_provenance) is str and expected_provenance in PROVENANCE,
+            "explicit_expected_pins_required")
+    obj(gold, ("schema", "provenance", "manifest_sha256", "author_ref", "reviewer_ref",
+               "judgements"))
+    require(gold["schema"] == "human-gold-judgements-v1"
+            and gold["provenance"] == expected_provenance
+            and gold["manifest_sha256"] == manifest_sha256
+            and is_ref(gold["author_ref"]) and is_ref(gold["reviewer_ref"])
+            and gold["author_ref"] != gold["reviewer_ref"], "judgement_provenance_invalid")
+    labels = query_rows(gold["judgements"], queries, "labels")
+    for labeled in labels.values():
+        require(type(labeled) is dict and set(labeled) == ids
+                and all(type(v) is str and v in {"RELEVANT", "NOT_RELEVANT"}
+                        for v in labeled.values()), "complete_binary_labels_required")
+    require(any("RELEVANT" in labeled.values() for labeled in labels.values()),
+            "at_least_one_positive_query_required")
+    return labels
+
+
 def evaluate(manifest_raw, gold_raw, run_raw, *, expected_sha256, expected_provenance):
     """Validate externally pinned artifacts, score only fully judged eligible sets.
 
@@ -123,17 +144,20 @@ def evaluate(manifest_raw, gold_raw, run_raw, *, expected_sha256, expected_prove
         )
     ]
     ids, queries = manifest_fields(manifest)
-    obj(gold, ("schema", "provenance", "manifest_sha256", "author_ref", "reviewer_ref",
-               "judgements"))
-    require(gold["schema"] == "human-gold-judgements-v1"
-            and gold["provenance"] == expected_provenance
-            and gold["manifest_sha256"] == expected_sha256[0]
-            and is_ref(gold["author_ref"]) and is_ref(gold["reviewer_ref"])
-            and gold["author_ref"] != gold["reviewer_ref"], "judgement_provenance_invalid")
-    labels = query_rows(gold["judgements"], queries, "labels")
-    obj(run, ("schema", "manifest_sha256", "model_sha256", "index_sha256", "rankings"))
-    require(run["schema"] == "human-gold-ranked-run-v1"
-            and run["manifest_sha256"] == expected_sha256[0]
+    labels = validate_judgements(
+        gold, ids, queries, expected_sha256[0], expected_provenance,
+    )
+    require(type(run) is dict, "schema_invalid")
+    fields = ("schema", "manifest_sha256", "model_sha256", "index_sha256", "rankings")
+    replay = run.get("schema") == "human-gold-ranked-run-v2"
+    if replay:
+        obj(run, fields + ("gold_sha256", "source_manifest_sha256"))
+        require(run["gold_sha256"] == expected_sha256[1]
+                and is_digest(run["source_manifest_sha256"]), "rank_run_gold_pin_invalid")
+    else:
+        obj(run, fields)
+        require(run["schema"] == "human-gold-ranked-run-v1", "rank_run_pin_invalid")
+    require(run["manifest_sha256"] == expected_sha256[0]
             and is_digest(run["model_sha256"]) and is_digest(run["index_sha256"]),
             "rank_run_pin_invalid")
     rankings = query_rows(run["rankings"], queries, "document_ids")
@@ -141,12 +165,11 @@ def evaluate(manifest_raw, gold_raw, run_raw, *, expected_sha256, expected_prove
     no_relevant, empty = 0, 0
     for identifier in queries:
         labeled, ranked = labels[identifier], rankings[identifier]
-        require(type(labeled) is dict and set(labeled) == ids
-                and all(type(v) is str and v in {"RELEVANT", "NOT_RELEVANT"}
-                        for v in labeled.values()), "complete_binary_labels_required")
         require(type(ranked) is list and len(ranked) <= MAX_RANKED
                 and all(is_uuid(v) and v in ids for v in ranked)
                 and len(set(ranked)) == len(ranked), "rank_ids_invalid")
+        if replay:
+            require(len(ranked) == min(MAX_RANKED, len(ids)), "replay_rank_pool_incomplete")
         relevant = {d for d in ids if labeled[d] == "RELEVANT"}
         if not relevant:
             no_relevant += 1
@@ -169,6 +192,9 @@ def evaluate(manifest_raw, gold_raw, run_raw, *, expected_sha256, expected_prove
         "artifact_sha256": list(expected_sha256),
         "model_sha256": run["model_sha256"],
         "index_sha256": run["index_sha256"],
+        "rank_run_schema": run["schema"],
+        "gold_hash_bound": replay,
+        "source_manifest_sha256": run.get("source_manifest_sha256"),
         "human_provenance_verified": False,
         "scientific_acceptance": False,
         "source_rights_verified": False,

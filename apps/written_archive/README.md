@@ -123,3 +123,34 @@ The returned receipt covers the supplied set, not a new durable parent ledger.
 The original parent digest is producer-asserted; no original parent bytes,
 source rights, scholarly approval, Case creation or publication are verified.
 There is no HTTP route or production activation.
+
+### Exact-record canonical feasibility projection (synthetic service only)
+
+The offline planner is now available against exactly one stored archive record
+through `services.plan_record`. Callers supply the authorized namespace,
+producer batch ID, stored ZIP SHA-256, batch receipt digest, exact source row
+ID and record digest; no raw package is accepted from the caller. The service
+requires current READ_INDEX, SCAN_READ and READ_RECORD, freshly scans the
+stored bytes, derives the existing pure canonical feasibility plan, checks
+its exact digest under an independent PLAN_CANONICAL store-authority action,
+and rechecks all grants/scan pins before return and through final session
+middleware (when sessions are enabled). A denied plan returns no metadata
+or partial plan; granting READ_RECORD does not implicitly grant this richer
+projection. No sibling records, original ZIP or member bytes are returned.
+
+The plan uses the existing offline schema unchanged: the gate placeholders
+describe unestablished import/approval prerequisites, not the authorized
+read-time receipt. A scalar text fit merely indicates shape compatibility.
+Exact text, attachments and source metadata are not converted into a Case,
+AnswerRevision, CaseDecision, scientific approval or publication.
+
+Before any actual historical import can be implemented, the owner must provide
+a durable historical origin and author-attribution rule separate from the
+current uploader/editor, exact source-version identities and use-right
+decisions, an independently reviewed record mapping (including images and
+multiblock records), and a historical acceptance/publication authorization
+contract. Existing website intake needs a real requester and issues requester
+tracking/capabilities; existing answer saving records the current staff
+identity. Neither can be used to impersonate historical authors or invent a
+requester. Historical intake remains deliberately unavailable. No HTTP route
+or production setting is changed.

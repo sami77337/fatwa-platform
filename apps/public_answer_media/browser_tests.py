@@ -57,6 +57,11 @@ class PublicAnswerMediaBrowserTests(MediaFixture, LiveServerTestCase):
         self.assertEqual(response.status, 200)
         self.submit(page, page.get_by_role("button", name=self.receipt["public_ref"], exact=True))
         self.submit(page, page.get_by_role("button", name="التسجيل والتفريغ المراجع", exact=True))
+        from playwright.sync_api import expect
+
+        expect(page.locator("section.recording-source audio[controls]")).to_have_accessible_name(
+            f"تسجيل الجواب · المرفق {self.part.ordinal}"
+        )
 
     def decision(self, page, kind, identifier, command):
         attribute = "transcript" if kind == "transcript" else "media"
@@ -93,6 +98,12 @@ class PublicAnswerMediaBrowserTests(MediaFixture, LiveServerTestCase):
             }:
                 player = page.locator("audio[controls]").first
                 self.assertTrue(player.is_visible(), "native playback controls must be visible")
+                if label == "staff-original-segment":
+                    from playwright.sync_api import expect
+
+                    expect(player).to_have_accessible_name(
+                        "مقطع من نسخة التفريغ 1: 1000–2500 مللي ثانية"
+                    )
                 box = player.bounding_box()
                 self.assertIsNotNone(box)
                 self.assertGreaterEqual(box["height"], 40)

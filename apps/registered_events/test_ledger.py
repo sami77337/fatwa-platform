@@ -68,6 +68,91 @@ class LedgerTests(TransactionTestCase):
             self.call("RESERVE", three.head, event_id=three.delivery.event_id)
         self.assertEqual(EventLedgerEntry.objects.count(), 3)
 
+    def test_same_subscription_revision_cannot_open_second_stream(self):
+        first = self.call(source=source())
+        awaiting = self.call("RESERVE", first.head, event_id=first.delivery.event_id)
+        # Simulate a misconfigured current authority offering the same
+        # subscription revision on a different stream and owner. It cannot
+        # establish another attempt or bypass an unresolved version.
+        alternates = ("synthetic-other-stream", "synthetic-other-version-stream")
+        original_resolve = self.authority.resolve
+
+        def resolve(*, owner, stream, action):
+            if stream in alternates:
+                grant = original_resolve(owner=OWNER, stream=STREAM, action=action)
+                return replace(grant, owner=owner, stream=stream)
+            return original_resolve(owner=owner, stream=stream, action=action)
+
+        self.authority.resolve = resolve
+        for owner, version, stream in ((OWNER, 1, alternates[0]),
+                                       ("synthetic-other-owner", 2, alternates[1])):
+            with self.subTest(owner=owner, version=version), self.assertRaises(c.LedgerError):
+                services.execute(
+                    owner=owner, stream=stream, action="CAPTURE", expected=self.empty,
+                    source=replace(source(), version=version), synthetic_fixtures_only=True,
+                )
+        self.assertEqual(self.read(awaiting.head), awaiting)
+        self.assertEqual(EventLedgerEntry.objects.count(), 2)
+
+    def test_legacy_duplicate_stream_cannot_reserve_another_attempt(self):
+        first = self.call(source=source())
+        awaiting = self.call("RESERVE", first.head, event_id=first.delivery.event_id)
+        alternate = "synthetic-legacy-stream"
+        original_resolve = self.authority.resolve
+
+        def resolve(*, owner, stream, action):
+            grant = original_resolve(owner=OWNER, stream=STREAM, action=action)
+            return replace(grant, stream=stream)
+
+        self.authority.resolve = resolve
+        # The legacy SQL/codec contract admitted this duplicate READY history;
+        # reproduce it without calling the prospective service admission rule.
+        record = c.build(
+            c.View(OWNER, alternate, self.empty), action="CAPTURE",
+            owner=OWNER, stream=alternate, owner_revision=1,
+            subscription=self.authority.subscription, now=services._now(),
+            keys=self.authority.keys, source=source(),
+        )
+        with queue.synthetic_queue_atomic():
+            services._append(record)
+        legacy = c.replay([record], owner=OWNER, stream=alternate, keys=self.authority.keys)
+        self.assertEqual(legacy.delivery.event_id, first.delivery.event_id)
+        with self.assertRaises(c.LedgerError):
+            services.execute(
+                owner=OWNER, stream=alternate, action="RESERVE", expected=legacy.head,
+                event_id=legacy.delivery.event_id, synthetic_fixtures_only=True,
+            )
+        self.assertEqual(EventLedgerEntry.objects.count(), 3)
+        raw, signature = acknowledge_bytes(awaiting.delivery)
+        done = self.call("ACK", awaiting.head, event_id=awaiting.delivery.event_id,
+                         ack_raw=raw, ack_signature=signature)
+        self.assertEqual(done.delivery.state, "ACKNOWLEDGED")
+        self.assertFalse(done.delivery.downstream_work_completed)
+        with self.assertRaises(c.LedgerError):
+            self.call(expected=done.head, source=replace(source(), version=2))
+        self.assertEqual(EventLedgerEntry.objects.count(), 4)
+
+    def test_distinct_subscription_revision_may_open_separate_stream(self):
+        first = self.call(source=source())
+        alternate = "synthetic-next-revision"
+        original_resolve = self.authority.resolve
+
+        def resolve(*, owner, stream, action):
+            grant = original_resolve(owner=OWNER, stream=STREAM, action=action)
+            if stream == alternate:
+                return replace(grant, stream=stream,
+                               subscription=replace(grant.subscription, revision=2))
+            return grant
+
+        self.authority.resolve = resolve
+        rotated = services.execute(
+            owner=OWNER, stream=alternate, action="CAPTURE", expected=self.empty,
+            source=source(), synthetic_fixtures_only=True,
+        )
+        self.assertNotEqual(rotated.delivery.event_id, first.delivery.event_id)
+        self.assertEqual(EventLedgerEntry.objects.count(), 2)
+        self.assertEqual(self.read(first.head), first)
+
     def test_final_authority_revocation_rolls_back_append(self):
         self.authority.revoke_second = True
         with self.assertRaises(c.LedgerError):

@@ -289,6 +289,22 @@ class MediaHTTPTests(MediaFixture, TransactionTestCase):
         self.assertEqual(segment.status_code, 200, segment.content)
         self.assertContains(segment, "#t=1,2.5")
 
+    def test_native_staff_players_have_names_for_exact_authorized_recording_and_segment(self):
+        page = self.desk()
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, f'aria-label="تسجيل الجواب · المرفق {self.part.ordinal}"')
+        transcript = self.review(self.save())
+        segment = self.client.get(
+            f"/casework/staff/recording-transcripts/{transcript['id']}/segments/0/"
+        )
+        self.assertEqual(segment.status_code, 200)
+        self.assertContains(
+            segment, 'aria-label="مقطع من نسخة التفريغ 1: 1000–2500 مللي ثانية"'
+        )
+        self.assertContains(segment, 'data-start-ms="1000" data-end-ms="2500"')
+        self.assertNotContains(segment, "private-original-name.wav")
+        self.assertNotContains(segment, "autoplay")
+
     def test_native_public_players_have_exact_accessible_names(self):
         label = 'تسجيل "مراجع" & مستقل'
         released = self.release(self.review(self.save()), label=label)
