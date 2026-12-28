@@ -283,6 +283,77 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertEqual(self.counts()+(ArchiveBatch.objects.count(),ArchiveRecord.objects.count(),
                                          ArchiveReviewEvent.objects.count()),before)
 
+    def selected_plan_post(self, client, page, **changes):
+        row=ArchiveRecord.objects.get(source_row_id="000001")
+        fields={"csrfmiddlewaretoken":hidden(page,"csrfmiddlewaretoken"),
+                "action":"plan_selected_record","synthetic":"yes",
+                "namespace":row.namespace,"source_row_id":row.source_row_id,
+                "record_sha256":row.record_sha256,**changes}
+        return client.post(PATH,urlencode(fields),content_type="application/x-www-form-urlencoded")
+
+    def test_native_record_only_plan_without_batch_disclosure(self):
+        self.enable_store()
+        client,page=self.login()
+        self.assertEqual(self.store_post(client,page).status_code,200)
+        batch=ArchiveBatch.objects.get()
+        row=ArchiveRecord.objects.get(source_row_id="000001")
+        self.store_authority.denied.add("READ_ARCHIVE")
+        before=self.counts()+(ArchiveBatch.objects.count(),ArchiveRecord.objects.count(),
+                              ArchiveReviewEvent.objects.count())
+        single=self.exact_read(client,page,"read_record",source_row_id=row.source_row_id)
+        self.assertContains(single,'value="plan_selected_record"')
+        self.assertContains(single,row.record_sha256)
+        self.assertGreaterEqual(self.exact_read(client,page).status_code,400)
+        self.store_authority.calls.clear()
+        result=self.selected_plan_post(client,single)
+        self.assertContains(result,"PLAN_ONLY_REVIEW_REQUIRED")
+        self.assertContains(result,"HELD_FOR_MAPPING")
+        self.assertContains(result,"&lt;script&gt;PRIVATE_TEST_ONLY&lt;/script&gt;")
+        self.assertNotContains(result,"<script>PRIVATE_TEST_ONLY</script>")
+        self.assertContains(result,"UNVERIFIED_NO_ATTRIBUTION_ASSIGNED")
+        for response in (single,result):
+            for value in (batch.producer_batch_id,batch.raw_sha256,batch.digest,
+                          batch.manifest_sha256,'data-fatwa-id="000002"',"عنوان ثان"):
+                self.assertNotContains(response,value)
+        self.assertIn("no-store",result["Cache-Control"])
+        self.assertNotIn("READ_ARCHIVE",{call["action"] for call in self.store_authority.calls})
+        grants=[call["resource"] for call in self.store_authority.calls if call["action"]=="PLAN_CANONICAL"]
+        self.assertTrue(grants)
+        for grant in grants:
+            self.assertEqual(grant["receipt_digest"],batch.digest)
+            self.assertEqual(grant["raw_sha256"],batch.raw_sha256)
+            self.assertEqual(grant["record_sha256"],row.record_sha256)
+            self.assertContains(result,grant["plan_sha256"])
+        self.assertEqual(self.counts()+(ArchiveBatch.objects.count(),ArchiveRecord.objects.count(),
+                              ArchiveReviewEvent.objects.count()),before)
+
+    def test_native_record_only_plan_exact_pins_grants_and_late_revocation(self):
+        self.enable_store()
+        client,page=self.login()
+        self.assertEqual(self.store_post(client,page).status_code,200)
+        before=self.counts()
+        self.store_authority.denied.add("READ_ARCHIVE")
+        for changes in ({"record_sha256":"f"*64},{"source_row_id":"000002"},
+                        {"namespace":"wrong"},{"receipt_digest":"f"*64},
+                        {"csrfmiddlewaretoken":"bad"},{"synthetic":"no"}):
+            with self.subTest(changes=changes):
+                response=self.selected_plan_post(client,page,**changes)
+                self.assertGreaterEqual(response.status_code,400)
+                self.assertNotIn(b"PRIVATE_TEST_ONLY",response.content)
+        for grant in ("READ_INDEX","SCAN_READ","READ_RECORD","PLAN_CANONICAL"):
+            self.store_authority.denied={"READ_ARCHIVE",grant}
+            response=self.selected_plan_post(client,page)
+            self.assertGreaterEqual(response.status_code,400)
+            self.assertNotIn(b"PRIVATE_TEST_ONLY",response.content)
+        self.store_authority.denied={"READ_ARCHIVE"}
+        self.assertEqual(self.selected_plan_post(client,page).status_code,200)
+        self.late_use_revocation(
+            lambda:self.selected_plan_post(client,page),
+            lambda:self.store_authority.denied.add("PLAN_CANONICAL"),
+            b"PRIVATE_TEST_ONLY","text/html",
+        )
+        self.assertEqual(self.counts(),before)
+
     def test_native_plan_rejects_wrong_pins_fields_and_independent_grants(self):
         self.enable_store()
         client,page=self.login()

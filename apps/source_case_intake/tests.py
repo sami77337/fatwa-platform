@@ -219,7 +219,41 @@ class SourceIntakeTests(TransactionTestCase):
         self.assertEqual(cross_account_reply["reason"], "parent_unresolved")
         data = json.loads(f.telegram(4, parent=1))
         data["message"]["chat"]["id"] = -100999
-        self.assertEqual(self.ingest(f.raw(data))["reason"], "parent_unresolved")
+        self.assertEqual(self.ingest(f.raw(data))["reason"], "telegram_reply_scope_mismatch")
+
+    def test_explicit_telegram_parent_chat_or_thread_scope_mismatch_never_binds(self):
+        root = self.ingest(f.telegram(thread=10))
+        for number, field in ((2, "chat"), (3, "thread")):
+            data = json.loads(f.telegram(number, parent=1, thread=10))
+            parent = data["message"]["reply_to_message"]
+            if field == "chat":
+                parent["chat"]["id"] = -100999
+            else:
+                parent["message_thread_id"] = 11
+            raw = f.raw(data)
+            held = self.ingest(raw, token=root["token"])
+            self.assertEqual(held["status"], "NEEDS_REVIEW")
+            self.assertEqual(held["reason"], "telegram_reply_scope_mismatch")
+            self.assertIsNone(held["token"])
+            receipt = SourceReceipt.objects.get(pk=held["receipt_id"])
+            self.assertEqual(bytes(receipt.raw), raw)
+            self.assertEqual(receipt.original_text, "")
+            self.assertFalse(EvidenceBinding.objects.filter(receipt=receipt).exists())
+            with self.assertRaisesMessage(IntakeError, "correlation_review_required"):
+                self.review(held)
+        self.assertEqual(Case.objects.count(), 1)
+        self.assertEqual(Case.objects.get(pk=root["case_id"]).evidence_version, 1)
+
+    def test_telegram_reply_matching_explicit_and_absent_parent_thread_remain_supported(self):
+        root = self.ingest(f.telegram(thread=10))
+        for number, explicit in ((2, True), (3, False)):
+            data = json.loads(f.telegram(number, parent=1, thread=10))
+            if explicit:
+                data["message"]["reply_to_message"]["message_thread_id"] = 10
+            result = self.ingest(f.raw(data), token=root["token"])
+            self.assertEqual(result["status"], "FOLLOWUP")
+            self.assertEqual(result["case_id"], root["case_id"])
+        self.assertEqual(Case.objects.get(pk=root["case_id"]).evidence_version, 3)
 
     def test_threads_edits_and_unavailable_original_are_held(self):
         root = self.ingest(f.telegram(thread=10))

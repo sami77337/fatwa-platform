@@ -482,3 +482,44 @@ def plan_record(*, namespace, producer_batch_id, raw_sha256, receipt_digest, sou
     if row is None:
         deny()
     return _project(scope, namespace, row.batch, row=row, plan_canonical=True)
+
+
+@mutation_service
+def plan_selected_record(*, namespace, source_row_id, record_sha256, provider,
+                         subject_id, synthetic_fixtures_only=False, request_pins=None):
+    """Plan a known exact record without requiring or disclosing parent pins.
+
+    The same PLAN_CANONICAL mandate covers the full internally derived plan.
+    Its digest identifies that authorized plan, not the redacted projection.
+    No archive-wide grant or source approval is implied.
+    """
+    scope = Scope(provider, subject_id, synthetic_fixtures_only, request_pins)
+    namespace, source_row_id = _namespace(namespace), _identifier(source_row_id)
+    if type(record_sha256) is not str or contract.HEX.fullmatch(record_sha256) is None:
+        deny()
+    scope.permit("READ_INDEX", {"namespace": namespace, "source_row_id": source_row_id})
+    row = ArchiveRecord.objects.select_related("batch").filter(
+        namespace=namespace, source_row_id=source_row_id, record_sha256=record_sha256,
+        batch__namespace=namespace,
+    ).first()
+    if row is None:
+        deny()
+
+    plan = _project(scope, namespace, row.batch, row=row, plan_canonical=True)["plan"]
+    # Explicit projection: the parent receipt/hash/manifest/identifier and the
+    # row's ordinal belong to the parent, not to an individual reader.
+    record_keys = (
+        "source_row_id", "record_sha256", "logical_source_key", "source_record",
+        "assets", "sources", "scalar_candidate", "structural_holds", "source_issues",
+        "historic_authorship", "staff_answer_author", "requester_identity", "state",
+    )
+    plan_keys = (
+        "namespace", "gates", "case_creation_authorized", "answer_creation_authorized",
+        "scientific_approval", "publication_authorized", "source_rights_verified",
+        "status", "plan_sha256",
+    )
+    return {"plan": {
+        "schema": "written-fatwa-record-plan-projection.v1",
+        **{key: plan[key] for key in plan_keys},
+        "records": [{key: plan["records"][0][key] for key in record_keys}],
+    }}

@@ -16,7 +16,13 @@ from apps.public_reader_tools.navigation import publication_tools_url
 
 from . import fatwa_references, services
 from .guard import safe_read
-from .navigation import collections_catalog_url, editorial_category_url, teaching_catalog_url
+from .navigation import (
+    collections_catalog_url,
+    editorial_category_url,
+    requester_intake_url,
+    research_materials_url,
+    teaching_catalog_url,
+)
 
 
 def _knowledge_url(publication_id=None):
@@ -107,6 +113,8 @@ def index(request):
     result["knowledge_url"] = _knowledge_url()
     result["teaching_url"] = teaching_catalog_url()
     result["collections_url"] = collections_catalog_url()
+    result["requester_intake_url"] = requester_intake_url()
+    result["research_materials_url"] = research_materials_url()
     result["reference_lookup_enabled"] = fatwa_references.enabled()
     result["first_url"] = "?" + _query(chosen, page=1)
     result["previous_url"] = "?" + _query(chosen, page=chosen["page"] - 1)

@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
+from django.conf import settings
 from django.db import IntegrityError, close_old_connections, transaction
 from django.test import TransactionTestCase, override_settings
 
@@ -9,7 +10,7 @@ from apps.delivery_queue import services as queue
 
 from . import ledger_codec as c, services
 from .models import EventLedgerEntry
-from .test_ledger_support import OWNER, STREAM, acknowledge_bytes, configured, source
+from .test_ledger_support import Authority, OWNER, STREAM, acknowledge_bytes, configured, source
 
 
 class LedgerTests(TransactionTestCase):
@@ -158,6 +159,52 @@ class LedgerTests(TransactionTestCase):
         with self.assertRaises(c.LedgerError):
             self.call(source=source())
         self.assertEqual(EventLedgerEntry.objects.count(), 0)
+
+    def test_last_epoch_callback_cannot_disable_ledger_and_commit(self):
+        # The final epoch may return the previous epoch during concurrent
+        # configuration rotation. Recheck the enabled/authority identity
+        # after that callback, before retaining the state transition.
+        original_epoch = self.authority.projection_epoch
+        calls = 0
+
+        def epoch():
+            nonlocal calls
+            calls += 1
+            result = original_epoch()
+            if calls == 3:
+                settings.FATWA_REGISTERED_EVENT_LEDGER_ENABLED = False
+            return result
+
+        self.authority.projection_epoch = epoch
+        with override_settings(FATWA_REGISTERED_EVENT_LEDGER_ENABLED=True):
+            with self.assertRaises(c.LedgerError):
+                self.call(source=source())
+        self.assertEqual(calls, 3)
+        self.assertEqual(EventLedgerEntry.objects.count(), 0)
+        self.authority.projection_epoch = original_epoch
+        self.assertEqual(self.call(source=source()).head.sequence, 1)
+
+    def test_last_epoch_callback_cannot_replace_ledger_and_disclose(self):
+        recorded = self.call(source=source())
+        original_epoch = self.authority.projection_epoch
+        calls = 0
+
+        def epoch():
+            nonlocal calls
+            calls += 1
+            result = original_epoch()
+            if calls == 3:
+                settings.FATWA_REGISTERED_EVENT_LEDGER_AUTHORITY = Authority()
+            return result
+
+        self.authority.projection_epoch = epoch
+        with override_settings(FATWA_REGISTERED_EVENT_LEDGER_AUTHORITY=self.authority):
+            with self.assertRaises(c.LedgerError):
+                self.read(recorded.head)
+        self.assertEqual(calls, 3)
+        self.assertEqual(EventLedgerEntry.objects.count(), 1)
+        self.authority.projection_epoch = original_epoch
+        self.assertEqual(self.read(recorded.head), recorded)
 
     def test_disabled_missing_authority_and_non_fixture_denied(self):
         one = self.call(source=source())

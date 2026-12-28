@@ -61,3 +61,16 @@ Native actual-MFA HTTP regressions cover the exact pinned forms, held image
 and scalar-only structural states, no sibling disclosure, malformed/repeated
 fields, independent grants and final session-use revocation. These tests
 remain in the existing early PostgreSQL operational archive module.
+
+### Record-only feasibility
+
+An authorized single-record reader can now request conversion feasibility
+directly from that record's page, submitting only its namespace, row ID and
+immutable record digest. The server derives the parent pins internally from
+the exact rescanned archive; the independent `PLAN_CANONICAL` authority
+still receives the complete original pin set and plan digest. The response
+shows feasibility, selected source/image metadata and the underlying
+authorized plan digest, but never the parent batch identifier, ZIP/manifest/
+receipt hashes, ordinal or siblings. `READ_ARCHIVE` is neither granted nor
+required. All existing session, CSRF, scanner, feature and final response
+guards apply. This is not a historical import or scientific approval.

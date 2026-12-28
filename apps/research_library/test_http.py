@@ -59,6 +59,54 @@ class LibraryHTTPTests(LibraryFixture, TransactionTestCase):
             content_type="application/x-www-form-urlencoded",
         )
 
+    def test_public_catalog_reaches_enabled_requester_and_released_library(self):
+        from apps.casework.models import Case
+
+        released = self.release(
+            self.write(payload=payload(title="عنوان عام مصرح به")), uses=["PUBLIC_METADATA"]
+        )
+        self.write(payload=payload(title="عنوان خاص غير مصرح به"))
+        client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        count = Case.objects.count()
+        catalog = client.get(reverse("library_preview:index"))
+        self.assertContains(catalog, f'href="{reverse("casework_intake")}"')
+        self.assertContains(catalog, "إرسال سؤال تجريبي")
+        self.assertContains(catalog, f'href="{reverse("research_library:index")}"')
+        self.assertContains(catalog, "المصادر والنسخ المتاحة")
+        self.assertNotContains(catalog, "/casework/staff/")
+        self.assertEqual(client.cookies, {})
+        intake = client.get(reverse("casework_intake"))
+        self.assertContains(intake, 'name="question"')
+        self.assertContains(intake, "لا تستخدم بيانات حقيقية")
+        library = client.get(reverse("research_library:index"))
+        self.assertContains(library, "عنوان عام مصرح به")
+        self.assertNotContains(library, "عنوان خاص غير مصرح به")
+        self.assertNotContains(library, self.receipt["public_ref"])
+        self.assertContains(library, reverse("research_library:detail", args=[released["public_id"], 1]))
+        self.assertEqual(Case.objects.count(), count)
+
+    def test_catalog_destination_links_close_with_independent_feature_flags(self):
+        client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        intake, library = reverse("casework_intake"), reverse("research_library:index")
+        for flags, unavailable, available, status in (
+            ({"FATWA_CASEWORK_WEB_ENABLED": False}, intake, library, 503),
+            ({"FATWA_RESEARCH_LIBRARY_ENABLED": False}, library, intake, 404),
+            ({"FATWA_RESEARCH_LIBRARY_PUBLIC_ENABLED": False}, library, intake, 404),
+            ({"FATWA_RESEARCH_LIBRARY_AUTHORITY": None}, library, intake, 404),
+        ):
+            with self.subTest(flags=flags), override_settings(**flags):
+                catalog = client.get(reverse("library_preview:index"))
+                self.assertNotContains(catalog, f'href="{unavailable}"')
+                self.assertContains(catalog, f'href="{available}"')
+                self.assertEqual(client.get(unavailable).status_code, status)
+
+    def test_missing_destination_routes_are_not_invented(self):
+        from apps.library_preview import navigation
+
+        with override_settings(ROOT_URLCONF="apps.library_preview.routes"):
+            self.assertEqual(navigation.requester_intake_url(), "")
+            self.assertEqual(navigation.research_materials_url(), "")
+
     def test_actual_native_create_independent_review_release_reader_and_download(self):
         client, home = self.login()
         opened = self.action(client, home, "rl_open")

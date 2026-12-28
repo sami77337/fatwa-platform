@@ -228,8 +228,36 @@ class LibraryBrowserTests(LibraryFixture, LiveServerTestCase):
                     self.decision(publisher, "RELEASE")
 
                     anonymous = new_page("public")
-                    response = anonymous.goto(origin + "/library-preview/materials/")
-                    self.assertEqual(response.status, 200)
+                    requester_entry = new_page("requester-entry")
+                    for width in (320, 1280):
+                        for page, label, path, field in (
+                            (
+                                anonymous, "المصادر والنسخ المتاحة",
+                                "/library-preview/materials/", "#library-query",
+                            ),
+                            (
+                                requester_entry, "إرسال سؤال تجريبي",
+                                "/casework/", "#question",
+                            ),
+                        ):
+                            page.set_viewport_size({"width": width, "height": 900})
+                            response = page.goto(origin + "/library-preview/", wait_until="load")
+                            self.assertEqual(response.status, 200)
+                            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+                            entry = page.get_by_role("link", name=label, exact=True)
+                            self.assertEqual(entry.get_attribute("href"), path)
+                            entry.focus()
+                            with page.expect_navigation(wait_until="load") as nav:
+                                entry.press("Enter")
+                            self.assertEqual(nav.value.status, 200)
+                            self.assertEqual(page.url, origin + path)
+                            self.assertTrue(page.locator(field).is_visible())
+                            self.assertEqual(page.locator("html").get_attribute("dir"), "rtl")
+                            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+                            screenshot = f"entry-{('materials' if page is anonymous else 'requester')}-{width}.png"
+                            page.screenshot(path=str(OUT / screenshot), full_page=True)
+                            proof["screenshots"].append(screenshot)
+                    proof["public_entry_navigation_widths"] = [320, 1280]
                     link = anonymous.get_by_role("link", name=values["title"], exact=True)
                     self.assertEqual(link.count(), 1)
                     public_path = link.get_attribute("href")

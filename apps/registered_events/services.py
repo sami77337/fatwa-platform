@@ -68,8 +68,13 @@ def _final(authority, epoch, grant):
     current = _scope(authority, owner=grant.owner, stream=grant.stream, action=grant.action)
     c.require(current == grant and _configuration() is authority
               and _epoch(authority) == epoch
+              and _configuration() is authority
               and _now() < min(grant.expires_at, grant.subscription.expires_at),
               "event_ledger_authority_changed")
+    # The final epoch reader can return the old epoch during a configuration
+    # change. Both the live feature/authority and maintenance admission must
+    # still hold after the last authority callback, before returning a view.
+    require_admission()
 
 
 def _fingerprint():

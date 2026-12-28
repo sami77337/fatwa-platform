@@ -135,7 +135,17 @@ def _telegram(data, p):
     p.sender = identifier(sender["id"])
     p.display_name = _name(sender.get("first_name"))
     if "reply_to_message" in message:
-        p.parent_id = identifier(message["reply_to_message"]["message_id"])
+        parent = message["reply_to_message"]
+        p.parent_id = identifier(parent["message_id"])
+        # Bot API reply_to_message denotes the original in the same chat/thread;
+        # do not substitute our local message ID match for explicit foreign scope.
+        # message_thread_id is optional, but an explicit parent value must match.
+        if identifier(parent["chat"]["id"]) != p.conversation or (
+            "message_thread_id" in parent
+            and identifier(parent["message_thread_id"]) != p.thread
+        ):
+            p.problem = "telegram_reply_scope_mismatch"
+            return
     if "external_reply" in message:
         raise IntakeError("external_reply_requires_review")
     for kind in ("document", "audio", "voice"):

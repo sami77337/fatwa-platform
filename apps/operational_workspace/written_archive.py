@@ -238,28 +238,46 @@ def _plan_forms(result):
 
 def _plan_action(request,scope):
     from apps.written_archive import services
-    keys={"namespace","producer_batch_id","raw_sha256","receipt_digest","source_row_id","record_sha256"}
+    action=request.POST.get("action")
+    keys={"namespace","source_row_id","record_sha256"}
+    if action=="plan_record":
+        keys|={"producer_batch_id","raw_sha256","receipt_digest"}
+        project=services.plan_record
+    elif action=="plan_selected_record":
+        project=services.plan_selected_record
+    else:
+        raise ArchiveError("wrong_form")
     fields=keys|{"csrfmiddlewaretoken","action","synthetic"}
     if (request.content_type!="application/x-www-form-urlencoded" or request.FILES
         or set(request.POST)!=fields or any(len(request.POST.getlist(k))!=1 for k in request.POST)
-        or request.POST["synthetic"]!="yes" or request.POST["action"]!="plan_record"):
+        or request.POST["synthetic"]!="yes"):
         raise ArchiveError("wrong_form")
     exact={key:request.POST[key] for key in keys}
     scope.recheck()
-    result=services.plan_record(**exact,provider=scope.provider,subject_id=scope.actor.subject_id,
+    result=project(**exact,provider=scope.provider,subject_id=scope.actor.subject_id,
         synthetic_fixtures_only=True,request_pins=scope.pins)
     plan=result["plan"]
     # The service checks the exact record, current independent PLAN_CANONICAL
     # mandate and scan. Render only the selected row and its related metadata.
     if (plan["status"]!="PLAN_ONLY_REVIEW_REQUIRED" or len(plan["records"])!=1
-        or result["receipt_digest"]!=exact["receipt_digest"]
-        or any(plan[key]!=exact[key] for key in ("namespace","producer_batch_id","raw_sha256"))
+        or plan["namespace"]!=exact["namespace"]
         or any(plan["records"][0][key]!=exact[key] for key in ("source_row_id","record_sha256"))
         or any(plan[key] is not False for key in ("case_creation_authorized","answer_creation_authorized",
                 "scientific_approval","publication_authorized","source_rights_verified"))):
         _fail()
+    if action=="plan_record":
+        if (result["receipt_digest"]!=exact["receipt_digest"]
+            or any(plan[key]!=exact[key] for key in ("producer_batch_id","raw_sha256"))):
+            _fail()
+        extra={"plan_exact":exact}
+    else:
+        if (set(result)!={"plan"} or plan["schema"]!="written-fatwa-record-plan-projection.v1"
+            or any(key in plan for key in ("producer_batch_id","raw_sha256","manifest_sha256","receipt_digest"))
+            or "ordinal" in plan["records"][0]):
+            _fail()
+        extra={"record_plan_form":exact,"record_plan_only":True}
     entry=plan["records"][0]
-    context={**_context(),"plan_exact":exact,"canonical_plan":plan,
+    context={**_context(),**extra,"canonical_plan":plan,
              "plan_entry":entry,"records":[entry["source_record"]]}
     response=private(render(request,"operational_workspace/written_archive.html",context))
     scope.recheck()
@@ -355,7 +373,7 @@ def _storage_action(request,scope):
         return _review_action(request,scope)
     if action in {"view_image","view_record_image"}:
         return _image_action(request,scope)
-    if action=="plan_record":
+    if action in {"plan_record","plan_selected_record"}:
         return _plan_action(request,scope)
     if action=="store":
         raw=_form(request,storage=True)
@@ -385,6 +403,7 @@ def _storage_action(request,scope):
         result=services.read_record(source_row_id=request.POST[key],**common)
         context["stored_record"]=result
         context["records"]=[result["record"]]
+        context["record_plan_form"]={key:result[key] for key in ("namespace","source_row_id","record_sha256")}
         if _image_enabled():
             context["record_image_forms"],context["record_image_forms_truncated"]=_record_image_forms(result)
     response=private(render(request,"operational_workspace/written_archive.html",context))
