@@ -38,6 +38,19 @@
 <p><label>معرف الفتوى <input name="source_row_id" maxlength="80" required></label></p>
 <button type="submit">قراءة الفتوى المحددة</button>
 </form>
+<h3>فحص قابلية التحويل للسجل المحفوظ</h3>
+<p>معاينة تقنية فقط. يلزم إذن مستقل للخطة، ولا تُنشئ قضية أو جوابًا أو اعتمادًا. استعمل بصمات الدفعة والسجل المصرح بها.</p>
+<form method="post" action="/casework/operations/written-archive/">
+{% csrf_token %}
+<input type="hidden" name="action" value="plan_record"><input type="hidden" name="synthetic" value="yes">
+<p><label>حيز الأرشيف <input name="namespace" maxlength="80" value="{{ plan_exact.namespace }}" required></label></p>
+<p><label>معرف الدفعة <input name="producer_batch_id" maxlength="80" value="{{ plan_exact.producer_batch_id }}" required></label></p>
+<p><label>بصمة الحزمة <input name="raw_sha256" minlength="64" maxlength="64" pattern="[a-f0-9]{64}" value="{{ plan_exact.raw_sha256 }}" required></label></p>
+<p><label>بصمة الإيصال <input name="receipt_digest" minlength="64" maxlength="64" pattern="[a-f0-9]{64}" value="{{ plan_exact.receipt_digest }}" required></label></p>
+<p><label>معرف الفتوى <input name="source_row_id" maxlength="80" value="{{ plan_exact.source_row_id }}" required></label></p>
+<p><label>بصمة الفتوى <input name="record_sha256" minlength="64" maxlength="64" pattern="[a-f0-9]{64}" value="{{ plan_exact.record_sha256 }}" required></label></p>
+<button type="submit">فحص قابلية التحويل</button>
+</form>
 </section>
 {% endif %}
 {% if review_enabled %}
@@ -103,6 +116,43 @@
 <p>الدفعة <bdi>{{ preview.batch_id }}</bdi> — الفتاوى {{ preview.records|length }} — الصور {{ preview.assets|length }}</p>
 <p>بصمة الحزمة <bdi>{{ preview.package_sha256 }}</bdi></p>
 <details><summary>بصمات المصادر والصور</summary><ul>{% for source in preview.sources %}<li>{{ source.original_name }} — <bdi>{{ source.sha256 }}</bdi></li>{% endfor %}{% for asset in preview.assets %}<li><bdi>{{ asset.id }}</bdi> — {{ asset.width }} × {{ asset.height }} — <bdi>{{ asset.sha256 }}</bdi></li>{% endfor %}</ul></details>
+</section>
+{% endif %}
+{% if plan_forms %}
+<section aria-label="خطط التحويل للسجلات المحفوظة">
+<h2>فحص قابلية التحويل لسجل من هذه الدفعة</h2>
+<p>اختيار السجل لا يمنح الإذن. يتحقق النظام مستقلاً من صلاحية الفحص والقراءة والخطة.</p>
+{% for entry in plan_forms %}
+<form method="post" action="/casework/operations/written-archive/">
+{% csrf_token %}
+<input type="hidden" name="action" value="plan_record"><input type="hidden" name="synthetic" value="yes">
+<input type="hidden" name="namespace" value="{{ entry.namespace }}">
+<input type="hidden" name="producer_batch_id" value="{{ entry.producer_batch_id }}">
+<input type="hidden" name="raw_sha256" value="{{ entry.raw_sha256 }}">
+<input type="hidden" name="receipt_digest" value="{{ entry.receipt_digest }}">
+<input type="hidden" name="source_row_id" value="{{ entry.source_row_id }}">
+<input type="hidden" name="record_sha256" value="{{ entry.record_sha256 }}">
+<button type="submit">فحص قابلية التحويل للفتوى <bdi>{{ entry.source_row_id }}</bdi></button>
+</form>
+{% endfor %}
+{% if plan_forms_truncated %}<p>تُعرض أول 256 فتوى فقط في هذه القائمة. يمكن استعمال النموذج المحدد أعلاه للسجلات الأخرى.</p>{% endif %}
+</section>
+{% endif %}
+{% if canonical_plan %}
+<section aria-label="خطة التحويل التاريخي">
+<h2>خطة تحويل تاريخي — <bdi>{{ canonical_plan.status }}</bdi></h2>
+<p>النتيجة التقنية: <bdi>{{ plan_entry.state }}</bdi></p>
+{% if plan_entry.state == "TEXT_FIT_ONLY" %}<p>النص يناسب البنية النصية فقط، ولا يعني أنه جاهز للاستيراد أو النشر.</p>{% else %}<p>يتعذر التحويل دون معالجة البنية أو نقص بيانات المصدر، ولا يجوز إسقاط الكتل والصور.</p>{% endif %}
+{% if plan_entry.structural_holds %}<ul>{% for hold in plan_entry.structural_holds %}<li><bdi>{{ hold }}</bdi></li>{% endfor %}</ul>{% endif %}
+<p>نسبة الجواب إلى صاحبه: <bdi>{{ plan_entry.historic_authorship }}</bdi></p>
+<p>بصمة الخطة <bdi>{{ canonical_plan.plan_sha256 }}</bdi></p>
+<p>بصمة السجل <bdi>{{ plan_entry.record_sha256 }}</bdi></p>
+<p>بصمة الحزمة <bdi>{{ canonical_plan.raw_sha256 }}</bdi> — بصمة البيان <bdi>{{ canonical_plan.manifest_sha256 }}</bdi></p>
+<h3>المصادر والصور المتعلقة بالسجل فقط (بيانات مقدمة غير معتمدة)</h3>
+<ul>{% for source in plan_entry.sources %}<li>{{ source.original_name }} — <bdi>{{ source.id }}</bdi> — <bdi>{{ source.sha256 }}</bdi></li>{% endfor %}{% for asset in plan_entry.assets %}<li>صورة <bdi>{{ asset.id }}</bdi> — <bdi>{{ asset.sha256 }}</bdi></li>{% endfor %}</ul>
+<h3>البوابات التي لا تثبتها الخطة</h3>
+<ul>{% for gate,status in canonical_plan.gates.items %}<li><bdi>{{ gate }}</bdi> — <bdi>{{ status }}</bdi></li>{% endfor %}</ul>
+<p>لا إنشاء لقضية أو جواب، لا اعتماد علمي، لا إثبات لحقوق المصدر، لا نشر.</p>
 </section>
 {% endif %}
 {% if image_forms %}

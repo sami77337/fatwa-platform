@@ -63,7 +63,7 @@ class StoreAuthority(ArchiveStoreAuthority):
             and values["auth_epoch"] == "epoch-1"
             and values["resource"].get("namespace") == "synthetic-a"
             and values["action"] in {"SCAN_STAGE", "STORE", "READ_INDEX", "SCAN_READ",
-                                     "READ_ARCHIVE", "READ_RECORD"} - self.denied):
+                                     "READ_ARCHIVE", "READ_RECORD", "PLAN_CANONICAL"} - self.denied):
             return self.until
         return None
 
@@ -232,6 +232,114 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertNotContains(record,"PRIVATE_TEST_ONLY")
         self.assertNotContains(record,'data-fatwa-id="000001"')
         self.assertNotContains(record,batch.digest)
+        self.assertEqual(self.counts(),before)
+
+    def plan_fields(self, page, row_id="000001", **changes):
+        batch=ArchiveBatch.objects.get()
+        record=ArchiveRecord.objects.get(source_row_id=row_id)
+        return {
+            "csrfmiddlewaretoken":hidden(page,"csrfmiddlewaretoken"),
+            "action":"plan_record","synthetic":"yes",
+            "namespace":batch.namespace,"producer_batch_id":batch.producer_batch_id,
+            "raw_sha256":batch.raw_sha256,"receipt_digest":batch.digest,
+            "source_row_id":record.source_row_id,"record_sha256":record.record_sha256,
+            **changes,
+        }
+
+    def plan_post(self, client, page, row_id="000001", **changes):
+        return client.post(PATH,urlencode(self.plan_fields(page,row_id,**changes)),
+                           content_type="application/x-www-form-urlencoded")
+
+    def test_native_exact_plan_record_read_only_hold_and_batch_forms(self):
+        self.enable_store()
+        client,page=self.login()
+        self.assertEqual(self.store_post(client,page).status_code,200)
+        batch=ArchiveBatch.objects.get()
+        row=ArchiveRecord.objects.get(source_row_id="000001")
+        before=self.counts()+(ArchiveBatch.objects.count(),ArchiveRecord.objects.count(),
+                              ArchiveReviewEvent.objects.count())
+        batch_page=self.exact_read(client,page)
+        self.assertContains(batch_page,'value="plan_record"')
+        self.assertContains(batch_page,row.record_sha256)
+        self.assertContains(batch_page,batch.digest)
+        record=self.exact_read(client,page,"read_record")
+        self.assertNotContains(record,batch.digest)  # READ_RECORD alone retains its prior scope.
+        response=self.plan_post(client,batch_page)
+        self.assertContains(response,"PLAN_ONLY_REVIEW_REQUIRED")
+        self.assertContains(response,"HELD_FOR_MAPPING")
+        self.assertContains(response,"QUESTION_NOT_LOSSLESS_SCALAR")
+        self.assertContains(response,"ANSWER_NOT_LOSSLESS_SCALAR")
+        self.assertContains(response,"&lt;script&gt;PRIVATE_TEST_ONLY&lt;/script&gt;")
+        self.assertNotContains(response,"<script>PRIVATE_TEST_ONLY</script>")
+        self.assertNotContains(response,'data-fatwa-id="000002"')
+        self.assertNotContains(response,"عنوان ثان")
+        self.assertNotContains(response,"<img")
+        self.assertContains(response,"UNVERIFIED_NO_ATTRIBUTION_ASSIGNED")
+        self.assertTrue(any(call["action"]=="PLAN_CANONICAL" and
+                            call["resource"]["record_sha256"]==row.record_sha256 and
+                            len(call["resource"]["plan_sha256"])==64
+                            for call in self.store_authority.calls))
+        self.assertIn("no-store",response["Cache-Control"])
+        self.assertEqual(self.counts()+(ArchiveBatch.objects.count(),ArchiveRecord.objects.count(),
+                                         ArchiveReviewEvent.objects.count()),before)
+
+    def test_native_plan_rejects_wrong_pins_fields_and_independent_grants(self):
+        self.enable_store()
+        client,page=self.login()
+        self.assertEqual(self.store_post(client,page).status_code,200)
+        before=self.counts()
+        for changes in ({"record_sha256":"f"*64},{"raw_sha256":"f"*64},
+                        {"receipt_digest":"f"*64},{"producer_batch_id":"wrong"},
+                        {"source_row_id":"000002"},{"namespace":"wrong"},{"subject_id":"admin"},
+                        {"synthetic":"no"},{"csrfmiddlewaretoken":"bad"}):
+            with self.subTest(changes=changes):
+                response=self.plan_post(client,page,**changes)
+                self.assertGreaterEqual(response.status_code,400)
+                self.assertNotIn(b"PRIVATE_TEST_ONLY",response.content)
+        fields=list(self.plan_fields(page).items())+[("record_sha256","f"*64)]
+        self.assertGreaterEqual(client.post(PATH,urlencode(fields),
+                        content_type="application/x-www-form-urlencoded").status_code,400)
+        for grant in ("READ_INDEX","SCAN_READ","READ_RECORD","PLAN_CANONICAL"):
+            self.store_authority.denied={grant}
+            response=self.plan_post(client,page)
+            self.assertGreaterEqual(response.status_code,400)
+            self.assertNotIn(b"PRIVATE_TEST_ONLY",response.content)
+        self.store_authority.denied.clear()
+        self.assertEqual(self.plan_post(client,page).status_code,200)
+        self.assertEqual(self.counts(),before)
+
+    def test_native_scalar_fit_is_not_import_or_scientific_approval(self):
+        # Keep a supplied source and exact text; remove only the unused first
+        # image from the synthetic fixture (the second record still uses B).
+        record=self.m["fatwas"][0]
+        record["question"]=record["question"][:1]
+        record["answer"]=record["answer"][:1]
+        self.m["assets"]=[asset for asset in self.m["assets"] if asset["id"]!="A"]
+        del self.files["assets/A.png"]
+        self.raw=package(self.m,self.files)
+        self.enable_store()
+        client,page=self.login()
+        self.assertEqual(self.store_post(client,page).status_code,200)
+        before=self.counts()
+        response=self.plan_post(client,page)
+        self.assertContains(response,"TEXT_FIT_ONLY")
+        self.assertNotContains(response,"HELD_FOR_MAPPING")
+        self.assertContains(response,"PLAN_ONLY_REVIEW_REQUIRED")
+        self.assertContains(response,"UNVERIFIED_NO_ATTRIBUTION_ASSIGNED")
+        self.assertContains(response,"NOT_AVAILABLE")
+        self.assertNotContains(response,'data-fatwa-id="000002"')
+        self.assertEqual(self.counts(),before)
+
+    def test_native_plan_discarded_if_final_session_use_revokes_plan_grant(self):
+        self.enable_store()
+        client,page=self.login()
+        self.assertEqual(self.store_post(client,page).status_code,200)
+        before=self.counts()
+        self.late_use_revocation(
+            lambda:self.plan_post(client,page),
+            lambda:self.store_authority.denied.add("PLAN_CANONICAL"),
+            b"PRIVATE_TEST_ONLY","text/html",
+        )
         self.assertEqual(self.counts(),before)
 
     def test_store_requires_confirm_exact_digest_csrf_and_independent_grants(self):
