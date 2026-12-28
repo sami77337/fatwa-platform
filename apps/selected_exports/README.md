@@ -13,7 +13,7 @@ change any source-rights record during export.
    entries, linked transcripts, approved knowledge relationships, or case media.
    Reference search requires an explicit edition and search term. Only readable
    resources with the independent export grant become selectable.
-2. The user selects one to twenty exact resources, chooses JSON, CSV or JSONL,
+2. The user selects one to twenty exact resources, chooses JSON, CSV, JSONL or XLSX,
    and explicitly chooses whether to request original files. A signed, expiring
    browser-bound form pins the actual candidates, case/evidence versions and
    request key. The service also validates current permissions and source pins;
@@ -43,7 +43,7 @@ change any source-rights record during export.
 | --- | --- | --- |
 | 357 / SPEC-U13-003 | Native explicit multi-resource export from actual canonical readers; durable preview, queue, worker, result and retry | One current case, up to twenty selected resources; no claim to every corpus or an unbounded export |
 | 363 / SPEC-U13-003 | Explicit source/version, edition, location, media and relationship metadata schemas | No ORM dump, private review notes or guessed authorship |
-| 364 / SPEC-U13-005 | Real JSON, CSV and JSONL serializers with exact Arabic/text/types and documented contracts | XLSX and Parquet are not implemented; listed formats are not represented as implemented formats |
+| 364 / SPEC-U13-005 | Real JSON, CSV, JSONL and bounded XLSX serializers with exact Arabic/text/types and documented contracts | Parquet is not implemented; XLSX refuses unrepresentable cells, no truncation |
 | 365 / SPEC-U13-005 | Deterministic ZIP of chosen data and explicitly requested authorized files, durable task and resumable failed attempt | Bounded development archives; no arbitrary archive upload or unrestricted background service |
 | 366 / SPEC-U13-007 | Versioned manifest, bundle identity/time/scope, ordered materials, relationship identities, file paths/sizes and SHA-256 | Integrity is not source authentication or scholarly correctness; manifest does not recursively hash itself |
 | 367 / SPEC-U13-010 | Independent scope/resource/sensitive/media grants at preview, preparation and download; full batch/render boundary; no public links | Production rights/role policies remain unapproved and default off |
@@ -112,6 +112,18 @@ filenames, owner identity, filesystem location and storage backend/key.
 
 - JSON has schema `selected-export-records.v1` and a `records` array.
 - JSONL has one complete record per LF-terminated line.
+- XLSX is a minimal deterministic SpreadsheetML workbook `records.xlsx`
+  inside the selected-export ZIP. It has one RTL sheet named `Records`, the
+  same eight headers, and one row per actual included record (maximum twenty).
+  Each data cell is an explicit **inline text** value consisting of the same
+  canonical JSON as a CSV cell; decode with `json.loads(cell.value)` to preserve
+  types, Arabic characters, nested values and whitespace. No formulas, macros,
+  external links or styling dependencies are emitted. Both per-cell and total
+  workbook bounds fail closed: at most 32,767 UTF-16 code units including JSON
+  syntax, no ambiguous SpreadsheetML `_xHHHH_` sequence or XML-disallowed /
+  noncharacter codepoint, and no more than 2 MiB per workbook. JSON/JSONL/CSV
+  remain available for scopes not representable in XLSX. The native selection
+  rejects an unrepresentable workbook before recording an XLSX job.
 - CSV uses UTF-8, quoted RFC4180 cells and CRLF records. Each data cell is canonical
   JSON, preserving nested relationships, types, diacritics and whitespace. Decode
   it with `csv.DictReader` followed by `json.loads` for each cell. A valid
@@ -250,3 +262,7 @@ acceptance belongs to its exact commit and hosted evidence.
 
 **NOT_DEPLOYED / GATES_HOLD.** No production grant, main merge, public dataset,
 external send or source-policy approval is enabled by this implementation.
+
+The XLSX format migration widens only the existing immutable scope format check; reversing the migration with existing XLSX jobs fails closed rather than deleting jobs or artifacts. Export grants, event/artifact immutability, default JSON choice and format-independent replay remain unchanged.
+
+The existing recovery fixture now creates both JSONL and XLSX artifacts against the same independently reviewed source and verifies the exact replay hashes and current authorization for each after restoration. No extra recovery tables or workflow identities are introduced. Local helper verification is not a substitute for the encrypted fresh-process CI drill.

@@ -95,6 +95,15 @@ def _project(*, case_id, subject_id, provider, locator, action, synthetic_fixtur
                 or _epoch(current) != epoch
             ):
                 raise cases.CaseConflict(DENIED)
+            # A final epoch callback can return the old snapshot while
+            # disabling or replacing the configured registry or authority.
+            current = _configured(provider)
+            if (
+                current is not registry
+                or current._authority is not authority
+                or getattr(settings, "FATWA_PRECISE_CITATIONS_AUTHORITY", None) is not guard.authority
+            ):
+                raise cases.CaseConflict(DENIED)
 
         final_pins()
         from apps.private_media.links import retain_projection

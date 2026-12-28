@@ -184,8 +184,11 @@ class DurabilityTests(fixtures.ExportFixture, TransactionTestCase):
         self.assertTrue(ExportJob.objects.filter(pk=pins["job_id"]).exists())
         self.assertTrue(ExportEvent.objects.filter(job_id=pins["job_id"]).exists())
         self.assertTrue(ExportArtifact.objects.filter(job_id=pins["job_id"]).exists())
+        self.assertTrue(ExportJob.objects.filter(pk=pins["xlsx"]["job_id"], format="XLSX").exists())
+        self.assertTrue(ExportArtifact.objects.filter(job_id=pins["xlsx"]["job_id"]).exists())
         result = recovery_support.verify_restored(pins)
         self.assertEqual(result["artifact_sha256"], pins["sha256"])
+        self.assertEqual(result["xlsx_artifact_sha256"], pins["xlsx"]["sha256"])
         # This verifies the helper locally; the integration owner's encrypted
         # fresh-database/fresh-process drill supplies actual recovery evidence.
 

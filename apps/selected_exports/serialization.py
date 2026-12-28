@@ -4,9 +4,10 @@ import io
 import re
 import zipfile
 from hashlib import sha256
+from xml.sax.saxutils import escape
 
 from apps.casework.services import CaseConflict
-from apps.editorial_export.services import ExportError, encode_csv, encode_json
+from apps.editorial_export.services import MAX_FILE_BYTES, ExportError, encode_csv, encode_json
 
 MAX_ARCHIVE = 8 * 1024 * 1024
 COLUMNS = (
@@ -22,8 +23,10 @@ COLUMNS = (
 # Defense in depth for recognizable credentials accidentally present in source
 # text. Arbitrary personal information is not automatically redacted: sensitive
 # source material requires the independent explicit human-owned grant.
+# The credential-in-URL pattern keys on :// (a superset of matching only a
+# scheme prefix) to avoid repeatedly scanning long scheme-like source text.
 SECRET = re.compile(
-    r"(?i)(?:\b(?:authorization\s*:\s*bearer|password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+|\bbearer\s+[A-Za-z0-9._~+/-]{12,}|\bsk-[A-Za-z0-9_-]{20,}|[a-z][a-z0-9+.-]*://[^\s/:]+:[^\s/@]+@|[?&](?:token|key|secret|password|credential)=)"
+    r"(?i)(?:\b(?:authorization\s*:\s*bearer|password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+|\bbearer\s+[A-Za-z0-9._~+/-]{12,}|\bsk-[A-Za-z0-9_-]{20,}|://[^\s/:]+:[^\s/@]+@|[?&](?:token|key|secret|password|credential)=)"
 )
 
 
@@ -52,6 +55,93 @@ def digest(value):
     return sha256(canonical(value)).hexdigest()
 
 
+# Explicit minimal SpreadsheetML package. Stored ZIP members and exact XML
+# strings make replay deterministic, independent of installed office libraries.
+_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_PACKAGE_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
+_TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
+_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+_XLSX_ESCAPE = re.compile(r"_x[0-9a-f]{4}_", re.I)
+_MAX_XLSX_ROWS = 20
+_MAX_XLSX_UTF16 = 32767
+
+
+def _xlsx_text(value):
+    # Data cells are exact JSON strings. XML entities are transport escapes;
+    # literal SpreadsheetML _xHHHH_ sequences would be decoded by office
+    # readers and are therefore rejected rather than reinterpreted or altered.
+    if (
+        len(value.encode("utf-16-le")) // 2 > _MAX_XLSX_UTF16
+        or _XLSX_ESCAPE.search(value)
+        or any(
+            ord(char) < 0x20 and char not in "\t\n\r"
+            or 0xFDD0 <= ord(char) <= 0xFDEF
+            or (ord(char) & 0xFFFF) >= 0xFFFE
+            for char in value
+        )
+    ):
+        raise CaseConflict("export_xlsx_cell_bound")
+    return escape(value)
+
+
+def _xlsx(records):
+    if len(records) > _MAX_XLSX_ROWS:
+        raise CaseConflict("export_xlsx_rows_bound")
+    prefix = (
+        _XML + f'<worksheet xmlns="{_MAIN}">'
+        '<sheetViews><sheetView workbookViewId="0" rightToLeft="1"/></sheetViews><sheetData>'
+    ).encode("utf-8")
+    suffix = b"</sheetData></worksheet>"
+    parts = [prefix]
+    size = len(prefix) + len(suffix)
+    for number, row in enumerate([None, *records], 1):
+        if row is not None:
+            canonical(row)
+        values = COLUMNS if row is None else [
+            encode_json(row[key]).decode("utf-8")[:-1] for key in COLUMNS
+        ]
+        cells = [
+            f'<c r="{chr(65 + col)}{number}" t="inlineStr"><is><t xml:space="preserve">'
+            f'{_xlsx_text(value)}</t></is></c>'
+            for col, value in enumerate(values)
+        ]
+        line = (f'<row r="{number}">' + "".join(cells) + "</row>").encode("utf-8")
+        size += len(line)
+        if size > MAX_FILE_BYTES:
+            raise CaseConflict("export_serialization_bound")
+        parts.append(line)
+    parts.append(suffix)
+    members = {
+        "[Content_Types].xml": _XML + f'<Types xmlns="{_TYPES}">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '</Types>',
+        "_rels/.rels": _XML + f'<Relationships xmlns="{_PACKAGE_REL}">'
+        f'<Relationship Id="rId1" Type="{_REL}/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>',
+        "xl/workbook.xml": _XML + f'<workbook xmlns="{_MAIN}" xmlns:r="{_REL}">'
+        '<bookViews><workbookView/></bookViews>'
+        '<sheets><sheet name="Records" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": _XML + f'<Relationships xmlns="{_PACKAGE_REL}">'
+        f'<Relationship Id="rId1" Type="{_REL}/worksheet" Target="worksheets/sheet1.xml"/>'
+        '</Relationships>',
+        "xl/worksheets/sheet1.xml": b"".join(parts),
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as workbook:
+        for name, content in sorted(members.items()):
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o100600 << 16
+            workbook.writestr(info, content.encode("utf-8") if isinstance(content, str) else content)
+    if buffer.tell() > MAX_FILE_BYTES:
+        raise CaseConflict("export_serialization_bound")
+    return buffer.getvalue()
+
+
 def data_file(format, records):
     if any(set(row) != set(COLUMNS) for row in records):
         raise CaseConflict("export_record_schema")
@@ -65,6 +155,8 @@ def data_file(format, records):
         if format == "CSV":
             checked(records)
             return "records.csv", encode_csv(COLUMNS, records)
+        if format == "XLSX":
+            return "records.xlsx", _xlsx(records)
     except ExportError as exc:
         raise CaseConflict("export_serialization_bound") from exc
     raise CaseConflict("export_format_invalid")
@@ -111,7 +203,7 @@ def archive(*, job, records, files, outcomes):
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as bundle:
         for path, raw in sorted(members.items()):
             if not re.fullmatch(
-                r"(?:records\.(?:json|jsonl|csv)|manifest\.json|media/[0-9]{4}\.[a-z0-9]{2,4})",
+                r"(?:records\.(?:json|jsonl|csv|xlsx)|manifest\.json|media/[0-9]{4}\.[a-z0-9]{2,4})",
                 path,
             ):
                 raise CaseConflict("export_path_invalid")

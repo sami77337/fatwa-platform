@@ -81,6 +81,41 @@ def inspect(*, kind, identifier, **base):
         yield {"item": _row(guard, kind, identifier), "watermark": guard.saved.watermark}
 
 
+@contextmanager
+def impact_preview(*, identifier, **base):
+    """Metadata-only case review aid, never a complete deletion impact graph.
+
+    A case mandate is not access to its children. Count only catalogued
+    same-case resources independently permitted for audit under the current
+    finite mandate. Do not enumerate outside it, reveal child IDs, return
+    absence as proof that deletion is safe, or grant a new operation.
+    """
+    with boundary.scope(**base) as guard:
+        case = guard.target("CASE", identifier)
+        guard.require("READ_AUDIT", guard.resource(case))
+        counts = {}
+        for kind, resource_id in sorted(guard.resources()):
+            if kind == "CASE":
+                continue
+            try:
+                target = guard.target(kind, resource_id)
+                if target.case_id != case.identifier:
+                    continue
+                guard.require("READ_AUDIT", guard.resource(target))
+            except SuppressionDenied:
+                # Missing/out-of-scope/denied choices cannot add to the visible
+                # result (including any count of withheld resources).
+                continue
+            counts[kind] = counts.get(kind, 0) + 1
+        yield {
+            "complete": False,
+            "visible": [
+                {"kind": kind, "count": count}
+                for kind, count in sorted(counts.items())
+            ],
+        }
+
+
 def _prepare(guard, proposal):
     if type(proposal) is not dict or set(proposal) != {
         "action",

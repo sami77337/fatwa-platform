@@ -6,6 +6,7 @@ import json
 import time
 import uuid
 import zipfile
+from xml.etree import ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone as datetime_timezone
@@ -29,7 +30,7 @@ from apps.research_workspace.tests import ResearchFixture
 from tests.casework.test_http import hidden
 from tests.editorial_demo.test_comparison_accessibility import RenderedPage
 
-from . import policy, services
+from . import policy, services, serialization
 from .authority import ExportAuthority
 from .models import ExportArtifact, ExportEvent, ExportJob
 
@@ -51,6 +52,26 @@ def post(client, path, fields, page=None):
         content_type="application/x-www-form-urlencoded",
     )
 
+
+
+def decode_xlsx(raw):
+    ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    with zipfile.ZipFile(io.BytesIO(raw)) as workbook:
+        expected = {"[Content_Types].xml", "_rels/.rels", "xl/workbook.xml",
+                    "xl/_rels/workbook.xml.rels", "xl/worksheets/sheet1.xml"}
+        assert set(workbook.namelist()) == expected
+        assert workbook.testzip() is None
+        for part in expected:
+            ET.fromstring(workbook.read(part))
+        sheet = ET.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        assert not sheet.findall(".//s:f", ns)
+        rows = []
+        for row in sheet.findall("s:sheetData/s:row", ns):
+            cells = row.findall("s:c", ns)
+            assert all(cell.get("t") == "inlineStr" for cell in cells)
+            rows.append([cell.find("s:is/s:t", ns).text for cell in cells])
+    assert tuple(rows[0]) == serialization.COLUMNS
+    return [dict(zip(rows[0], [json.loads(value) for value in row])) for row in rows[1:]]
 
 class FixtureExportAuthority(ExportAuthority):
     def __init__(self, ref):
@@ -164,7 +185,7 @@ class ExportTests(ExportFixture, TransactionTestCase):
             list(AnswerRevision.objects.values()),
             list(CaseSource.objects.values()),
         )
-        for format in ("JSON", "CSV", "JSONL"):
+        for format in ("JSON", "CSV", "JSONL", "XLSX"):
             with self.subTest(format=format):
                 job = self.prepare_export(format=format)
                 preview = services.preview(**self.common, job_id=job["id"])
@@ -180,6 +201,8 @@ class ExportTests(ExportFixture, TransactionTestCase):
                     records = json.loads(files["records.json"])["records"]
                 elif format == "JSONL":
                     records = [json.loads(line) for line in files["records.jsonl"].splitlines()]
+                elif format == "XLSX":
+                    records = decode_xlsx(files["records.xlsx"])
                 else:
                     records = [
                         {k: json.loads(v) for k, v in row.items()}
@@ -512,6 +535,12 @@ class ExportTests(ExportFixture, TransactionTestCase):
         self.assertEqual(ExportArtifact.objects.count(), 0)
 
     def test_native_http_selection_preview_queue_build_download_csrf_and_signed_scope(self):
+        self._native_http_export("JSONL")
+
+    def test_native_http_xlsx_with_exact_permission_and_replay(self):
+        self._native_http_export("XLSX")
+
+    def _native_http_export(self, format):
         client = self.login()
         entry = client.get("/casework/staff/")
         self.assertEqual(entry.status_code, 200)
@@ -538,7 +567,7 @@ class ExportTests(ExportFixture, TransactionTestCase):
             "case_ref": self.receipt["public_ref"],
             "state": hidden(desk, "state"),
             "selection": "0",
-            "format": "JSONL",
+            "format": format,
             "include_files": "no",
         }
         self.assertEqual(client.post("/casework/staff/", fields).status_code, 403)
@@ -630,8 +659,16 @@ class ExportTests(ExportFixture, TransactionTestCase):
         self.assertIn("no-store", downloaded["Cache-Control"])
         self.assertEqual(downloaded["X-Export-Result"], "complete")
         files, _ = self.unpack(downloaded.content)
-        self.assertIn("records.jsonl", files)
-        self.assertEqual(ExportEvent.objects.filter(action="DOWNLOAD").count(), 1)
+        self.assertIn("records." + format.lower(), files)
+        if format == "XLSX":
+            decoded = decode_xlsx(files["records.xlsx"])
+            self.assertEqual(len(decoded), 1)
+            self.assertEqual(decoded[0]["metadata"]["heading_title"], self.heading.title_original)
+            self.assertEqual(self.download_export({"id": str(job.pk)})["raw"], downloaded.content)
+            self.export_authority.denied.add(("EXPORT_RECORD", "REFERENCE"))
+            with self.assertRaises(cases.CaseConflict):
+                self.download_export({"id": str(job.pk)})
+        self.assertEqual(ExportEvent.objects.filter(action="DOWNLOAD").count(), 2 if format == "XLSX" else 1)
 
     def test_native_render_late_revocation_never_returns_earlier_source(self):
         client = self.login()
@@ -810,7 +847,7 @@ class ExportControlContextTests(SimpleTestCase):
         self.assertEqual(len(labels), 2)
 
     def test_selected_job_displays_its_own_format_and_requested_files_mode(self):
-        for format_name in ("JSON", "CSV", "JSONL"):
+        for format_name in ("JSON", "CSV", "JSONL", "XLSX"):
             for requested_files in (True, False):
                 with self.subTest(format_name=format_name, requested_files=requested_files):
                     job = {
@@ -912,7 +949,7 @@ class ExportControlContextTests(SimpleTestCase):
         ])
         (formats,) = form.find("select", id="export-format")
         (files,) = form.find("select", id="export-files")
-        self.assertEqual([node.attrs["value"] for node in formats.find("option")], ["JSON", "CSV", "JSONL"])
+        self.assertEqual([node.attrs["value"] for node in formats.find("option")], ["JSON", "CSV", "JSONL", "XLSX"])
         self.assertEqual([node.attrs["value"] for node in files.find("option")], ["no", "yes"])
         self.assertTrue(all("selected" not in node.attrs for node in formats.find("option") + files.find("option")))
         self.assertEqual(len(page.find("button", type="reset")), 1)
@@ -951,7 +988,7 @@ class ExportFormatRoundtripTests(SimpleTestCase):
         def strict_json(value):
             return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
-        for format_name in ("JSON", "JSONL", "CSV"):
+        for format_name in ("JSON", "JSONL", "CSV", "XLSX"):
             with self.subTest(format=format_name):
                 name, raw = data_file(format_name, rows)
                 self.assertEqual((name, raw), data_file(format_name, rows))
@@ -964,6 +1001,9 @@ class ExportFormatRoundtripTests(SimpleTestCase):
                     self.assertEqual(lines[-1], b"")
                     self.assertEqual(len(lines), len(rows) + 1)
                     decoded = [json.loads(line) for line in lines[:-1]]
+                elif format_name == "XLSX":
+                    self.assertEqual(name, "records.xlsx")
+                    decoded = decode_xlsx(raw)
                 else:
                     previous_limit = csv.field_size_limit(2 * 1024 * 1024)
                     try:
@@ -980,3 +1020,32 @@ class ExportFormatRoundtripTests(SimpleTestCase):
                     self.assertIs(type(values[2]), bool)
                     self.assertIs(type(values[3]), int)
                     self.assertIs(type(values[4]), int)
+
+    def test_xlsx_inline_cells_fail_closed_at_excel_utf16_and_escape_boundaries(self):
+        def record(value):
+            return dict(ordinal=1, kind="REFERENCE", identifier="synthetic",
+                        version_sha256="a" * 64, metadata=value, content=None,
+                        relationships=[], files=[])
+        # Canonical JSON quotes count in the Excel 32767 UTF-16-unit limit.
+        for value in ("a" * 32765, "😀" * 16382 + "a",
+                      "=SUM(1,2) & <tag>َ\r\n", "\u0000\u0001"):
+            row = record(value)
+            self.assertEqual(decode_xlsx(serialization.data_file("XLSX", [row])[1]), [row])
+        for value in ("a" * 32766, "😀" * 16383, "￾", "􏿿",
+                      "ambiguous _x0041_ text", {"key_x005F_": "value"}):
+            with self.subTest(value=repr(value)[:100]), self.assertRaises(cases.CaseConflict):
+                serialization.data_file("XLSX", [record(value)])
+        for value in ("password=SECRET_TEST", "x" * 32700 + "://user:secret@host",
+                      "scheme://user:literal@host"):
+            with self.assertRaises(cases.CaseConflict):
+                serialization.data_file("XLSX", [record(value)])
+        with self.assertRaises(cases.CaseConflict):
+            serialization.data_file("XLSX", [record("short")] * 21)
+
+    def test_xlsx_total_xml_bound_prevents_oversized_archive(self):
+        rows = [dict(ordinal=n, kind="REFERENCE", identifier="synthetic",
+                     version_sha256="a" * 64, metadata="&" * 32765,
+                     content="&" * 32765, relationships=[], files=[])
+                for n in range(20)]
+        with self.assertRaises(cases.CaseConflict):
+            serialization.data_file("XLSX", rows)

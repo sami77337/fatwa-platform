@@ -117,6 +117,18 @@ class Ed25519ProviderEventVerifier:
         self._max_age = max_age
         self._max_lifetime = max_lifetime
 
+    def _valid_window(self, issued, expires, at):
+        now = self._clock() if at is None else at
+        if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() != timedelta(0):
+            raise queue.QueueConflict("provider_trusted_clock_invalid")
+        return issued is not None and expires is not None and (
+            issued <= now + _SKEW
+            and now - issued <= self._max_age + _SKEW
+            and expires > now
+            and expires > issued
+            and expires - issued <= self._max_lifetime
+        )
+
     def __call__(self, event: SignedProviderEvent, *, at: datetime | None = None) -> bool:
         if not isinstance(event, SignedProviderEvent):
             return False
@@ -142,17 +154,8 @@ class Ed25519ProviderEventVerifier:
         key = self._keys.get(event.key_id)
         if key is None or event.key_id in self._revoked_ids:
             return False
-        now = self._clock() if at is None else at
-        if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() != timedelta(0):
-            raise queue.QueueConflict("provider_trusted_clock_invalid")
         issued, expires = _utc(event.issued_at), _utc(event.expires_at)
-        if issued is None or expires is None or not (
-            issued <= now + _SKEW
-            and now - issued <= self._max_age + _SKEW
-            and expires > now
-            and expires > issued
-            and expires - issued <= self._max_lifetime
-        ):
+        if not self._valid_window(issued, expires, at):
             return False
         # Signature checking precedes external key-status queries.
         try:
@@ -173,7 +176,10 @@ class Ed25519ProviderEventVerifier:
                 raise queue.QueueConflict("provider_key_status_unavailable") from exc
             if revoked is not False:
                 return False
-        return True
+        # The current key-status reader (and signature verification) can
+        # consume the remaining event lifetime. Only historical audit reads
+        # retain their explicitly pinned recorded-at timestamp.
+        return at is not None or self._valid_window(issued, expires, None)
 
 
 def _event_matches_intent(event, lease, intent, attempt):

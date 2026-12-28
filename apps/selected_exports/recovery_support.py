@@ -86,27 +86,33 @@ def populate():
         )
         opened = citations.read_source(**common, edition_id=edition, source_row_id=2)
         selected = research._source_resource(opened["source"], opened["source_sha256"])
-        job = services.prepare(
-            **common,
-            selected=[selected],
-            format="JSONL",
-            include_files=False,
-            request_key=uuid.uuid4(),
-            expected_revision=1,
-            expected_evidence_version=1,
-        )
-        services.command(
-            **common,
-            job_id=job["id"],
-            action="QUEUE",
-            request_key=uuid.uuid4(),
-            expected_revision=job["revision"],
-        )
-        result = services.run_job(**common, job_id=job["id"], request_key=uuid.uuid4())
-        assert result["state"] == "READY"
-        download_request = uuid.uuid4()
-        downloaded = services.download(**common, job_id=job["id"], request_key=download_request)
-        pins.update(job_id=job["id"], sha256=downloaded["sha256"], download_request=str(download_request))
+        for format in ("JSONL", "XLSX"):
+            job = services.prepare(
+                **common,
+                selected=[selected],
+                format=format,
+                include_files=False,
+                request_key=uuid.uuid4(),
+                expected_revision=1,
+                expected_evidence_version=1,
+            )
+            services.command(
+                **common,
+                job_id=job["id"],
+                action="QUEUE",
+                request_key=uuid.uuid4(),
+                expected_revision=job["revision"],
+            )
+            result = services.run_job(**common, job_id=job["id"], request_key=uuid.uuid4())
+            assert result["state"] == "READY"
+            download_request = uuid.uuid4()
+            downloaded = services.download(**common, job_id=job["id"], request_key=download_request)
+            job_pins = dict(job_id=job["id"], sha256=downloaded["sha256"],
+                            download_request=str(download_request))
+            if format == "JSONL":
+                pins.update(job_pins)
+            else:
+                pins["xlsx"] = job_pins
         assert all(model.objects.exists() for model in (ExportJob, ExportEvent, ExportArtifact))
     return pins
 
@@ -114,27 +120,35 @@ def populate():
 def verify_restored(pins):
     common, configuration = _configuration(pins)
     with configuration:
-        # A replay rechecks current rights and exact bytes without appending a
+        # Replays recheck current rights and exact bytes without appending a
         # new DOWNLOAD audit to the restored snapshot being compared by the drill.
-        result = services.download(**common, job_id=pins["job_id"], request_key=pins["download_request"])
-        assert result["sha256"] == pins["sha256"]
-        assert services.status(**common, job_id=pins["job_id"])["state"] == "READY"
-        try:
-            with transaction.atomic():
-                ExportArtifact.objects.filter(job_id=pins["job_id"]).update(raw=b"changed")
-            raise AssertionError("Restored export artifact must remain immutable")
-        except IntegrityError:
-            pass
-        with override_settings(FATWA_SELECTED_EXPORTS_AUTHORITY=None):
+        for format, job_pins in (("JSONL", pins), ("XLSX", pins["xlsx"])):
+            result = services.download(
+                **common, job_id=job_pins["job_id"], request_key=job_pins["download_request"]
+            )
+            assert result["sha256"] == job_pins["sha256"]
+            status = services.status(**common, job_id=job_pins["job_id"])
+            assert status["state"] == "READY" and status["format"] == format
             try:
-                services.download(**common, job_id=pins["job_id"], request_key=pins["download_request"])
-                raise AssertionError("Restoration must not fabricate export authority")
+                with transaction.atomic():
+                    ExportArtifact.objects.filter(job_id=job_pins["job_id"]).update(raw=b"changed")
+                raise AssertionError("Restored export artifact must remain immutable")
+            except IntegrityError:
+                pass
+            with override_settings(FATWA_SELECTED_EXPORTS_AUTHORITY=None):
+                try:
+                    services.download(
+                        **common, job_id=job_pins["job_id"], request_key=job_pins["download_request"]
+                    )
+                    raise AssertionError("Restoration must not fabricate export authority")
+                except cases.CaseConflict:
+                    pass
+        common["provider"].identities.pop("editor")
+        for job_pins in (pins, pins["xlsx"]):
+            try:
+                services.status(**common, job_id=job_pins["job_id"])
+                raise AssertionError("Restoration must not fabricate identity authority")
             except cases.CaseConflict:
                 pass
-        common["provider"].identities.pop("editor")
-        try:
-            services.status(**common, job_id=pins["job_id"])
-            raise AssertionError("Restoration must not fabricate identity authority")
-        except cases.CaseConflict:
-            pass
-    return {"tables": TABLES, "artifact_sha256": pins["sha256"], "current_authority_required": True}
+    return {"tables": TABLES, "artifact_sha256": pins["sha256"],
+            "xlsx_artifact_sha256": pins["xlsx"]["sha256"], "current_authority_required": True}

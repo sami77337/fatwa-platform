@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from queue import Queue
+from time import monotonic, sleep
 from unittest.mock import patch
 import unittest
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from django.db import IntegrityError, connection
+from django.db import IntegrityError, close_old_connections, connection, transaction
 from django.test import TransactionTestCase
 
 from apps.delivery_queue import services as queue
@@ -22,6 +25,42 @@ from apps.delivery_queue.signed_provider_receipts import (
 )
 
 A, B, C = "a" * 64, "b" * 64, "c" * 64
+
+
+class LiveProviderClockTests(unittest.TestCase):
+    def test_live_key_status_reader_time_cannot_freeze_expiry(self):
+        start = datetime.now(UTC)
+        now = start
+        private = Ed25519PrivateKey.generate()
+        public = private.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw,
+        )
+        unsigned = SignedProviderEvent(
+            issuer="synthetic-channel-test", audience="fatwa.delivery-receipt.v1",
+            key_id="key-1", provider="reply-source", plan_fingerprint=A,
+            intent_key=B, ordinal=1, part_digest=C, attempt_sha256=A,
+            receipt_reference="signed-event-clock", provider_message_id="message-clock",
+            reported="DELIVERED", issued_at=start.isoformat(),
+            expires_at=(start + timedelta(seconds=5)).isoformat(), signature_b64url="",
+        )
+        event = replace(unsigned, signature_b64url=base64.urlsafe_b64encode(
+            private.sign(provider_signing_payload(unsigned)),
+        ).decode("ascii").rstrip("="))
+
+        def status(key_id):
+            nonlocal now
+            now += timedelta(seconds=6)
+            return False
+
+        verifier = Ed25519ProviderEventVerifier(
+            issuer=event.issuer, audience=event.audience, provider=event.provider,
+            trusted_public_keys={event.key_id: public}, clock=lambda: now,
+            is_key_revoked=status,
+        )
+        self.assertFalse(verifier(event))
+        # Historical verification uses the actual stored receipt time rather
+        # than the live clock; current key status is still required.
+        self.assertTrue(verifier(event, at=start))
 
 
 @unittest.skipUnless(connection.vendor == "postgresql", "owned PostgreSQL 17/18 only")
@@ -157,6 +196,105 @@ class SignedProviderReceiptsTests(TransactionTestCase):
             with self.subTest(**overrides), self.assertRaises(queue.QueueConflict):
                 self.record(lease, self.signed_event(lease, **overrides))
         self.assertEqual(ProviderReceipt.objects.count(), 0)
+
+    def record_contended_then_change_authority(self, lease, event, verifier, change):
+        # Hold the same genuine PostgreSQL advisory lock used by record_receipt.
+        # Confirm the worker passed pre-lock signature verification and is
+        # waiting in PostgreSQL before rotating the live server clock/key.
+        backend = Queue()
+
+        def record():
+            close_old_connections()
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    backend.put(cursor.fetchone()[0])
+                return self.record(lease, event, verifier)
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 202))",
+                        [event.receipt_reference],
+                    )
+                    future = pool.submit(record)
+                    pid = backend.get(timeout=10)
+                    limit = monotonic() + 10
+                    waiting = False
+                    while monotonic() < limit:
+                        cursor.execute(
+                            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid=%s "
+                            "AND locktype='advisory' AND NOT granted)", [pid],
+                        )
+                        waiting = cursor.fetchone()[0]
+                        if waiting or future.done():
+                            break
+                        sleep(0.02)
+                    self.assertTrue(waiting, "provider verifier did not reach actual receipt lock")
+                    change()
+            # Exiting the transaction releases the held lock. A stale
+            # previously valid signature/key must not become a commit proof.
+            with self.assertRaises(queue.QueueConflict):
+                future.result(timeout=15)
+
+    def test_signed_receipt_expiry_while_waiting_for_receipt_lock_cannot_commit(self):
+        lease = self.lease()
+        event = self.signed_event(lease, expires_at=(self.now + timedelta(seconds=5)).isoformat())
+        before = DeliveryAuditEvent.objects.count()
+
+        def expire():
+            # Server-owned live clock advances, not a caller-supplied historical
+            # verification time. No scheduler-dependent sleep for expiry.
+            self.now += timedelta(seconds=6)
+
+        self.record_contended_then_change_authority(lease, event, self.verifier, expire)
+        self.assertEqual(ProviderReceipt.objects.count(), 0)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 0)
+        self.assertEqual(DeliveryAuditEvent.objects.count(), before)
+        self.assertEqual(queue.DeliveryIntent.objects.get(pk=lease.intent_key).state, "LEASED")
+        queue.verify_audit_chain()
+
+    def test_signed_receipt_key_revocation_while_waiting_cannot_commit(self):
+        lease = self.lease()
+        event = self.signed_event(lease)
+        before = DeliveryAuditEvent.objects.count()
+        revoked = set()
+        verifier = self.make_verifier(is_key_revoked=lambda key_id: key_id in revoked)
+
+        self.record_contended_then_change_authority(
+            lease, event, verifier, lambda: revoked.add(event.key_id),
+        )
+        self.assertEqual(ProviderReceipt.objects.count(), 0)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 0)
+        self.assertEqual(DeliveryAuditEvent.objects.count(), before)
+        self.assertEqual(queue.DeliveryIntent.objects.get(pk=lease.intent_key).state, "LEASED")
+        queue.verify_audit_chain()
+        revoked.clear()
+        self.record(lease, event, verifier)
+        self.assertEqual(ProviderReceipt.objects.count(), 1)
+
+    def test_signed_replay_expiry_after_receipt_lock_denies_current_receipt_use(self):
+        lease = self.lease()
+        event = self.signed_event(lease)
+        self.record(lease, event)
+        before = DeliveryAuditEvent.objects.count()
+
+        def expire():
+            self.now += timedelta(minutes=6)
+
+        self.record_contended_then_change_authority(lease, event, self.verifier, expire)
+        self.assertEqual(ProviderReceipt.objects.count(), 1)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 1)
+        self.assertEqual(DeliveryAuditEvent.objects.count(), before)
+        self.assertEqual(queue.DeliveryIntent.objects.get(pk=lease.intent_key).state, "DELIVERED")
+        # The original immutable historical proof stays valid at its actual
+        # recorded timestamp; refusing current replay does not delete it.
+        self.assertTrue(verify_stored_provider_evidence(
+            receipt_reference=event.receipt_reference, verifier=self.verifier,
+        ))
 
     def test_exact_replay_is_idempotent_but_reusing_reference_for_new_event_fails(self):
         lease = self.lease()

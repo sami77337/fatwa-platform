@@ -56,6 +56,8 @@ def _fields(request):
     fields = {"action"}
     if action == "rs_inspect":
         fields |= {"kind", "identifier"}
+    elif action == "rs_impact":
+        fields |= {"identifier"}
     elif action == "rs_preview":
         fields |= {
             "operation",
@@ -112,6 +114,11 @@ def workspace(request):
                         "record_suppression/item.html",
                         {**result, "request_key": str(uuid.uuid4())},
                     )
+                )
+        if fields["action"] == "rs_impact":
+            with services.impact_preview(identifier=fields["identifier"], **base) as result:
+                return private(
+                    render(request, "record_suppression/impact.html", {"result": result})
                 )
         if fields["action"] == "rs_preview":
             proposal = {

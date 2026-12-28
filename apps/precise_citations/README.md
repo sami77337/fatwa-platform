@@ -78,6 +78,14 @@ approved persistence/recovery/export contract and exact real corpus
 provenance, source-use rights and scientific acceptance. No such acceptance
 is asserted by the neutral source fixtures.
 
+The typed native adapters also re-read live feature, registry, identity
+provider and citation authority configuration after their final epoch
+callbacks. A callback returning the old epoch while disabling or replacing
+one of those configured objects cannot release a previously prepared READ
+or CITE candidate, including the retained final projection checks. This is
+an additional configuration-identity guard, not a substitute for each
+authority's documented atomic pure grant/expiry epoch contract.
+
 ## Native integration
 
 `editor.workspace` dispatches `precise_open`, `precise_compose`, `precise_review`,
