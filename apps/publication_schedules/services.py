@@ -419,13 +419,16 @@ def execute_due(*, schedule_id, provider, synthetic_fixtures_only=False):
                         synthetic_fixtures_only=True,
                     )
                     action = PublicationAction.objects.get(edition=row.edition, action="APPROVE")
-                    if (
-                        _source(case, row.edition, provider=provider, actor=actor, published=True)[
-                            0
-                        ]
-                        != row.source_sha256
-                        or snapshot(provider) != before
-                    ):
+                    if _source(
+                        case, row.edition, provider=provider, actor=actor, published=True
+                    )[0] != row.source_sha256:
+                        raise cases.CaseConflict("schedule_final_source_changed")
+                    # A current time-bound EXECUTE grant can expire while the
+                    # approval and source checks run, without a configuration
+                    # revision change. Recheck it inside the same savepoint so
+                    # a denial rolls back the approval before recording HOLD.
+                    _permit(actor, provider, case, "EXECUTE", row.edition, row.scheduled_at)
+                    if snapshot(provider) != before:
                         raise cases.CaseConflict("schedule_final_source_changed")
                     _finish(
                         row,

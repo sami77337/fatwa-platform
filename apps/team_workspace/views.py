@@ -212,6 +212,18 @@ def workspace(request):
                     ) as (case, _identity):
                         if case.stage == "NEEDS_CLARIFICATION":
                             raise services.CaseConflict("clarification_reply_required")
+                        # The ordinary text form cannot express explicit retained
+                        # parts. A crafted draft POST must not bypass the existing
+                        # multipart editor and implicitly discard those parts.
+                        # Existing manifests remain protected even when the UI
+                        # media feature is disabled.
+                        if apps.is_installed("apps.answer_media"):
+                            from apps.answer_media.models import AnswerManifest
+
+                            if AnswerManifest.objects.filter(
+                                answer__case=case, answer__revision=case.answer_revision
+                            ).exists():
+                                raise services.CaseConflict("multipart_editor_required")
                     services.save_answer(**current, text=fields["text"])
                 elif action == "clarify":
                     services.request_clarification(**current, text=fields["text"])

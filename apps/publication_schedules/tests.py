@@ -117,6 +117,51 @@ class PublicationScheduleTests(ScheduleFixture, TransactionTestCase):
         self.assertFalse(PublicationAction.objects.filter(action="APPROVE").exists())
         self.assertIsNone(ScheduleOutcome.objects.get().publication_action_id)
 
+    def test_due_grant_expiring_during_actual_approval_rolls_back_to_terminal_hold(self):
+        row = self.schedule()
+        deadline = row["scheduled_at"] + timedelta(seconds=2)
+        clock = [row["scheduled_at"] + timedelta(seconds=1)]
+        initial_permit = self.authority.permits
+        initial_epoch = self.authority.projection_epoch
+        actual_approve = publication.act
+        observed = []
+
+        def permits(**values):
+            allowed = initial_permit(**values)
+            if values["action"] == "EXECUTE":
+                allowed = allowed and timezone.now() < deadline
+                observed.append(allowed)
+            return allowed
+
+        def epoch():
+            # The configured deadline is part of a stable pure grant revision.
+            # Time passing does not modify that immutable configuration.
+            return repr((initial_epoch(), deadline.isoformat()))
+
+        def approve_then_expire(**values):
+            result = actual_approve(**values)
+            self.assertTrue(PublicationAction.objects.filter(action="APPROVE").exists())
+            clock[0] = deadline
+            return result
+
+        with (
+            patch("django.utils.timezone.now", side_effect=lambda: clock[0]),
+            patch.object(self.authority, "permits", side_effect=permits),
+            patch.object(self.authority, "projection_epoch", side_effect=epoch),
+            patch.object(publication, "act", side_effect=approve_then_expire),
+        ):
+            result = services.execute_due(
+                schedule_id=row["id"], provider=self.directory, synthetic_fixtures_only=True
+            )
+        self.assertEqual(result["state"], "HOLD")
+        self.assertEqual(observed, [True, False])
+        self.assertFalse(PublicationAction.objects.filter(action="APPROVE").exists())
+        outcome = ScheduleOutcome.objects.get()
+        self.assertEqual(outcome.action, "HOLD")
+        self.assertIsNone(outcome.publication_action_id)
+        self.assertEqual(self.due(row)["state"], "HOLD")
+        self.assertFalse(PublicationAction.objects.filter(action="APPROVE").exists())
+
     def test_invalid_time_destination_confirmation_and_case_version_are_rejected(self):
         for changes in (
             {"scheduled_at": timezone.now()},

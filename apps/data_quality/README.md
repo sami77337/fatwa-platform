@@ -86,8 +86,12 @@ through the last diagnostic callbacks and rendering.
 Canonical diagnostics first authorize their actual answer/evidence inputs.
 An inaccessible child source leaves one generic `NOT_CHECKED` result, with no
 source identifier, content or child count. It cannot become a technical defect,
-an empty successful report or a successful integrity claim. Allowed sources still
-use the existing immutable-record and file checks. This module provides no export
+an empty successful report or a successful integrity claim. A confirmed canonical
+technical defect instead lists the fixed dependent check categories as not checked
+(or reports as not applicable when disabled). This does not run those checks or
+read their inputs. Other unavailable canonical prerequisites remain one generic
+incomplete check. Allowed sources still use the existing immutable-record and
+file checks. This module provides no export
 endpoint or classification-management permission.
 
 `apps.data_quality.privacy_tests` covers absent classification, separate search
