@@ -274,17 +274,17 @@ class _Partition:
                         or sum(m.file_size for m in members.values()) > MAX_BYTES):
                     raise PartitionError("emitted_part_bound")
                 for path, member in members.items():
-                    if path != "manifest.json" and _read(archive, member) != self.files[path]:
+                    if path != "manifest.json" and _read(archive, member) != self.files.get(path):
                         raise PartitionError("emitted_member_bytes_changed")
             if preview["batch_id"] != _part_id(self.parent["package_sha256"], number):
                 raise PartitionError("emitted_part_identity")
             seen_records.extend(preview["records"])
             for source in preview["sources"]:
-                if self.sources[source["id"]] != source:
+                if self.sources.get(source["id"]) != source:
                     raise PartitionError("emitted_source_changed", member_ids=(source["id"],))
                 seen_sources[source["id"]] = source
             for asset in preview["assets"]:
-                if self.assets[asset["id"]] != asset:
+                if self.assets.get(asset["id"]) != asset:
                     raise PartitionError("emitted_asset_changed", member_ids=(asset["id"],))
                 seen_assets[asset["id"]] = asset
             lines.append({
@@ -323,3 +323,43 @@ def partition_bundle(raw):
     if not 1 <= len(parts) <= MAX_PARTS:
         raise PartitionError("native_part_count")
     return PartitionResult(parts, partition.verify(parts))
+
+
+def verify_partition_transfer(*, parent, expected_parent_sha256, parts, lineage):
+    """Recheck a received partition against separately pinned original bytes.
+
+    The parent must be retained separately and the digest obtained from its
+    authorized sender, not copied from the received lineage. All parts must be
+    in the original order. This offline technical result does not imply trust,
+    scanner clearance, scientific review, admission, or source-use rights.
+    """
+    from apps.written_archive import contract
+    from apps.written_archive.bulk_contract import validate_envelope
+
+    if (type(parent) is not bytes or not 1 <= len(parent) <= MAX_ZIP
+            or type(expected_parent_sha256) is not str
+            or contract.HEX.fullmatch(expected_parent_sha256) is None
+            or _sha(parent) != expected_parent_sha256):
+        raise PartitionError("transfer_parent_pin_mismatch")
+    supplied = validate_envelope(parts, lineage)
+    if supplied["parent_sha256"] != expected_parent_sha256:
+        raise PartitionError("transfer_parent_pin_mismatch")
+    partition = _Partition(parent)
+    derived = partition.verify(parts)
+    if contract.canonical(supplied) != contract.canonical(derived):
+        raise PartitionError("transfer_lineage_mismatch")
+    return {
+        "status": "TRANSFER_MATCH_REVIEW_REQUIRED",
+        "parent_bytes_verified": True,
+        "parent_sha256": expected_parent_sha256,
+        "parent_manifest_sha256": derived["parent_manifest_sha256"],
+        "lineage_sha256": contract.digest(contract.canonical(derived)),
+        "part_count": len(parts),
+        "record_count": len(partition.parent["records"]),
+        "source_count": len(partition.sources),
+        "asset_count": len(partition.assets),
+        "scanner_clearance": False,
+        "scientific_approval": False,
+        "source_rights_verified": False,
+        "publication_authorized": False,
+    }
