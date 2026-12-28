@@ -1,5 +1,7 @@
 {% extends "library_preview/base.html" %}{% block content %}
 <h1>تصفح المكتبة التجريبية</h1><p>فتاوى اصطناعية اجتازت مراجعة تحريرية وموافقة نشر مستقلة. التصنيفات أدخلها المحررون؛ ليست تصنيفًا فقهيًا شاملًا.</p>
+{% if requester_intake_url %}<p><a href="{{ requester_intake_url }}">إرسال سؤال تجريبي</a></p>{% endif %}
+{% if research_materials_url %}<p><a href="{{ research_materials_url }}">المصادر والنسخ المتاحة</a></p>{% endif %}
 {% if teaching_url %}<p><a href="{{ teaching_url }}">الدروس والسلاسل والمواد العامة للعلماء</a></p>{% endif %}
 {% if collections_url %}<p><a href="{{ collections_url }}">الموضوعات والمجموعات المنتقاة</a></p>{% endif %}
 {% if reference_lookup_enabled %}<form method="get" action="{% url 'library_preview:by_reference' %}" id="public-reference-lookup" role="search" aria-label="فتح الفتوى برقم FT الكامل"><label for="public-ft-reference">فتح الفتوى برقم FT الكامل</label><input id="public-ft-reference" name="ref" maxlength="28" minlength="28" pattern="FT-[0-9]{4}-[A-F0-9]{20}" dir="ltr" autocomplete="off" required><button>فتح الرقم المنشور</button></form>{% endif %}

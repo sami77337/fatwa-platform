@@ -156,3 +156,13 @@ tracking/capabilities; existing answer saving records the current staff
 identity. Neither can be used to impersonate historical authors or invent a
 requester. Historical intake remains deliberately unavailable. No HTTP route
 or production setting is changed.
+
+A reader limited to a single exact record may instead use
+`services.plan_selected_record` with namespace, source row ID and its
+immutable record digest. The same read/index/scan checks and the same exact
+`PLAN_CANONICAL` grant bind the full internally derived plan and parent.
+The returned `written-fatwa-record-plan-projection.v1` is deliberately not
+the full offline plan schema: it excludes parent ID, ZIP/manifest/receipt
+hashes and row ordinal. Its `plan_sha256` identifies the authorized underlying
+plan, not a digest of the redacted projection. No batch-wide read right,
+source-use authorization or canonical mutation is implied.

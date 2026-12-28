@@ -86,7 +86,10 @@ production deployment or real public publishing is claimed.
 6. Add a development navigation link to `reverse('library_preview:index')` from the
    combined interface. No authenticated staff session is required by this preview;
    private workflows retain their original authentication. Do not add transcript,
-   raw-origin or private-media URLs to the library templates.
+   raw-origin or private-media URLs to the library templates. The catalog also links
+   explicitly enabled local synthetic requester intake and the separately enabled public
+   research-material catalog. Links convey no source rights or staff authority;
+   each destination independently enforces its existing boundary.
 
 Reusable services: `browse(query='', category='', material='', page=1)`,
 `read(publication_id)`, `read_reference(publication_id, position)`.

@@ -131,7 +131,11 @@ replay additionally checks the HMAC-sealed record and exact protocol transition;
 an SQL payload hash alone cannot authorize or verify a receipt. The final
 current authority and epoch, source subscription/expiry and whole bounded
 table fingerprint are checked before transaction commit. Late revocation or
-unexpected callback writes roll back the new row.
+unexpected callback writes roll back the new row. The final epoch result is
+not sufficient if its reader disables or replaces the configured ledger
+authority while returning the old epoch: the live configuration and
+maintenance admission are rechecked after that callback, for both reads and
+appends.
 
 The explicit retained current-head floor in the server-owned grant denies a
 stale restored prefix or mismatched head even if a caller supplies that old

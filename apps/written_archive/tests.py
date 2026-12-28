@@ -227,6 +227,34 @@ class ArchiveTests(TransactionTestCase):
         self.assertEqual([model.objects.count() for model in models], before)
         self.assertGreater(len(self.scanner.calls), scans)
 
+    def test_selected_record_plan_returns_only_granted_projection(self):
+        pins = self._plan_pins()
+        self.authority.actions.add("PLAN_CANONICAL")
+        self.authority.denied.add("READ_ARCHIVE")
+        # Exact full-pin caller can read the same plan; the record-only
+        # caller must not receive those undisclosed parent pins.
+        full = services.plan_record(**self.common, **pins)["plan"]
+        subset = {key: pins[key] for key in ("namespace", "source_row_id", "record_sha256")}
+        with patch.object(self.authority, "authorize", wraps=self.authority.authorize) as grant:
+            result = services.plan_selected_record(**self.common, **subset)
+        self.assertEqual(set(result), {"plan"})
+        projection = result["plan"]
+        self.assertEqual(projection["plan_sha256"], full["plan_sha256"])
+        self.assertEqual(projection["records"], [
+            {key: value for key, value in full["records"][0].items() if key != "ordinal"}
+        ])
+        for field in ("producer_batch_id", "raw_sha256", "manifest_sha256", "receipt_digest"):
+            self.assertNotIn(field, projection)
+        self.assertFalse(projection["case_creation_authorized"])
+        self.assertFalse(projection["source_rights_verified"])
+        self.assertFalse(projection["publication_authorized"])
+        grants = [call.kwargs for call in grant.call_args_list]
+        self.assertNotIn("READ_ARCHIVE", {call["action"] for call in grants})
+        for call in (call for call in grants if call["action"] == "PLAN_CANONICAL"):
+            for key, value in pins.items():
+                self.assertEqual(call["resource"][key], value)
+        self.assertEqual(self.counts(), (1, 2))
+
     def test_plan_exact_scalar_and_independent_grant_resource(self):
         self.m["fatwas"][1]["question"] = [{"id": "q1", "type": "text", "text": "  سؤالٌ\n  "}]
         self.m["fatwas"][1]["source"] = {"source_id": "W", "locator": "fixture row two"}

@@ -22,6 +22,11 @@ case's answer, or infer a scholarly judgment.
   The external TOC/transcript `SourceRights` ledger does not own canonical
   case answers; the stock strict adapter accepts only this case-owned current
   approved-answer resource, and still denies all CITE/EXPORT privileges.
+- In the privacy composition, the resource maps to the exact canonical
+  `ANSWER` classification and requires its independent live SEARCH and READ
+  grants for collection discovery and opening. A previous answer classification
+  cannot be bypassed by disabling the privacy feature. Neither a case grant nor
+  an existing collection pointer creates these permissions.
 - Revocation hides source title, text and quoted private note, while preserving
   a removable collection slot. Other reference, transcript and knowledge
   types and their existing ledger checks are unchanged.

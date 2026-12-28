@@ -10,6 +10,7 @@ from django.test import TransactionTestCase, override_settings
 
 from apps.casework import services as cases
 from apps.casework.models import AnswerRevision, Case, CaseEvent
+from apps.data_privacy.test_material_hooks import ExactGrants
 from apps.mufti_review.identity import IdentityUnavailable
 
 from . import collection_views, collections, services, views
@@ -644,6 +645,79 @@ class CollectionHTTPTests(CollectionFixture, TransactionTestCase):
         self.assertEqual(failed.status_code, 409)
         self.assertNotIn("STALE_PRIVATE_NOTE", failed.content.decode())
         self.assertEqual(ResearchItem.objects.get().note, "")
+
+
+@override_settings(**FEATURES)
+class ApprovedFatwaCollectionPrivacyTests(ExactGrants, CollectionFixture, TransactionTestCase):
+    login = research_tests.ResearchHTTPTests.login
+    send = research_tests.ResearchHTTPTests.send
+
+    def test_native_saved_fatwa_uses_exact_current_answer_read_and_search(self):
+        self.create()
+        answer_id = Case.objects.get(pk=self.receipt["case_id"]).approved_answer_id
+        self.privacy_on()
+        self.admit("CASE", self.receipt["case_id"], "READ", "SEARCH")
+        read_key = self.admit("ANSWER", answer_id, "READ")[0]
+        client, landing = self.login()
+        listing = self.send(client, landing, "research_collections")
+        opened = self.send(
+            client, listing, "research_collection_open",
+            state=listing.context["result"]["collections"][0]["state"],
+        )
+        self.assertEqual(opened.status_code, 200)
+        state = opened.context["result"]["state"]
+        no_search = self.send(client, opened, "research_collection_add_fatwa", state=state)
+        self.assertEqual(no_search.status_code, 409)
+        self.assertFalse(ResearchItem.objects.exists())
+
+        target = self.label("ANSWER", answer_id)
+        self.permit(target, "CONFIDENTIAL", "SEARCH")
+        accepted = self.send(client, opened, "research_collection_add_fatwa", state=state)
+        self.assertEqual(accepted.status_code, 200)
+        item = accepted.context["result"]["items"][0]
+        self.assertTrue(item["available"])
+        self.assertEqual(item["resource"]["identifier"], str(answer_id))
+        viewed = self.send(client, accepted, "research_collection_view", state=item["state"])
+        self.assertEqual(viewed.status_code, 200)
+        self.assertContains(viewed, "PRIVATE ANSWER")
+        self.assertIn("no-store", viewed["Cache-Control"])
+        noted = self.send(
+            client, accepted, "research_collection_note", state=item["state"],
+            note="PRIVATE_APPROVED_FATWA_QUOTE",
+        )
+        self.assertEqual(noted.status_code, 200)
+        del self.privacy.grants[read_key]
+        hidden = self.send(
+            client, noted, "research_collection_open", state=noted.context["result"]["state"],
+        )
+        self.assertEqual(hidden.status_code, 200)
+        self.assertNotContains(hidden, "PRIVATE_APPROVED_FATWA_QUOTE")
+        self.assertContains(hidden, "مرجع غير متاح")
+        denied = self.send(
+            client, hidden, "research_collection_view",
+            state=noted.context["result"]["items"][0]["state"],
+        )
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotIn(b"PRIVATE ANSWER", denied.content)
+        self.assertNotIn(b"PRIVATE_APPROVED_FATWA_QUOTE", denied.content)
+
+    def test_recorded_answer_label_cannot_disappear_when_privacy_disabled(self):
+        resource = collections.current_approved_resource(**self.common)
+        collection = self.change(
+            self.create(), "ADD", resource=resource, note="PRIVATE_APPROVED_FATWA_QUOTE"
+        )
+        row = self.read(collection)["items"][0]
+        self.privacy_on()
+        self.label("ANSWER", resource.identifier)
+        with override_settings(FATWA_DATA_PRIVACY_ENABLED=False):
+            hidden = self.read(collection)["items"][0]
+            self.assertEqual(hidden, dict(id=row["id"], ordinal=1, available=False))
+            with self.assertRaises(cases.CaseConflict):
+                collections.open_items(
+                    **self.common, collection_id=collection["id"],
+                    item_ids=[row["id"]], expected_revision=collection["collection_revision"],
+                )
+            self.assertEqual(ResearchItem.objects.get().note, "PRIVATE_APPROVED_FATWA_QUOTE")
 
 
 @override_settings(**FEATURES, FATWA_SOURCE_RIGHTS_ENABLED=True)

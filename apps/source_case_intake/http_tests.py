@@ -215,6 +215,16 @@ class SourceDeskHTTPTests(TransactionTestCase):
             EvidenceBinding.objects.filter(receipt_id=self.held["receipt_id"]).exists()
         )
 
+    def test_telegram_scope_hold_explains_reason_without_correlation_actions(self):
+        data = json.loads(simulators.telegram(9, parent=1))
+        data["message"]["reply_to_message"]["chat"]["id"] = -100999
+        held = receive(simulators.raw(data))
+        self.assertEqual(held["status"], "NEEDS_REVIEW")
+        page = self.open(held)
+        self.assertContains(page, "محادثة الرسالة الأصلية أو موضوعها لا يطابق الرد")
+        self.assertNotContains(page, 'value="source_resolve"')
+        self.assertFalse(EvidenceBinding.objects.filter(receipt_id=held["receipt_id"]).exists())
+
     def test_youtube_scope_holds_explain_reason_without_correlation_actions(self):
         for number, fields, label in (
             (7, {"videoId": "synthetic-foreign-video"}, "معرّف الفيديو لا يطابق الفيديو المصرح به"),

@@ -31,6 +31,7 @@ STATUS_LABELS = {
 }
 REASONS = {
     "parent_unresolved": "الرسالة السابقة غير مرتبطة بقضية معروفة",
+    "telegram_reply_scope_mismatch": "محادثة الرسالة الأصلية أو موضوعها لا يطابق الرد؛ الأصل الخام محفوظ دون ربط",
     "source_identity_or_thread_mismatch": "هوية السائل أو موضوع المحادثة مختلف",
     "case_capability_required": "يلزم رمز وصول حالي للقضية قبل الإلحاق",
     "unthreaded_message_requires_review": "رسالة لاحقة دون رابط رد صريح؛ يلزم اختيار بشري",
