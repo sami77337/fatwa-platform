@@ -359,8 +359,8 @@ def stage(*, namespace, raw, provider, subject_id, synthetic_fixtures_only=False
         deny()
 
 
-def _project(scope, namespace, batch, row=None):
-    if batch is None or batch.namespace != namespace:
+def _project(scope, namespace, batch, row=None, *, plan_canonical=False):
+    if batch is None or batch.namespace != namespace or (plan_canonical and row is None):
         deny()
     raw = bytes(batch.raw)
     resource = {**_resource(namespace, raw), "producer_batch_id": batch.producer_batch_id}
@@ -384,16 +384,39 @@ def _project(scope, namespace, batch, row=None):
             or row.record_payload != contract.canonical(preview["records"][row.ordinal - 1])
         ):
             deny()
-        result = {
-            "namespace": namespace,
-            "source_row_id": row.source_row_id,
-            "record": deepcopy(preview["records"][row.ordinal - 1]),
-            "record_sha256": row.record_sha256,
-            "status": "REVIEW_REQUIRED",
-            "scientific_approval": False,
-            "publication_authorized": False,
-            "source_rights_verified": False,
-        }
+        if plan_canonical:
+            # The pure planner may expose referenced source/asset metadata not
+            # present in READ_RECORD alone. Require its own exact-plan grant.
+            # Only the stored, freshly scanned bytes can enter this path.
+            from tools.written_fatwa_preview import canonical_plan
+
+            _check_receipt(receipt)
+            try:
+                plan = canonical_plan.build_plan(
+                    raw=raw, namespace=namespace, producer_batch_id=batch.producer_batch_id,
+                    expected_raw_sha256=batch.raw_sha256,
+                    selection=[{"source_row_id": row.source_row_id,
+                                "record_sha256": row.record_sha256}],
+                    synthetic_fixtures_only=True,
+                )
+            except ArchiveError:
+                deny()
+            scope.permit("PLAN_CANONICAL", {
+                **exact, "source_row_id": row.source_row_id,
+                "record_sha256": row.record_sha256, "plan_sha256": plan["plan_sha256"],
+            })
+            result = {"receipt_digest": batch.digest, "plan": plan}
+        else:
+            result = {
+                "namespace": namespace,
+                "source_row_id": row.source_row_id,
+                "record": deepcopy(preview["records"][row.ordinal - 1]),
+                "record_sha256": row.record_sha256,
+                "status": "REVIEW_REQUIRED",
+                "scientific_approval": False,
+                "publication_authorized": False,
+                "source_rights_verified": False,
+            }
     # All bytes are reverified on read. No raw package/blob is returned.
     _check_receipt(receipt)
     fresh = ArchiveBatch.objects.filter(pk=batch.pk).first()
@@ -425,3 +448,31 @@ def read_record(*, namespace, source_row_id, provider, subject_id, synthetic_fix
     if row is None:
         deny()
     return _project(scope, namespace, row.batch, row=row)
+
+
+@mutation_service
+def plan_record(*, namespace, producer_batch_id, raw_sha256, receipt_digest, source_row_id,
+                record_sha256, provider, subject_id, synthetic_fixtures_only=False,
+                request_pins=None):
+    """Read-only feasibility plan on one exact stored record, never an import.
+
+    The archive store authority must independently grant PLAN_CANONICAL for
+    the exact derived plan digest after granting current READ_INDEX, SCAN_READ
+    and READ_RECORD. This neither creates an author/requester identity nor
+    authenticates historical authorship, source rights or scientific review.
+    """
+    scope = Scope(provider, subject_id, synthetic_fixtures_only, request_pins)
+    namespace = _namespace(namespace)
+    producer_batch_id, source_row_id = _identifier(producer_batch_id), _identifier(source_row_id)
+    for value in (raw_sha256, receipt_digest, record_sha256):
+        if type(value) is not str or contract.HEX.fullmatch(value) is None:
+            deny()
+    scope.permit("READ_INDEX", {"namespace": namespace, "source_row_id": source_row_id})
+    row = ArchiveRecord.objects.select_related("batch").filter(
+        namespace=namespace, source_row_id=source_row_id, record_sha256=record_sha256,
+        batch__namespace=namespace, batch__producer_batch_id=producer_batch_id,
+        batch__raw_sha256=raw_sha256, batch__digest=receipt_digest,
+    ).first()
+    if row is None:
+        deny()
+    return _project(scope, namespace, row.batch, row=row, plan_canonical=True)

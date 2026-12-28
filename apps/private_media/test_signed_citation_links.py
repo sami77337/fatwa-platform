@@ -1,10 +1,12 @@
 """Temporary current-session locators on citation originals and PDF derivatives."""
 
 import io
+from datetime import timedelta
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from django.test import RequestFactory, SimpleTestCase, TransactionTestCase, override_settings
+from django.utils import timezone
 from pypdf import PdfReader
 
 from apps.pdf_citations import tests as pdf_fixture
@@ -75,6 +77,30 @@ class SignedTimedCitationTests(
         self.rights.actions.remove("READ_MEDIA")
         for method in (self.client.get, self.client.head):
             self.denied_file(method(url, HTTP_RANGE="bytes=0-10"), self.audio["raw"])
+
+    def test_expired_source_grant_during_final_source_pin_discards_range(self):
+        record = self.propose()
+        self.confirm(record)
+        path = f"/casework/staff/timed-citations/{record['id']}/audio/"
+        url = self.signed_url(self.open_native("timed_open", record), path)
+        source_pin = links._source_pin
+        now = [self.rights.valid_until - timedelta(seconds=1)]
+        calls = []
+
+        def final_pin(*args, **kwargs):
+            snapshot = source_pin(*args, **kwargs)
+            calls.append(True)
+            if len(calls) == 2:
+                now[0] = self.rights.valid_until
+            return snapshot
+
+        with (
+            patch.object(timezone, "now", side_effect=lambda: now[0]),
+            patch.object(links, "_source_pin", side_effect=final_pin),
+        ):
+            response = self.client.get(url, HTTP_RANGE="bytes=0-10")
+        self.assertEqual(len(calls), 2)
+        self.denied_file(response, self.audio["raw"])
 
     def test_late_citation_withdrawal_discards_already_built_audio_range(self):
         record = self.propose()

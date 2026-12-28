@@ -60,11 +60,15 @@ The server-owned authority snapshots must expose a shared current projection
 epoch covering identity/review revocation, exact source and rights pins,
 licensing, expiry and all item checks. First and final read equality plus final
 epoch catches late or cross-callback changes if the authority implements its
-contract. The caller must use current authoritative time and retain the
-transaction/lock through any future serialization/persistence: static epoch
-values, external unversioned providers, or caller assertions are not eligible
-real adapters. A pure test epoch is not production authority evidence.
-The byte mapping is checked again after the callbacks.
+contract. The verifier's `now` argument must be a side-effect-free authoritative clock
+callback returning integer epoch seconds; precomputed timestamps are rejected.
+The clock is sampled initially and again after all policy callbacks and the
+final byte-mapping check. A regressing clock or review/item deadline reached by
+the final check denies the receipt even if the durable policy revision did not
+change. The caller must retain the transaction/lock and recheck current expiry
+through any future serialization/persistence: static epoch values, external
+unversioned providers, or caller assertions are not eligible real adapters.
+A pure test epoch and simulated clock are not production authority evidence.
 
 For version 2+, the verifier requires the exact immediately previous retained
 manifest identity for the same dataset and a non-regressing date. The trusted
@@ -81,8 +85,13 @@ payload schemas; immutable release/correction/withdrawal history; atomic
 version/head CAS, source and grant snapshot transactions, private staging and
 durable release receipts; bounded safe packaging, no-secret/content checks,
 release/revocation/download behavior, and PostgreSQL/native/restore tests.
-No license/source rights, public sharing, release decision or recall promise is
-inferred. This verifier confers **no owner-row acceptance credit**.
+The existing source-rights service only defines READ, CITE, RELATE and
+PREVIEW_METADATA; none grants redistribution. A public availability pin,
+owner-authorized exact license terms and explicit metadata/file redistribution
+grants must be supplied by independent accountable authorities before binding
+a persistent head to any real release. Creating a test-only grant database
+would not satisfy this dependency. No license/source rights, public sharing,
+release decision or recall promise is inferred. This verifier confers **no owner-row acceptance credit**.
 
 Pure tests:
 ```sh

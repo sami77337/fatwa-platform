@@ -280,8 +280,10 @@ def _projection(request, spec, config, *, ticket_expires=None):
     token = _CHECKS.set((*_CHECKS.get(), checks))
     storage = getattr(settings, "FATWA_PRIVATE_MEDIA_STORAGE", None)
     try:
-        with synthetic_queue_atomic():
-            with locked as current, projection_expiry_guard():
+        # Keep every finite source grant pinned through the retained callbacks
+        # and final source/session metadata checks, not just the domain read.
+        with synthetic_queue_atomic(), projection_expiry_guard():
+            with locked as current:
                 case = current[0] if audience == "staff" else current
                 if str(case.pk) != str(case_id):
                     raise cases.CaseConflict("private_media_case_mismatch")

@@ -187,3 +187,110 @@ class ArchiveTests(TransactionTestCase):
             self.read()
         self.authority.denied.clear()
         self.assertEqual(self.read()["preview"]["status"],"REVIEW_REQUIRED")
+
+    def _plan_pins(self, source_row_id="000001"):
+        staged = self.stage()
+        record = ArchiveRecord.objects.get(batch_id=staged["id"], source_row_id=source_row_id)
+        return {
+            "namespace": A, "producer_batch_id": staged["producer_batch_id"],
+            "receipt_digest": staged["receipt_digest"], "raw_sha256": staged["raw_sha256"],
+            "source_row_id": source_row_id, "record_sha256": record.record_sha256,
+        }
+
+    def test_current_exact_record_plan_preserves_held_images_and_no_domain_write(self):
+        pins = self._plan_pins()
+        self.authority.actions.add("PLAN_CANONICAL")
+        self.authority.denied.add("READ_ARCHIVE")  # no sibling/batch disclosure right
+        models = (*DOMAIN_MODELS, ArchiveBatch, ArchiveRecord)
+        before = [model.objects.count() for model in models]
+        scans = len(self.scanner.calls)
+        result = services.plan_record(**self.common, **pins)
+        self.assertEqual(result["receipt_digest"], pins["receipt_digest"])
+        plan = result["plan"]
+        self.assertEqual(plan["status"], "PLAN_ONLY_REVIEW_REQUIRED")
+        self.assertEqual(len(plan["records"]), 1)
+        row = plan["records"][0]
+        self.assertEqual(row["source_row_id"], "000001")
+        self.assertEqual(row["source_record"]["question"], self.m["fatwas"][0]["question"])
+        self.assertEqual(row["source_record"]["answer"], self.m["fatwas"][0]["answer"])
+        self.assertEqual(row["state"], "HELD_FOR_MAPPING")
+        self.assertIsNone(row["scalar_candidate"])
+        self.assertIsNone(row["staff_answer_author"])
+        self.assertIsNone(row["requester_identity"])
+        self.assertEqual(row["historic_authorship"], "UNVERIFIED_NO_ATTRIBUTION_ASSIGNED")
+        self.assertEqual({a["id"] for a in row["assets"]}, {"A", "B"})
+        self.assertNotIn(self.m["fatwas"][1]["title"], repr(result))
+        for flag in ("case_creation_authorized", "answer_creation_authorized",
+                     "source_rights_verified", "scientific_approval", "publication_authorized"):
+            self.assertIs(plan[flag], False)
+        self.assertNotIn("raw", result)
+        self.assertEqual([model.objects.count() for model in models], before)
+        self.assertGreater(len(self.scanner.calls), scans)
+
+    def test_plan_exact_scalar_and_independent_grant_resource(self):
+        self.m["fatwas"][1]["question"] = [{"id": "q1", "type": "text", "text": "  سؤالٌ\n  "}]
+        self.m["fatwas"][1]["source"] = {"source_id": "W", "locator": "fixture row two"}
+        self.raw = package(self.m, self.files)
+        pins = self._plan_pins("000002")
+        self.authority.actions.add("PLAN_CANONICAL")
+        with patch.object(self.authority, "authorize", wraps=self.authority.authorize) as grant:
+            result = services.plan_record(**self.common, **pins)
+        plan = result["plan"]
+        row = plan["records"][0]
+        self.assertEqual(row["state"], "TEXT_FIT_ONLY")
+        self.assertEqual(row["scalar_candidate"], {
+            "original_question": self.m["fatwas"][1]["question"][0]["text"],
+            "historical_answer_text": self.m["fatwas"][1]["answer"][0]["text"],
+        })
+        self.assertEqual(row["assets"], [])
+        self.assertEqual([s["id"] for s in row["sources"]], ["W"])
+        resources = [c.kwargs["resource"] for c in grant.call_args_list
+                     if c.kwargs["action"] == "PLAN_CANONICAL"]
+        self.assertGreaterEqual(len(resources), 2)
+        for resource in resources:
+            for k, value in pins.items():
+                self.assertEqual(resource[k], value)
+            self.assertEqual(resource["plan_sha256"], plan["plan_sha256"])
+
+    def test_plan_missing_grant_wrong_pin_and_scanner_deny(self):
+        pins = self._plan_pins()
+        with self.assertRaises(cases.CaseConflict):
+            services.plan_record(**self.common, **pins)  # READ_RECORD alone insufficient
+        self.authority.actions.add("PLAN_CANONICAL")
+        for field, bad in (("namespace", B), ("producer_batch_id", "different"),
+                           ("receipt_digest", "b" * 64), ("raw_sha256", "c" * 64),
+                           ("record_sha256", "d" * 64), ("source_row_id", "000002")):
+            with self.subTest(field=field), self.assertRaises(cases.CaseConflict):
+                services.plan_record(**self.common, **{**pins, field: bad})
+        for denied in ("READ_INDEX", "SCAN_READ", "READ_RECORD", "PLAN_CANONICAL"):
+            self.authority.denied.add(denied)
+            with self.subTest(denied=denied), self.assertRaises(cases.CaseConflict):
+                services.plan_record(**self.common, **pins)
+            self.authority.denied.clear()
+        self.scanner.changes = {"complete": False}
+        with self.assertRaises(cases.CaseConflict):
+            services.plan_record(**self.common, **pins)
+        self.scanner.changes = {}
+        with self.assertRaises(cases.CaseConflict):
+            services.plan_record(**{**self.common, "synthetic_fixtures_only": False}, **pins)
+        self.assertEqual(services.plan_record(**self.common, **pins)["plan"]["records"][0]["state"],
+                         "HELD_FOR_MAPPING")
+
+    def test_plan_late_grant_revocation_discards_result(self):
+        from tools.written_fatwa_preview import canonical_plan
+        pins = self._plan_pins()
+        self.authority.actions.add("PLAN_CANONICAL")
+        original = canonical_plan.build_plan
+
+        def revoke(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.authority.denied.add("PLAN_CANONICAL")
+            return result
+
+        with patch.object(canonical_plan, "build_plan", side_effect=revoke):
+            with self.assertRaises(cases.CaseConflict):
+                services.plan_record(**self.common, **pins)
+        self.assertEqual(self.counts(), (1, 2))
+        self.authority.denied.clear()
+        self.assertEqual(services.plan_record(**self.common, **pins)["plan"]["status"],
+                         "PLAN_ONLY_REVIEW_REQUIRED")

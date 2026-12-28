@@ -88,6 +88,15 @@ class UploadBoundaryTests(TransactionTestCase):
         self.assertEqual(CaseAttachment.objects.count(), 0)
         self.assertEqual(Case.objects.get().evidence_version, 1)
 
+    @override_settings(FATWA_BROWSER_AUDIO_ENABLED=True)
+    def test_native_requester_capture_preview_has_accessible_name(self):
+        page = self.client.get("/casework/status/")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(
+            page, '<audio data-audio-preview controls preload="metadata" '
+            'aria-label="معاينة التسجيل الاصطناعي" hidden></audio>',
+        )
+
     def test_malformed_content_and_webm_mime_are_rejected(self):
         self.assertEqual(self.upload().status_code, 409)
         self.assertEqual(self.upload(mime="audio/webm").status_code, 409)

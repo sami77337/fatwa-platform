@@ -249,8 +249,15 @@ def _item(grant, item, manifest, identity, files, now):
              "redistribution_review_required")
 
 
+def _clock(current):
+    _require(callable(current), "invalid_verification_clock")
+    value = _read(current)
+    _require(type(value) is int and 0 <= value < 2**53, "invalid_verification_clock")
+    return value
+
+
 def verify(raw: bytes, files: dict[str, bytes], *, release_current, item_current,
-           projection_epoch, previous: Verification | None = None, now: int,
+           projection_epoch, previous: Verification | None = None, now,
            enabled: bool = False, synthetic: bool = False) -> Verification:
     """Check exact versioned bytes and separately approved redistribution scope.
 
@@ -259,9 +266,11 @@ def verify(raw: bytes, files: dict[str, bytes], *, release_current, item_current
     or backup rollback. `projection_epoch` must jointly track all live approvals,
     exact source-publication state, license, identity, and expiry across all
     callback results; a static/unversioned provider is not an eligible adapter.
+    `now` must read the authoritative clock on each call, not a precomputed
+    timestamp. Finite grant expiry is checked again at receipt construction.
     """
     _require(enabled is True and synthetic is True, "dataset_verifier_disabled")
-    _require(type(now) is int and 0 <= now < 2**53, "invalid_verification_clock")
+    started_at = _clock(now)
     manifest = _parse(raw)
     _previous(manifest, previous)
     identity = _sha(raw)
@@ -275,28 +284,35 @@ def verify(raw: bytes, files: dict[str, bytes], *, release_current, item_current
     epoch = _read(projection_epoch)
     _require(_version(epoch), "invalid_projection_epoch")
     approval = _read(release_current)
-    _release(approval, manifest, identity, now)
+    _release(approval, manifest, identity, started_at)
     verified = {}
     for item in manifest["items"]:
         identifier = item["item_id"]
         grant = _read(item_current, identifier)
-        _item(grant, item, manifest, identity, items[identifier], now)
+        _item(grant, item, manifest, identity, items[identifier], started_at)
         verified[identifier] = grant
 
     # Recheck explicitly, then compare the shared version after all policy
     # callbacks. Repeat reads alone cannot detect cross-callback revocation.
     current_release = _read(release_current)
-    _release(current_release, manifest, identity, now)
+    _release(current_release, manifest, identity, started_at)
     _require(current_release == approval, "release_review_changed")
     for item in manifest["items"]:
         identifier = item["item_id"]
         grant = _read(item_current, identifier)
-        _item(grant, item, manifest, identity, items[identifier], now)
+        _item(grant, item, manifest, identity, items[identifier], started_at)
         _require(grant == verified[identifier], "redistribution_review_changed")
     final_epoch = _read(projection_epoch)
     _require(_version(final_epoch) and final_epoch == epoch, "authority_changed")
     _require(len(files) == len(snapshot)
              and all(_path(path) and type(data) is bytes for path, data in files.items())
              and files == snapshot, "file_snapshot_changed")
+    # Finite deadlines expire without a durable policy write. Sample the live
+    # clock after policy callbacks and byte checks, independently of the epoch.
+    final_time = _clock(now)
+    _require(final_time >= started_at, "verification_clock_regressed")
+    _require(final_time < approval.expires_at, "release_review_required")
+    _require(all(final_time < grant.expires_at for grant in verified.values()),
+             "redistribution_review_required")
     return Verification(identity, manifest["dataset_id"], manifest["version"],
                         manifest["release_date"], len(items), len(pins), size)

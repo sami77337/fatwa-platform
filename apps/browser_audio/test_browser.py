@@ -207,6 +207,11 @@ class BrowserAudioTests(LiveServerTestCase):
             "() => document.querySelector('[data-browser-audio]').dataset.audioState === 'preview'"
         )
         self.released(page)
+        from playwright.sync_api import expect
+
+        preview = recorder(page).locator("audio[data-audio-preview]")
+        expect(preview).to_be_visible()
+        expect(preview).to_have_accessible_name("معاينة التسجيل الاصطناعي")
         recorder(page).locator("[data-audio-accept]").click()
         encoded = page.locator('input[type="file"]').first.evaluate("""async input => {
             const bytes = new Uint8Array(await input.files[0].arrayBuffer());
