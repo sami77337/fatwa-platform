@@ -76,9 +76,23 @@ def stage_partition(*, namespace, parts, lineage, provider, subject_id,
     except ArchiveError:
         services.deny()
 
+    receipts = tuple(entry[2] for entry in prepared)
+
+    def pin_all():
+        # A later receipt's authority callback can run after an earlier
+        # receipt's check and outlive its shorter scan deadline. Recheck the
+        # entire set without calling authorize again before admitting writes.
+        try:
+            for receipt in receipts:
+                receipt.pins()
+        except ArchiveError:
+            services.deny()
+
     def check_all():
-        for _, _, receipt, _, _ in prepared:
+        for receipt in receipts:
             services._check_receipt(receipt)
+        scope.pins()
+        pin_all()
 
     try:
         with synthetic_queue_atomic():
@@ -113,8 +127,8 @@ def stage_partition(*, namespace, parts, lineage, provider, subject_id,
             check_all()
             if services._fingerprint() != expected:
                 services.deny()
-            for _, _, receipt, _, _ in prepared:
-                services._retain_response(scope, receipt)
+            services._retain_response(scope, *receipts)
+            pin_all()
             return {
                 "status": "REVIEW_REQUIRED", "lineage_sha256": digest,
                 "producer_asserted_parent_sha256": lineage["parent_sha256"],

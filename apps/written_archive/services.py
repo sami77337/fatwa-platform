@@ -167,7 +167,7 @@ def _scan(raw, scope):
         deny()
 
 
-def _retain_response(scope, receipt):
+def _retain_response(scope, receipt, *additional_receipts):
     # The native transport retains only pure revision/session/scanner pins,
     # after all grant callbacks and through the outer session middleware.
     if not sessions.enabled():
@@ -178,10 +178,16 @@ def _retain_response(scope, receipt):
             scope.pins()
             if _scanner_selected() != scope.scanner_selection:
                 deny()
-            receipt.pins()
+            receipts = (receipt, *additional_receipts)
+            for selected_receipt in receipts:
+                selected_receipt.pins()
             if _scanner_selected() != scope.scanner_selection:
                 deny()
             scope.pins()
+            # For a partition, the shared guard retains every receipt; the
+            # last session check must not leave an earlier deadline unchecked.
+            for selected_receipt in receipts:
+                selected_receipt.pins()
         except ArchiveError:
             deny()
 

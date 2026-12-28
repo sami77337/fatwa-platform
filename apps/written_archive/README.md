@@ -117,7 +117,9 @@ partition lineage. It requires the existing synthetic store gate, an additional
 `STORE_PARTITION` store-authority action bound to the canonical lineage digest
 and ordered part hashes, plus every existing per-part SCAN_STAGE and STORE
 grant. All exact parts are scanned before any database write; receipt and grant
-pins are rechecked under one native transaction and existing advisory lock.
+pins are rechecked under one native transaction and existing advisory lock. The entire receipt set
+is rechecked after the last part's grant callbacks and retained together; an
+earlier scan expiring while a later grant is checked rolls back every new part.
 Mixed preexisting/new batches are denied; exact all-present replay is allowed.
 The returned receipt covers the supplied set, not a new durable parent ledger.
 The original parent digest is producer-asserted; no original parent bytes,

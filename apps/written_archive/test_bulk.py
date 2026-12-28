@@ -97,3 +97,51 @@ class BulkArchiveTests(TransactionTestCase):
         self.assertEqual(self.scanner.calls[-1].sha256, second)
         self.assertFalse(ArchiveBatch.objects.exists())
         self.assertFalse(ArchiveRecord.objects.exists())
+
+    def test_first_scan_expiring_during_final_second_grant_rolls_back_all(self):
+        """A later part's grant callbacks cannot invalidate an earlier scan."""
+        from hashlib import sha256
+        from tools.written_fatwa_preview import native_preflight
+
+        first, second = (sha256(raw).hexdigest() for raw in self.bundle.parts)
+        clock = 0.0
+        active = None
+        advanced = False
+        original_scan = services._scan
+        original_check = services._check_receipt
+        original_authorize = self.authority.authorize
+
+        def scan(raw, scope):
+            nonlocal clock
+            result = original_scan(raw, scope)
+            if sha256(raw).hexdigest() == first:
+                # First receipt expires at t=20, second at t=21.
+                clock = 1.0
+            return result
+
+        def check(receipt):
+            nonlocal active
+            active = receipt.files[0][0]
+            try:
+                return original_check(receipt)
+            finally:
+                active = None
+
+        def authorize(**kwargs):
+            nonlocal clock, advanced
+            if active == second and ArchiveBatch.objects.count() == 2:
+                # Simulate time passing in the last part's authority callback,
+                # after the earlier receipt passed its own final check.
+                clock = 20.5
+                advanced = True
+            return original_authorize(**kwargs)
+
+        with (patch.object(native_preflight, "monotonic", side_effect=lambda: clock),
+              patch.object(services, "_scan", side_effect=scan),
+              patch.object(services, "_check_receipt", side_effect=check),
+              patch.object(self.authority, "authorize", side_effect=authorize)):
+            with self.assertRaises(cases.CaseConflict):
+                self.stage()
+        self.assertTrue(advanced)
+        self.assertFalse(ArchiveBatch.objects.exists())
+        self.assertFalse(ArchiveRecord.objects.exists())
