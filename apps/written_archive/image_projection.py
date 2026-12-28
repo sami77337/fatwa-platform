@@ -116,24 +116,53 @@ def read_image(*, namespace, producer_batch_id, raw_sha256, receipt_digest, sour
                record_sha256, section, block_id, asset_id, asset_sha256, provider, subject_id,
                synthetic_fixtures_only=False, request_pins=None):
     scope = ImageScope(provider, subject_id, synthetic_fixtures_only, request_pins)
+    supplied = {"batch__producer_batch_id": services._identifier(producer_batch_id),
+                "batch__raw_sha256": _hash(raw_sha256), "batch__digest": _hash(receipt_digest)}
+    return _read_image(scope=scope, namespace=namespace, source_row_id=source_row_id,
+                       record_sha256=record_sha256, section=section, block_id=block_id,
+                       asset_id=asset_id, asset_sha256=_hash(asset_sha256), supplied=supplied)
+
+
+@mutation_service
+def read_record_image(*, namespace, source_row_id, record_sha256, section, block_id,
+                      asset_id, provider, subject_id, synthetic_fixtures_only=False,
+                      request_pins=None):
+    """A record-only reader need not receive parent receipt or source-byte pins.
+
+    The server resolves the immutable exact parent and asset under READ_INDEX,
+    SCAN_READ and READ_RECORD, and grants the identical exact IMAGE_READ resource
+    as the full-pin entry point. Only the derived image response fields return.
+    """
+    scope = ImageScope(provider, subject_id, synthetic_fixtures_only, request_pins)
+    result = _read_image(scope=scope, namespace=namespace, source_row_id=source_row_id,
+                         record_sha256=record_sha256, section=section, block_id=block_id,
+                         asset_id=asset_id, asset_sha256=None, supplied={})
+    return {key: result[key] for key in (
+        "image", "media_type", "projection_kind", "derivative_sha256",
+        "status", "source_rights_verified", "scientific_approval", "publication_authorized",
+    )}
+
+
+def _read_image(*, scope, namespace, source_row_id, record_sha256, section,
+                block_id, asset_id, asset_sha256, supplied):
     namespace = services._namespace(namespace)
-    producer_batch_id = services._identifier(producer_batch_id)
     source_row_id = services._identifier(source_row_id)
     block_id = services._identifier(block_id)
     asset_id = services._identifier(asset_id)
-    for value in (raw_sha256, receipt_digest, record_sha256, asset_sha256):
-        _hash(value)
+    _hash(record_sha256)
     if type(section) is not str or section not in {"question", "answer"}:
         services.deny()
     scope.permit("READ_INDEX", {"namespace": namespace, "source_row_id": source_row_id})
     row = ArchiveRecord.objects.select_related("batch").filter(
         namespace=namespace, source_row_id=source_row_id, record_sha256=record_sha256,
-        batch__namespace=namespace, batch__producer_batch_id=producer_batch_id,
-        batch__raw_sha256=raw_sha256, batch__digest=receipt_digest,
+        batch__namespace=namespace, **supplied,
     ).first()
     if row is None:
         services.deny()
     batch = row.batch
+    producer_batch_id, raw_sha256, receipt_digest = (
+        batch.producer_batch_id, batch.raw_sha256, batch.digest,
+    )
     raw = bytes(batch.raw)
     scan_resource = {**services._resource(namespace, raw), "producer_batch_id": producer_batch_id}
     if scan_resource["raw_sha256"] != raw_sha256:
@@ -156,11 +185,12 @@ def read_image(*, namespace, producer_batch_id, raw_sha256, receipt_digest, sour
         if block["id"] == block_id and block["type"] == "image" and block["asset_id"] == asset_id
     ]
     assets = [asset for asset in preview["assets"] if asset["id"] == asset_id
-              and asset["sha256"] == asset_sha256]
+              and (asset_sha256 is None or asset["sha256"] == asset_sha256)]
     if len(placement) != 1 or len(assets) != 1:
         services.deny()
     ordinal, _ = placement[0]
     asset = assets[0]
+    asset_sha256 = _hash(asset["sha256"])
     image_resource = {
         **record_resource, "batch_id": str(batch.pk), "record_id": str(row.pk),
         "manifest_sha256": batch.manifest_sha256, "section": section,

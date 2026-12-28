@@ -1,5 +1,6 @@
 """Actual native-form requests and denial paths on a fresh owned PostgreSQL DB."""
 
+import json
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -213,6 +214,22 @@ class SourceDeskHTTPTests(TransactionTestCase):
         self.assertFalse(
             EvidenceBinding.objects.filter(receipt_id=self.held["receipt_id"]).exists()
         )
+
+    def test_youtube_scope_holds_explain_reason_without_correlation_actions(self):
+        for number, fields, label in (
+            (7, {"videoId": "synthetic-foreign-video"}, "معرّف الفيديو لا يطابق الفيديو المصرح به"),
+            (8, {"postId": "synthetic-post"}, "تعليق على منشور وليس فيديو"),
+        ):
+            data = json.loads(simulators.youtube(number))
+            data["snippet"].update(fields)
+            held = receive(simulators.raw(data), "youtube")
+            page = self.open(held)
+            self.assertContains(page, label)
+            self.assertNotContains(page, 'id="split-form"')
+            self.assertNotContains(page, 'id="followup-form"')
+            self.assertContains(page, "تنزيل الأصل الخام")
+            self.assertNotContains(page, data["snippet"]["textOriginal"])
+            self.assertFalse(EvidenceBinding.objects.filter(receipt_id=held["receipt_id"]).exists())
 
     def test_conflicted_source_cannot_be_resolved_by_form(self):
         changed = receive(simulators.telegram(document=True) + b" ")

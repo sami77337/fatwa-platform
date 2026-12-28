@@ -38,6 +38,12 @@ def _permit(actor, provider, case, action):
     if allowed is not True:
         raise cases.CaseConflict("classification_action_denied")
     knowledge._recheck(case, actor, provider)
+    # A callback may have replaced the live policy while issuing a grant.
+    # Never accept a positive answer from an authority that is no longer
+    # configured, including during the downstream identity recheck.
+    if getattr(settings, "FATWA_CLASSIFICATION_REVIEW_AUTHORITY", None) is not authority:
+        raise cases.CaseConflict("classification_authority_changed")
+    _enabled()
 
 
 def _allowed(actor, provider, case, action):

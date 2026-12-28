@@ -8,6 +8,7 @@ from django.template.loader import render_to_string
 from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 
 from apps.casework.models import AnswerRevision, CaseEvent
+from apps.data_privacy.test_material_hooks import ExactGrants
 from tests.casework.test_http import hidden, post
 
 from . import views
@@ -397,3 +398,144 @@ class CanonicalExplanationPresentationTests(SimpleTestCase):
     def test_unrecognized_projected_mode_does_not_claim_a_match_reason(self):
         for article in self.result_articles(self.render_result(mode="UNKNOWN")):
             self.assertNotIn('canonical-hit-reason', article)
+
+
+@override_settings(**FEATURES)
+class SemanticSearchHTTPTests(ExactGrants, SearchFixture, TransactionTestCase):
+    login = CanonicalSearchHTTPTests.login
+    submit = CanonicalSearchHTTPTests.submit
+    open = CanonicalSearchHTTPTests.open
+    indexed = CanonicalSearchHTTPTests.indexed
+    query = CanonicalSearchHTTPTests.query
+
+    def setUp(self):
+        super().setUp()
+        from .test_semantic_candidates import FixtureRanker
+        self.ranker = FixtureRanker()
+        config = override_settings(
+            FATWA_SEMANTIC_CANDIDATES_ENABLED=True,
+            FATWA_SEMANTIC_CANDIDATES_RANKER=self.ranker,
+            FATWA_SEMANTIC_CANDIDATES_PIN=self.ranker.pin,
+        )
+        config.enable()
+        self.addCleanup(config.disable)
+
+    def semantic(self, page):
+        return self.submit("cs_semantic_search", page, query="الزكاة", kind="ALL", scope="CASE")
+
+    def test_only_explicit_opt_in_ranks_then_opens(self):
+        page = self.indexed()
+        self.assertContains(page, 'id="canonical-semantic-search-form"')
+        page = self.query(page, value="الزكاة")
+        self.assertEqual(self.ranker.requests, [])
+        page = self.semantic(page)
+        self.assertContains(page, 'id="canonical-semantic-candidates"')
+        self.assertContains(page, 'id="canonical-results"')
+        self.assertEqual(len(self.ranker.requests), 1)
+        match = re.search(r'value="cs_semantic_source".*?name="state" value="([^"]+)"', page.content.decode(), re.S)
+        self.assertIsNotNone(match)
+        state = unescape(match.group(1))
+        page = self.submit("cs_semantic_source", page, state=state)
+        self.assertContains(page, 'id="canonical-source-text"')
+        self.assertEqual(len(self.ranker.requests), 1)
+
+    def test_ranker_unavailable_explicit_fts_fallback(self):
+        page = self.indexed()
+        with override_settings(FATWA_SEMANTIC_CANDIDATES_ENABLED=False):
+            page = self.semantic(page)
+        self.assertContains(page, 'id="canonical-semantic-unavailable"')
+        self.assertContains(page, 'id="canonical-results"')
+        self.assertNotContains(page, 'id="canonical-semantic-candidates"')
+        self.assertEqual(self.ranker.requests, [])
+
+    def semantic_state(self, page, *, case_ref):
+        match = re.search(
+            r'value="cs_semantic_source"[^>]*>\s*<input[^>]*name="case_ref" value="'
+            + re.escape(case_ref) + r'"><input[^>]*name="state" value="([^"]+)"',
+            page.content.decode(),
+        )
+        self.assertIsNotNone(match)
+        return unescape(match.group(1))
+
+    def test_explicit_case_and_scoped_other_case_token_and_search_revoke(self):
+        page = self.indexed()
+        other = self.new_case("قضية أخرى اصطناعية مسموحة")
+        self.grant(other["public_ref"])
+        self.build(case_id=other["case_id"])
+        # The login is established after grant updates, so its epoch is current.
+        page = self.open()
+        page = self.semantic(page)
+        ids = {row.document_id for row in self.ranker.requests[-1].candidates}
+        self.assertEqual(ids, {str(row.pk) for row in SearchDocument.objects.filter(
+            generation__case_id=self.receipt["case_id"]
+        )})
+        page = self.submit("cs_semantic_search", page, query="الزكاة", kind="ALL", scope="SCOPED")
+        self.assertContains(page, 'id="canonical-semantic-candidates"')
+        state = self.semantic_state(page, case_ref=other["public_ref"])
+        denied = self.submit("cs_semantic_source", page, state=state)
+        self.assertEqual(denied.status_code, 400)
+        opened = self.submit("cs_semantic_source", page, case_ref=other["public_ref"], state=state)
+        self.assertContains(opened, "قضية أخرى اصطناعية مسموحة")
+        self.authority.denied.add("SEARCH")
+        denied = self.submit("cs_semantic_source", opened, case_ref=other["public_ref"], state=state)
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotContains(denied, "قضية أخرى اصطناعية مسموحة", status_code=409)
+
+    def test_old_ranker_pin_and_final_render_revocation_deny_source(self):
+        from dataclasses import replace
+        page = self.semantic(self.indexed())
+        state = self.semantic_state(page, case_ref=self.receipt["public_ref"])
+        original = self.ranker.pin
+        self.ranker.pin = replace(original, index_sha256="d" * 64)
+        with override_settings(FATWA_SEMANTIC_CANDIDATES_PIN=self.ranker.pin):
+            denied = self.submit("cs_semantic_source", page, state=state)
+        self.assertEqual(denied.status_code, 409)
+        self.ranker.pin = original
+        actual = views.render
+
+        def revoke(*args, **kwargs):
+            response = actual(*args, **kwargs)
+            self.authority.denied.add("SEARCH")
+            return response
+
+        with patch.object(views, "render", side_effect=revoke):
+            denied = self.submit("cs_semantic_source", page, state=state)
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotContains(denied, 'id="canonical-source-text"', status_code=409)
+
+    def test_ranker_callback_source_revocation_is_not_fallback(self):
+        page = self.indexed()
+
+        def revoke(reply):
+            self.authority.denied.add("SEARCH")
+            raise RuntimeError("internal error")
+
+        self.ranker.transform = revoke
+        denied = self.semantic(page)
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotContains(denied, 'id="canonical-results"', status_code=409)
+
+    def test_semantic_open_requires_independent_exact_answer_search_right(self):
+        from . import services
+
+        self.answer("جواب خاص اصطناعي عن الزكاة")
+        self.build()
+        answer_id = AnswerRevision.objects.get(case_id=self.receipt["case_id"]).pk
+        self.privacy_on()
+        self.admit("CASE", self.receipt["case_id"], "READ", "SEARCH")
+        self.admit("ANSWER", answer_id, "READ")
+        search_grant = self.admit("ANSWER", answer_id, "SEARCH")[0]
+        page = self.open()
+        page = self.submit("cs_semantic_search", page, query="الزكاة", kind="ANSWER", scope="CASE")
+        self.assertContains(page, 'id="canonical-semantic-candidates"')
+        state = self.semantic_state(page, case_ref=self.receipt["public_ref"])
+        opened = self.submit("cs_semantic_source", page, state=state)
+        self.assertContains(opened, "جواب خاص اصطناعي")
+        del self.privacy.grants[search_grant]
+        doc = SearchDocument.objects.get(generation__case_id=self.receipt["case_id"], kind="ANSWER")
+        self.assertIn("جواب خاص اصطناعي", services.open_source(
+            **self.common, generation_id=doc.generation_id, document_id=doc.pk,
+        )["text"])
+        denied = self.submit("cs_semantic_source", opened, state=state)
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotContains(denied, "جواب خاص اصطناعي", status_code=409)

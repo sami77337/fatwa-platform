@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -313,6 +314,50 @@ BROWSER_LABELS = [
 ]
 
 
+
+SEMANTIC_BROWSER_TEST = (
+    "apps.canonical_search.browser_semantic.SemanticSearchBrowserTests."
+    "test_native_semantic_opt_in_ordinary_separate_and_search_revocation"
+)
+SEMANTIC_BROWSER_PROOF = Path(".local/qa/functional-continuation/semantic-standalone-browser/result.json")
+
+
+def verify_semantic_browser(log, *, started, proof_path=SEMANTIC_BROWSER_PROOF):
+    """Require exact separate protected proof without altering the prior 55."""
+    method = SEMANTIC_BROWSER_TEST.rsplit(".", 1)[-1]
+    if os.environ.get("FATWA_BROWSER_SANDBOX") != "1" or (
+        re.findall(r"^Ran (\d+) tests? in [^\n]+$", log, re.MULTILINE) != ["1"]
+        or f"{method} ({SEMANTIC_BROWSER_TEST}) ... ok" not in log
+        or "\nOK\n" not in log
+        or re.search(r"\.\.\. skipped|OK \(skipped=", log)
+    ):
+        raise RuntimeError("Separate protected semantic browser journey failed or changed")
+    if proof_path.stat().st_mtime < started:
+        raise RuntimeError("Separate semantic proof is stale")
+    raw = proof_path.read_bytes()
+    proof = json.loads(raw)
+    if (
+        proof.get("test_id") != SEMANTIC_BROWSER_TEST
+        or proof.get("status") != "PASS"
+        or proof.get("sandbox") is not True
+        or proof.get("widths") != [320, 1280]
+        or any(proof.get(field) is not True for field in (
+            "ordinary_separate", "explicit_opt_in", "current_search_revocation",
+        ))
+        or any(type(proof.get(field)) is not int or proof[field] != 0 for field in (
+            "page_errors", "external_requests",
+        ))
+        or set(proof.get("screenshots_sha256", {})) != {"320", "1280"}
+    ):
+        raise RuntimeError("Separate semantic browser proof is invalid")
+    for width, expected in proof["screenshots_sha256"].items():
+        image = proof_path.parent / f"semantic-native-opt-in-{width}.png"
+        if image.stat().st_mtime < started or hashlib.sha256(image.read_bytes()).hexdigest() != expected:
+            raise RuntimeError("Separate semantic browser screenshot is stale or changed")
+    return {"path": str(proof_path), "sha256": hashlib.sha256(raw).hexdigest(),
+            "test_id": SEMANTIC_BROWSER_TEST}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", action="store_true")
@@ -395,6 +440,13 @@ def main():
                 ],
             ),
         )
+        stages.insert(
+            next(index for index, (name, _) in enumerate(stages) if name == "browser") + 1,
+            ("semantic_browser", [
+                sys.executable, "manage.py", "test", SEMANTIC_BROWSER_TEST,
+                "--noinput", "--verbosity", "2",
+            ]),
+        )
     for name, command in stages:
         path = output / (name + ".log")
         with path.open("w") as log:
@@ -416,6 +468,10 @@ def main():
         if result.returncode:
             return result.returncode
     if args.browser:
+        receipt["semantic_browser_proof"] = verify_semantic_browser(
+            (output / "semantic_browser.log").read_text(),
+            started=receipt["started_at_epoch"],
+        )
         proof = json.loads(Path(".local/qa/functional-completion/browser/result.json").read_text())
         if proof.get("status") != "PASS" or proof.get("sandbox") is not True:
             raise RuntimeError("Protected browser proof missing")
