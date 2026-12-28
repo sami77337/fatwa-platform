@@ -25,3 +25,27 @@ Three additional actual-MFA native HTTP tests use separate fabricated uploader a
 When the default-off IMAGE_READ authority is configured, the authorized exact batch read supplies up to 256 POST forms corresponding only to verified image placements in the stored batch (no forms for ephemeral preview). The route also accepts exact caller-supplied placement pins under the same independently checked rights. The form binds namespace, producer batch ID, raw archive SHA-256, batch receipt digest, source row ID, normalized record digest, question/answer section, block ID, asset ID, and asset SHA-256. Current real MFA/session, OPEN, READ_INDEX, SCAN_READ, READ_RECORD and independent IMAGE_READ are required. The native service freshly scans and verifies original immutable ZIP/member identity and exact placement before generating a bounded pixel-only PNG derivative; the HTTP layer verifies result shape, PNG magic, byte bound and derivative digest. It returns only the derivative with private no-store, nosniff, restrictive CSP, inline fixed filename and same-origin resource policy. Neither raw source bytes, archive paths, data URIs nor public image URLs appear in the forms. Current scope and scanner pins remain bound through final session middleware. No Case, scientific approval, source-right authorization or publication is created.
 
 The existing native HTTP module adds actual-MFA tests for sanitized successful PNG projection, mismatched placement and independent grants, CSRF and authority revocation after response creation. Independent image service and raster tests are in apps.written_archive.test_image_projection and apps.written_archive.test_image_raster. Production remains off.
+
+## Optional exact historical conversion feasibility in the staff workspace
+
+A successfully authorized stored batch read provides bounded (first 256)
+exact record-plan forms from that already disclosed batch and its immutable
+receipt. A separate explicit form accepts an authorized namespace, exact
+producer batch ID, raw SHA-256, receipt digest, source row ID and row digest.
+A single-record read remains unchanged and does not disclose the parent receipt.
+Both forms POST only those pins to the same MFA/session/CSRF-protected route;
+no original upload, arbitrary identity, or caller-supplied plan is accepted.
+
+The service independently requires current READ_INDEX, SCAN_READ, READ_RECORD
+and PLAN_CANONICAL (including its derived plan digest), with fresh scans and
+authority/session pins through the final response. The private no-store view
+shows only the selected row, its related source/image metadata, structural
+holds or TEXT_FIT_ONLY, the exact plan digest and unestablished gates.
+No raw bytes, native historical Case/AnswerRevision, scholarly approval,
+rights grant, conversion command or release is exposed. Existing storage
+and preview default-off settings and synthetic-only guard remain mandatory.
+
+Native actual-MFA HTTP regressions cover the exact pinned forms, held image
+and scalar-only structural states, no sibling disclosure, malformed/repeated
+fields, independent grants and final session-use revocation. These tests
+remain in the existing early PostgreSQL operational archive module.

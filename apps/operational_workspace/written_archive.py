@@ -209,6 +209,52 @@ def _image_forms(result):
     return forms,False
 
 
+def _plan_forms(result):
+    """Only already disclosed exact batch rows, bounded like image placements."""
+    from apps.written_archive import contract
+    receipt,preview=result["receipt"],result["preview"]
+    records=preview["records"]
+    return [
+        dict(namespace=receipt["namespace"],producer_batch_id=receipt["producer_batch_id"],
+             raw_sha256=receipt["raw_sha256"],receipt_digest=receipt["receipt_digest"],
+             source_row_id=record["id"],record_sha256=contract.digest(contract.canonical(record)))
+        for record in records[:256]
+    ],len(records)>256
+
+
+def _plan_action(request,scope):
+    from apps.written_archive import services
+    keys={"namespace","producer_batch_id","raw_sha256","receipt_digest","source_row_id","record_sha256"}
+    fields=keys|{"csrfmiddlewaretoken","action","synthetic"}
+    if (request.content_type!="application/x-www-form-urlencoded" or request.FILES
+        or set(request.POST)!=fields or any(len(request.POST.getlist(k))!=1 for k in request.POST)
+        or request.POST["synthetic"]!="yes" or request.POST["action"]!="plan_record"):
+        raise ArchiveError("wrong_form")
+    exact={key:request.POST[key] for key in keys}
+    scope.recheck()
+    result=services.plan_record(**exact,provider=scope.provider,subject_id=scope.actor.subject_id,
+        synthetic_fixtures_only=True,request_pins=scope.pins)
+    plan=result["plan"]
+    # The service checks the exact record, current independent PLAN_CANONICAL
+    # mandate and scan. Render only the selected row and its related metadata.
+    if (plan["status"]!="PLAN_ONLY_REVIEW_REQUIRED" or len(plan["records"])!=1
+        or result["receipt_digest"]!=exact["receipt_digest"]
+        or any(plan[key]!=exact[key] for key in ("namespace","producer_batch_id","raw_sha256"))
+        or any(plan["records"][0][key]!=exact[key] for key in ("source_row_id","record_sha256"))
+        or any(plan[key] is not False for key in ("case_creation_authorized","answer_creation_authorized",
+                "scientific_approval","publication_authorized","source_rights_verified"))):
+        _fail()
+    entry=plan["records"][0]
+    context={**_context(),"plan_exact":exact,"canonical_plan":plan,
+             "plan_entry":entry,"records":[entry["source_record"]]}
+    response=private(render(request,"operational_workspace/written_archive.html",context))
+    scope.recheck()
+    sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,
+                                code="written_archive_response_unavailable")
+    return response
+
+
+
 def _image_response(result):
     png=result["image"]
     if (result["media_type"]!="image/png" or result["projection_kind"]!="PRIVATE_RASTER_DERIVATIVE"
@@ -288,6 +334,8 @@ def _storage_action(request,scope):
         return _review_action(request,scope)
     if action=="view_image":
         return _image_action(request,scope)
+    if action=="plan_record":
+        return _plan_action(request,scope)
     if action=="store":
         raw=_form(request,storage=True)
     else:
@@ -309,6 +357,7 @@ def _storage_action(request,scope):
     elif action=="read_batch":
         result=services.read_batch(producer_batch_id=request.POST[key],**common)
         context.update(staged_receipt=result["receipt"],preview=result["preview"],records=result["preview"]["records"])
+        context["plan_forms"],context["plan_forms_truncated"]=_plan_forms(result)
         if _image_enabled():
             context["image_forms"],context["image_forms_truncated"]=_image_forms(result)
     else:
