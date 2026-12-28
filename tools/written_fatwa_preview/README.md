@@ -27,3 +27,28 @@ python -m unittest -v tools.written_fatwa_preview.test_bundle tools.written_fatw
 The preview computes exact package, manifest, source and image SHA-256 internally, preserves supplied text/ordered placements, verifies static PNG/JPEG decoding and structure, rejects conflicting/unsafe ZIP members, unknown IDs, exact anchor mismatches and unexpected authority claims. Missing references, image descriptions, source mappings, timestamps and unanchored citations remain review issues, not fabricated evidence. The CLI prints only counts, receipt and issue codes. Pillow is already pinned in the project's requirements.
 
 No raw owner material is checked in. A neutral fixture includes identical original filenames for distinct images and reuses one image in several blocks. Original source documents are inert receipts: not parsed by this validator; locator and normalized content remain producer assertions until a real comparison takes place. Raster decoding is not publication clearance or malware scanning; never serve untrusted originals directly, and perform protected storage, content sanitization/privacy, source rights and human review before publication. No Django storage, authentication or canonical state transitions are introduced here.
+
+
+## Independently verify a received partition
+
+Retain the original parent ZIP separately, obtain its SHA-256 independently from
+the authorized producer, and retain the ordered native parts and lineage JSON
+without reserializing them. The offline verifier checks the actual parent bytes,
+all declared source/image bytes, exact ordered normalized records and supplied
+lineage against the transferred part bytes. It rejects omitted or reordered
+records, changed source/images and even internally consistent forged lineage.
+The output contains digests and counts only, not original content or URLs.
+
+```sh
+python -m tools.written_fatwa_preview.transfer \
+  --parent original.zip --parent-sha256 <independently-pinned-sha256> \
+  --lineage lineage.json part-0001.zip part-0002.zip
+```
+
+A success means the exact parts reconstruct the supplied pinned parent content.
+It is not proof of the external origin, scientific accuracy, source rights, malware
+clearance, or native admission. Do not obtain the expected parent digest from the
+received lineage itself. This command does not alter or store the files; all
+native scan and authority requirements remain independent. The native bulk service
+still treats unverified parent lineage as producer-asserted and is not changed by
+this offline check.
