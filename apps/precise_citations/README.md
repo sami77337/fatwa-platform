@@ -92,7 +92,11 @@ authority's documented atomic pure grant/expiry epoch contract.
 `precise_revision` on `/casework/staff/`. Include `urls.py` under
 `/casework/precise-citations/`: sources/UUID/, sources/UUID/file/, print/UUID/,
 export/UUID/. All reads authenticate the staff cookie and retain private/no-store,
-noindex headers. There are no anonymous citation source routes.
+noindex headers. There are no anonymous citation source routes. The historical
+citation-set links in the composer require both current answer privacy access
+and the same exact `READ(CITATIONS, set_id)` grant as opening that set; the
+permission for each admitted history entry is retained through rendering. A
+denied historical set is not listed and does not block the usable current set.
 
 Database inventory: `precise_citations_citationset`,
 `precise_citations_citationanchor`, `precise_citations_citationreview`.

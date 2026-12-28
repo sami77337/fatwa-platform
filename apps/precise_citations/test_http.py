@@ -175,6 +175,38 @@ class CitationHTTPTests(CitationFixture, TransactionTestCase):
             client.get(f"/casework/precise-citations/sources/{anchor.pk}/file/").status_code, 404
         )
 
+    def test_historical_citation_links_require_the_exact_set_read_grant(self):
+        older = self.save_citations()
+        newer = self.save_citations(expected_revision=2)
+        original = CitationSet.objects.get(pk=older["id"]).canonical_payload
+        client, home = self.login()
+        calls = []
+        self.citation_authority.hook = calls.append
+        allowed = self.action(client, home, "precise_open")
+        self.assertContains(allowed, older["id"])
+        self.assertContains(allowed, newer["id"])
+        admitted = [call for call in calls if call["action"] == "READ"
+                    and call["kind"] == "CITATIONS" and call["resource_id"] == older["id"]]
+
+        # The actor can still read the case, both answer revisions and the
+        # latest citation set. Only the exact older citation-set grant changes.
+        self.citation_authority.denied.add(("READ", older["id"]))
+        filtered = self.action(client, home, "precise_open")
+        self.assertContains(filtered, newer["id"])
+        self.assertNotContains(filtered, older["id"])
+        self.assertIn("no-store", filtered["Cache-Control"])
+        direct = self.action(client, filtered, "precise_revision", set_id=older["id"])
+        self.assertEqual(direct.status_code, 409)
+        self.assertGreaterEqual(len(admitted), 2, "History permission must survive final callbacks")
+
+        self.citation_authority.denied.clear()
+        restored = self.action(client, home, "precise_open")
+        self.assertContains(restored, older["id"])
+        opened = self.action(client, restored, "precise_revision", set_id=older["id"])
+        self.assertContains(opened, f'data-citation-set="{older["id"]}"')
+        self.assertEqual(CitationSet.objects.count(), 2)
+        self.assertEqual(CitationSet.objects.get(pk=older["id"]).canonical_payload, original)
+
     def test_native_exact_audio_source_names_its_authorized_reference(self):
         fixture = audio_fixture()
         material = self.approve(

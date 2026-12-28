@@ -91,7 +91,11 @@ Case locks, current identity/provider checks, source-rights ledger snapshots,
 canonical case/source bindings, publication/relationship state and grant expiry
 guards cover the whole selection, serialization, final response construction and
 download. A last callback revoking an earlier resource invalidates the whole
-operation. Source withdrawal/permission change rolls back generated artifacts
+operation. After the final epoch callback, the feature, immutable configured
+authority identities (including nested source policies from the outer scope),
+other configuration and maintenance admission are rechecked; returning an old
+epoch while replacing or disabling an authority cannot release bytes or commit
+an export job. Source withdrawal/permission change rolls back generated artifacts
 and nested database changes; a generic failed attempt remains auditable.
 
 ## Data contract and files

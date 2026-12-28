@@ -153,7 +153,7 @@ def _locked_head(*, create=False):
     return DeliveryAuditHead.objects.select_for_update().get(pk=1)
 
 
-def _verify_locked_head(head, *, check_states=True):
+def _verify_locked_head(head, *, pending_transition=None):
     if head is None:
         return 0, ""
     if DeliveryAuditHead.objects.exclude(pk=1).exists():
@@ -177,10 +177,18 @@ def _verify_locked_head(head, *, check_states=True):
         previous = expected
     if head.sequence != len(events) or not compare_digest(head.digest, previous):
         raise QueueConflict("delivery_audit_head_mismatch")
-    if check_states:
-        actual = dict(DeliveryIntent.objects.values_list("intent_key", "state"))
-        if actual != latest:
-            raise QueueConflict("delivery_audit_state_mismatch")
+    if pending_transition is not None:
+        intent_key, old_state, new_state = pending_transition
+        # A writer changes exactly one row before appending its audit event.
+        # Validate that exception against the preceding event rather than
+        # disabling current-state verification for the entire queue.
+        if (latest.get(intent_key, "") != old_state
+            or new_state not in _TRANSITIONS.get(old_state, set())):
+            raise QueueConflict("delivery_audit_pending_transition_mismatch")
+        latest[intent_key] = new_state
+    actual = dict(DeliveryIntent.objects.values_list("intent_key", "state"))
+    if actual != latest:
+        raise QueueConflict("delivery_audit_state_mismatch")
     return head.sequence, head.digest
 
 
@@ -195,9 +203,10 @@ def _audit(intent, old_state, new_state, reference, payload):
     head = _locked_head()
     if head is None:
         raise QueueConflict("delivery_audit_head_missing")
-    # Caller has changed the intent in this transaction; validate the prior
-    # chain, then append its matching event under the same locked head.
-    _verify_locked_head(head, check_states=False)
+    # Caller has changed the intent in this transaction. Validate the exact
+    # pending transition and all other current states under the same head lock.
+    # A contradictory prior status must not become an irreparable audit event.
+    _verify_locked_head(head, pending_transition=(intent.pk, old_state, new_state))
     if head.sequence >= MAX_AUDIT_EVENTS:
         raise QueueConflict("delivery_audit_capacity")
     recorded, sequence = timezone.now(), head.sequence + 1

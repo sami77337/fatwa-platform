@@ -161,3 +161,35 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(json.loads(rejected.stdout),
                              {"status": "REJECTED", "reason": "transfer_verification_failed"})
             self.assertNotIn(str(root), rejected.stdout + rejected.stderr)
+
+    def test_cli_native_transport_after_exact_parent_verification_exclusive_output(self):
+        from .native_transport import decode_transport
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            parent = root / "parent.zip"
+            part = root / "part.zip"
+            lineage = root / "lineage.json"
+            carrier = root / "set.fatwa-parts"
+            parent.write_bytes(self.raw)
+            part.write_bytes(self.generated.parts[0])
+            lineage.write_text(json.dumps(self.generated.lineage), encoding="utf-8")
+            command = [
+                sys.executable, "-m", "tools.written_fatwa_preview.transfer",
+                "--parent", str(parent), "--lineage", str(lineage),
+                "--native-transport", str(carrier), "--parent-sha256",
+            ]
+            bad = subprocess.run(command + ["0" * 64, str(part)], capture_output=True, text=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertFalse(carrier.exists())
+            successful = subprocess.run(command + [self.pin, str(part)], capture_output=True, text=True)
+            self.assertEqual(successful.returncode, 0, successful.stderr)
+            raw = carrier.read_bytes()
+            self.assertEqual(decode_transport(raw), self.generated)
+            report = json.loads(successful.stdout)
+            self.assertEqual(report["native_transport_sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(report["native_transport_bytes"], len(raw))
+            self.assertNotIn(str(root), successful.stdout)
+            repeat = subprocess.run(command + [self.pin, str(part)], capture_output=True, text=True)
+            self.assertEqual(repeat.returncode, 2)
+            self.assertEqual(carrier.read_bytes(), raw)

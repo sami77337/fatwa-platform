@@ -165,7 +165,11 @@ def page(
         for item in CitationSet.objects.filter(answer__case=case).order_by("answer__revision"):
             try:
                 guard.original(case.pk, "ANSWER", item.answer_id)
-            except PrivacyDenied:
+                # The link discloses the exact historical citation-set ID,
+                # revision and author. Case/answer access is not its READ grant.
+                # Use the same retained permission as an explicit history open.
+                guard.permit(case.pk, "READ", "CITATIONS", item.pk)
+            except cases.CaseConflict:
                 continue
             history.append(
                 {

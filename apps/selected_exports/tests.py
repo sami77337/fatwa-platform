@@ -14,6 +14,7 @@ from hashlib import sha256
 from unittest.mock import patch
 from urllib.parse import urlencode
 
+from django.conf import settings
 from django.db import IntegrityError, connections, transaction
 from django.template.loader import render_to_string
 from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
@@ -464,6 +465,80 @@ class ExportTests(ExportFixture, TransactionTestCase):
         self.assertGreaterEqual(seen, 7)
         self.assertEqual(result["state"], "FAILED")
         self.assertEqual(ExportArtifact.objects.count(), 0)
+
+    def test_final_export_epoch_callback_replacement_rolls_back_prepare(self):
+        original = self.export_authority.projection_epoch
+        calls = 0
+        replacement = FixtureExportAuthority(self.receipt["public_ref"])
+        replacement.denied.add(("PREPARE", ""))
+
+        def epoch():
+            nonlocal calls
+            calls += 1
+            result = original()
+            if calls == 2:
+                settings.FATWA_SELECTED_EXPORTS_AUTHORITY = replacement
+            return result
+
+        with override_settings(FATWA_SELECTED_EXPORTS_AUTHORITY=self.export_authority):
+            with patch.object(self.export_authority, "projection_epoch", side_effect=epoch):
+                with self.assertRaises(cases.CaseConflict):
+                    self.prepare_export()
+        self.assertEqual(calls, 2)
+        self.assertFalse(ExportJob.objects.exists())
+        self.assertFalse(ExportEvent.objects.exists())
+        self.assertFalse(ExportArtifact.objects.exists())
+
+    def test_final_export_epoch_disabling_cannot_return_download_replay(self):
+        job = self.prepare_export(format="XLSX")
+        self.build(job)
+        key = uuid.uuid4()
+        first = services.download(**self.common, job_id=job["id"], request_key=key)
+        self.assertTrue(first["raw"])
+        events = ExportEvent.objects.count()
+        original = self.export_authority.projection_epoch
+        calls = 0
+
+        def epoch():
+            nonlocal calls
+            calls += 1
+            result = original()
+            if calls == 4:  # outer scope exits last, after the inner source boundary
+                settings.FATWA_SELECTED_EXPORTS_ENABLED = False
+            return result
+
+        with override_settings(FATWA_SELECTED_EXPORTS_ENABLED=True):
+            with patch.object(self.export_authority, "projection_epoch", side_effect=epoch):
+                with self.assertRaises(cases.CaseConflict):
+                    services.download(**self.common, job_id=job["id"], request_key=key)
+        self.assertEqual(calls, 4)
+        self.assertEqual(ExportEvent.objects.count(), events)
+        self.assertEqual(
+            services.download(**self.common, job_id=job["id"], request_key=key)["raw"],
+            first["raw"],
+        )
+
+    def test_outer_final_export_epoch_cannot_replace_nested_source_policy(self):
+        job = self.prepare_export()
+        self.build(job)
+        original = self.export_authority.projection_epoch
+        calls = 0
+
+        def epoch():
+            nonlocal calls
+            calls += 1
+            result = original()
+            if calls == 4:
+                settings.FATWA_RESEARCH_WORKSPACE_RIGHTS = None
+            return result
+
+        with override_settings(FATWA_RESEARCH_WORKSPACE_RIGHTS=self.rights):
+            with patch.object(self.export_authority, "projection_epoch", side_effect=epoch):
+                with self.assertRaises(cases.CaseConflict):
+                    self.download_export(job)
+        self.assertEqual(calls, 4)
+        self.assertFalse(ExportEvent.objects.filter(action="DOWNLOAD").exists())
+        self.assertTrue(self.download_export(job)["raw"])
 
     def test_source_change_after_serialization_rolls_back_artifact_and_records_failure(self):
         job = self.prepare_export()

@@ -173,6 +173,60 @@ class SourceDeskHTTPTests(TransactionTestCase):
         self.assertEqual(repeat.status_code, 409)
         self.assertEqual(Case.objects.get(pk=self.root["case_id"]).evidence_version, 2)
 
+    def test_timeline_followup_points_to_exact_earlier_source_evidence(self):
+        page = self.open(self.held)
+        reply = post(self.client, PATH, self.decision(page), page)
+        self.assertEqual(reply.status_code, 200)
+        cases.add_followup(
+            token=self.root["token"], text="synthetic independent note",
+            expected_revision=2, synthetic_fixtures_only=True,
+        )
+        later = services.ingest(
+            raw=simulators.telegram(4, parent=2),
+            context=simulators.context("telegram"), token=self.root["token"],
+            synthetic_fixtures_only=True,
+        )
+        self.assertEqual(later["evidence_version"], 4)
+        fields = {"action": "source_timeline", "case_ref": self.root["public_ref"]}
+        timeline = post(self.client, PATH, fields, self.page)
+        self.assertContains(timeline, 'id="source-evidence-2"')
+        self.assertContains(timeline, 'href="#source-evidence-1"', count=1)
+        self.assertContains(timeline, 'href="#source-evidence-2"', count=1)
+        self.assertNotContains(timeline, 'href="#source-evidence-3"')
+        with patch.object(desk_services.privacy, "evidence_allowed",
+                          side_effect=lambda evidence: evidence.version != 2):
+            restricted = post(self.client, PATH, fields, self.page)
+        self.assertNotContains(restricted, 'id="source-evidence-2"')
+        self.assertNotContains(restricted, 'href="#source-evidence-2"')
+        self.assertEqual(Case.objects.get(pk=self.root["case_id"]).evidence_version, 4)
+
+    def test_parent_projection_does_not_infer_from_unrelated_origin(self):
+        def item(version, message, parent="", **changes):
+            origin = {
+                "source": "telegram", "account": "synthetic-account",
+                "conversation": "synthetic-conversation", "thread": "1",
+                "sender": "100", "message_id": message, "parent_id": parent,
+                "status": "FOLLOWUP" if parent else "CREATED",
+                "evidence_version": version,
+            }
+            origin.update(changes)
+            return {"version": version, "origin": origin}
+
+        # Exercise the pure presentation projection, not a forged database
+        # receipt. These rows represent already-visible evidence only.
+        for column, value in (
+            ("source", "website"), ("account", "synthetic-other"),
+            ("conversation", "synthetic-other"), ("thread", "2"),
+            ("sender", "101"), ("status", "CREATED"),
+        ):
+            with self.subTest(column=column):
+                rows = [item(1, "1"), item(2, "2", "1", **{column: value})]
+                desk_services._project_followup_parents(rows)
+                self.assertNotIn("parent_evidence_version", rows[1])
+        rows = [item(1, "2", "1"), item(2, "1")]
+        desk_services._project_followup_parents(rows)
+        self.assertNotIn("parent_evidence_version", rows[0])
+
     def test_human_split_does_not_grant_new_case_scope_or_expose_capability(self):
         page = self.open(self.held)
         fields = self.decision(page, decision="NEW_CASE", case_id="", token="")

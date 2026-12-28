@@ -270,6 +270,27 @@ def detail(*, receipt_id, subject_id, provider, synthetic_fixtures_only=False, c
         }
 
 
+def _project_followup_parents(items):
+    """Relate only already-visible original message evidence in this timeline."""
+    earlier = {}
+    for item in items:
+        origin = item["origin"]
+        if (
+            not origin or item.get("file")
+            or origin["evidence_version"] != item["version"]
+            or origin["status"] not in {"CREATED", "FOLLOWUP"}
+        ):
+            continue
+        identity = tuple(
+            origin[field] for field in ("source", "account", "conversation", "thread", "sender")
+        )
+        if origin["status"] == "FOLLOWUP" and origin["parent_id"]:
+            parent_version = earlier.get((*identity, origin["parent_id"]))
+            if parent_version is not None and parent_version < item["version"]:
+                item["parent_evidence_version"] = parent_version
+        earlier[(*identity, origin["message_id"])] = item["version"]
+
+
 @mutation_service
 def timeline(*, case_id, subject_id, provider, synthetic_fixtures_only=False):
     """Canonical evidence order, retaining origin and file associations without copying facts."""
@@ -307,6 +328,7 @@ def timeline(*, case_id, subject_id, provider, synthetic_fixtures_only=False):
                         item["origin"] = _summary(source_file.receipt, actor, provider)
                         item["source_file_id"] = source_file.source_file_id
                 items.append(item)
+            _project_followup_parents(items)
             return {
                 "public_ref": case.public_ref,
                 "case_id": str(case.pk),

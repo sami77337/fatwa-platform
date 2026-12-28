@@ -74,3 +74,43 @@ authorized plan digest, but never the parent batch identifier, ZIP/manifest/
 receipt hashes, ordinal or siblings. `READ_ARCHIVE` is neither granted nor
 required. All existing session, CSRF, scanner, feature and final response
 guards apply. This is not a historical import or scientific approval.
+
+
+## Optional single-file bounded supplied-part admission
+
+The existing operational archive route offers a separately default-off bulk
+form when FATWA_WRITTEN_ARCHIVE_BULK_ENABLED and the existing storage feature
+are configured. A real authenticated current MFA/session actor explicitly
+submits the one transport file, its expected SHA-256, an authorized namespace
+and confirmation that this is a synthetic fixture. The transport has a fixed
+magic, a four-byte length, canonical ASCII JSON lineage (at most 65536 bytes)
+and exactly the supplied ordered part ZIP bytes, concatenated without
+compression. The strict parser checks the exact part hashes, sizes and order,
+rejects duplicate keys, malformed/noncanonical headers and trailing bytes,
+and never decompresses, interprets or stores the envelope itself.
+
+The transport file is at most 250000 bytes and every ZIP remains at most
+192000 bytes; the existing native HTTP request limit of 262144 bytes and
+one uploaded file per request are unchanged. The existing expanded/member,
+pixel, scan and global archive storage bounds remain independent. Larger
+sets, or sets that cannot fit multipart overhead, are denied before any
+storage and require a separately authorized durable transport design; this
+is not general large-file intake. The offline transfer tool can create a
+single private transport only after checking the original against its
+separately obtained exact SHA-256 and verifying all received parts.
+
+Native service admission is bulk.stage_partition, not a loop of independent
+store requests: independent current STORE_PARTITION over ordered hashes and
+lineage digest, each SCAN_STAGE and STORE grant, scan of exact ZIP/member
+bytes, retained actor/session/MFA/OPEN/grant/scanner/receipt pins, one
+transaction and existing advisory lock. All new parts commit together or
+none do. Exact same-uploader all-present replay is idempotent; mixed
+preexisting/new sets are rejected. A later response-time revocation suppresses
+the complete receipt but does not erase an already committed immutable set.
+
+The private receipt shows only the partition lineage hash, parent hash
+explicitly attributed to the producer and each admitted part receipt. Native
+parent_bytes_verified stays false; offline transfer matching is not server
+proof of the parent, independent source lineage/rights, historical identity,
+scientific approval or publication. No parent ledger, Case, AnswerRevision,
+approval, source rights, raw file download or publication is created.
