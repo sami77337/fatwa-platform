@@ -2,7 +2,9 @@
 
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
+from threading import Event, Timer
 from urllib.parse import urlsplit
 
 from django.test import LiveServerTestCase, override_settings
@@ -25,11 +27,45 @@ class SearchGovernanceBrowserTests(GovernanceFixture, LiveServerTestCase):
     submit = CanonicalSearchBrowserTests.submit
 
     def capture(self, page, name):
+        # Native post navigation waits for DOMContentLoaded, which does not
+        # guarantee the external CSS response has arrived. Measure only the
+        # intended styled document, not its transient browser-default layout.
+        page.wait_for_load_state("load", timeout=15000)
+        self.assertTrue(
+            page.evaluate("""() => {
+                const link = document.querySelector('link[href="/casework/casework.css"]');
+                const body = getComputedStyle(document.body);
+                return Boolean(link?.sheet?.cssRules.length
+                    && body.margin === '0px' && body.boxSizing === 'border-box');
+            }"""),
+            "casework stylesheet must be loaded and applied before measurement",
+        )
         for width in (320, 1280):
             page.set_viewport_size({"width": width, "height": 900})
             self.assertEqual(page.locator("html").get_attribute("dir"), "rtl")
             self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width)
             page.screenshot(path=str(OUT / f"{name}-{width}.png"), full_page=True)
+
+    @contextmanager
+    def hold_casework_stylesheet(self):
+        """Delay one actual HTTP stylesheet response to expose DOM-ready/un-styled layout."""
+        server = self.server_thread.httpd
+        original = server.get_app()
+        requested, release = Event(), Event()
+
+        def app(environ, start_response):
+            if environ["PATH_INFO"] == "/casework/casework.css" and not requested.is_set():
+                requested.set()
+                if not release.wait(15):
+                    raise TimeoutError("test stylesheet was not released")
+            return original(environ, start_response)
+
+        server.set_app(app)
+        try:
+            yield requested, release
+        finally:
+            release.set()
+            server.set_app(original)
 
     def enter(self, page, subject):
         page.goto(self.live_server_url + "/casework/staff/login/")
@@ -66,7 +102,7 @@ class SearchGovernanceBrowserTests(GovernanceFixture, LiveServerTestCase):
 
         OUT.mkdir(parents=True, exist_ok=True)
         before = CaseEvent.objects.count()
-        errors, external = [], []
+        errors, external, css_responses = [], [], []
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
                 executable_path=os.environ.get("FATWA_FASTBUILD_BROWSER", "/usr/bin/chromium"),
@@ -89,8 +125,14 @@ class SearchGovernanceBrowserTests(GovernanceFixture, LiveServerTestCase):
                 context.route("**/*", route)
                 context.tracing.start(screenshots=True, snapshots=True)
             editor, reviewer = [context.new_page() for context in contexts]
+
+            def stylesheet_response(response):
+                if urlsplit(response.url).path == "/casework/casework.css":
+                    css_responses.append((response.status, response.headers.get("content-type", "")))
+
             for page in (editor, reviewer):
                 page.on("pageerror", lambda error: errors.append(str(error)))
+                page.on("response", stylesheet_response)
             try:
                 self.enter(editor, "editor")
                 editor.locator("#dictionary-editor > summary").click()
@@ -151,18 +193,44 @@ class SearchGovernanceBrowserTests(GovernanceFixture, LiveServerTestCase):
 
                 self.submit(editor, "cs_dictionary_open")
                 editor.locator("#shadow-query-1").fill(TERM)
-                self.submit(editor, "cs_shadow_run")
-                self.assertEqual(editor.locator("#shadow-baseline-count").inner_text(), "0")
-                self.assertEqual(editor.locator("#shadow-candidate-count").inner_text(), "2")
-                self.assertEqual(editor.locator(".shadow-candidate-hit").count(), 2)
-                comparison_id = editor.locator("#shadow-comparison").get_attribute(
-                    "data-comparison-id"
-                )
-                observed = self.sync(lambda: ShadowComparison.objects.get(pk=comparison_id))
-                self.assertEqual(observed.baseline["total"], 0)
-                self.assertEqual(observed.candidate["total"], 2)
-                self.assertEqual(observed.candidate_status, "OK")
-                self.capture(editor, "real-shadow-comparison")
+                # Drain the preceding page's resources before arming the hold.
+                editor.wait_for_load_state("load", timeout=15000)
+                # DOMContentLoaded deliberately occurs before the real stylesheet
+                # response. An unstyled SHA-256 digest overflows a 320px viewport.
+                with self.hold_casework_stylesheet() as (requested, release):
+                    self.submit(editor, "cs_shadow_run")
+                    self.assertEqual(editor.locator("#shadow-baseline-count").inner_text(), "0")
+                    self.assertEqual(editor.locator("#shadow-candidate-count").inner_text(), "2")
+                    self.assertEqual(editor.locator(".shadow-candidate-hit").count(), 2)
+                    comparison_id = editor.locator("#shadow-comparison").get_attribute(
+                        "data-comparison-id"
+                    )
+                    observed = self.sync(lambda: ShadowComparison.objects.get(pk=comparison_id))
+                    self.assertEqual(observed.baseline["total"], 0)
+                    self.assertEqual(observed.candidate["total"], 2)
+                    self.assertEqual(observed.candidate_status, "OK")
+                    self.assertTrue(requested.wait(5), "stylesheet request did not reach server")
+                    self.assertEqual(
+                        editor.locator("#shadow-comparison code").first.text_content(),
+                        observed.digest,
+                    )
+                    self.assertEqual(len(observed.digest), 64)
+                    self.assertFalse(
+                        editor.evaluate("""() => Boolean(document.querySelector(
+                            'link[href="/casework/casework.css"]').sheet)""")
+                    )
+                    # The previous capture's exact measurement fails while CSS is held.
+                    self.assertGreater(
+                        editor.evaluate("document.documentElement.scrollWidth"), 320
+                    )
+                    timer = Timer(2, release.set)
+                    timer.start()
+                    try:
+                        self.capture(editor, "real-shadow-comparison")
+                    finally:
+                        release.set()
+                        timer.cancel()
+                        timer.join()
                 self.submit(editor, "cs_open")
                 editor.locator("#canonical-query").fill(TERM)
                 self.submit(editor, "cs_search")
@@ -222,6 +290,14 @@ class SearchGovernanceBrowserTests(GovernanceFixture, LiveServerTestCase):
                 self.assertEqual(self.sync(lambda: ShadowComparison.objects.count()), 1)
                 self.assertEqual(errors, [])
                 self.assertEqual(external, [])
+                self.assertTrue(css_responses)
+                self.assertTrue(
+                    all(
+                        status == 200 and content_type.startswith("text/css")
+                        for status, content_type in css_responses
+                    ),
+                    css_responses,
+                )
                 (OUT / "result.json").write_text(
                     json.dumps(
                         {
@@ -239,6 +315,7 @@ class SearchGovernanceBrowserTests(GovernanceFixture, LiveServerTestCase):
                             "exact_original_response_bytes": True,
                             "literal_and_baseline_unchanged": True,
                             "actual_shadow_baseline_total": observed.baseline["total"],
+                            "delayed_casework_stylesheet_checked": True,
                             "actual_shadow_candidate_total": observed.candidate["total"],
                             "actual_comparison_digest": observed.digest,
                             "current_source_pins": observed.source_pin,
