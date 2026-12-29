@@ -83,8 +83,7 @@ class Adapter(TagProvider):
         )
 
 
-@override_settings(**FEATURES, FATWA_AI_GATEWAY_ENABLED=True)
-class TagCandidateTests(LibraryFixture, TransactionTestCase):
+class TagFixture(LibraryFixture):
     def setUp(self):
         super().setUp()
         citation = override_settings(
@@ -135,6 +134,9 @@ class TagCandidateTests(LibraryFixture, TransactionTestCase):
             )
         )
 
+
+@override_settings(**FEATURES, FATWA_AI_GATEWAY_ENABLED=True)
+class TagCandidateTests(TagFixture, TransactionTestCase):
     def test_exact_unreviewed_tags_never_change_human_records(self):
         before = self.snapshot()
         with patch("socket.socket.connect", side_effect=AssertionError("network forbidden")):

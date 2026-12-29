@@ -15,6 +15,12 @@ from apps.team_workspace.urls import urlpatterns as team_patterns
 from apps.timed_citations import views as timed_citations
 
 
+def tag_workspace(request):
+    from apps.ai_gateway.tag_http import workspace
+
+    return workspace(request)
+
+
 def privacy_workspace(request):
     # Keep the optional editor lazy while its explicit feature remains closed.
     from django.conf import settings
@@ -46,6 +52,7 @@ urlpatterns = [
     path("", include("apps.public_teaching.urls")),
     path("casework/precise-citations/", include("apps.precise_citations.urls")),
     path("casework/ai-citations/", include("apps.ai_gateway.urls")),
+    path("casework/staff/ai-tags/", tag_workspace),
     path("", include("apps.public_answer_media.urls")),
     path("casework/staff/library/<uuid:version_id>/file/", library_editor.file, name="library_staff_file"),
     path("casework/staff/library/<uuid:version_id>/download/", library_editor.file, {"download": True}, name="library_staff_download"),

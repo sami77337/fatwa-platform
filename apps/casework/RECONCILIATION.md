@@ -111,3 +111,21 @@ python infra/dev/with_casework_postgres.py --pg-bin /path/to/postgresql/17/bin -
 No browser changes or browser acceptance is claimed. No real provider credentials,
 production identity, actual sends, main merge or deployment.
 **NOT_DEPLOYED / GATES_HOLD / ACCEPTANCE_HOLD.**
+
+### Nested current-provider receipt commit guard
+
+A signed event can be valid at the queue's inner savepoint while the outer
+case transaction still has identity/source checks to perform. The case receipt
+adapter now retains the enclosing answer and privacy projections, repeats the
+current signature/key check **after** those callbacks, and checks the retained
+source bytes/pins and final live event deadline before committing. A live
+key-status reader requires a separately supplied pure identity generation
+(`projection_epoch`) so its own callback cannot silently outlive the case
+approver's grant; the historical static-key synthetic fixtures remain
+compatible. The event clock check alone never substitutes for signature or
+key-status verification. Expiration, key revocation, or identity generation
+change rolls back the new receipt, envelope, intent state and audit together;
+the original immutable attempt remains available to reconcile with subsequent
+currently valid signed evidence. Exact valid replay remains non-duplicating.
+No provider account query, real send, retry, signature generation, schema change,
+or production gate is added.

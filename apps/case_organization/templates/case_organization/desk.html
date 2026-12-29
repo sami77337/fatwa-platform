@@ -5,6 +5,15 @@
 <p>القضية <bdi>{{ organization.public_ref }}</bdi> · نسخة التنظيم {{ organization.metadata_version }} · نسخة الوقائع {{ organization.evidence_version }}</p>
 <p>الوسوم وأنواع السؤال تصف هذه القضية فقط. لا تقرر حكمًا شرعيًا ولا تنتقل إلى قضايا أخرى للسائل. الملاحظات داخلية ولا تدخل جواب السائل أو النسخة العامة.</p>
 <form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="open"><input type="hidden" name="case_ref" value="{{ organization.public_ref }}"><button>العودة إلى القضية</button></form>
+{% if ai_tags %}
+<form method="post" action="/casework/staff/ai-tags/">
+{% csrf_token %}<input type="hidden" name="action" value="prepare"><input type="hidden" name="case_ref" value="{{ organization.public_ref }}">
+<input type="hidden" name="revision" value="{{ organization.revision }}"><input type="hidden" name="evidence_version" value="{{ organization.evidence_version }}">
+<p>اقتراح وسوم تجريبية غير معتمدة من نطاق صريح من السؤال الأصلي (مواضع الأحرف تبدأ من الصفر؛ النهاية غير مشمولة).</p>
+<label for="tag-start">بداية النطاق</label><input id="tag-start" type="number" name="start" min="0" required>
+<label for="tag-end">نهاية النطاق</label><input id="tag-end" type="number" name="end" min="1" required>
+<button>معاينة نطاق الاقتراح</button></form>
+{% endif %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if attempted %}<section aria-label="المحاولة غير المحفوظة"><h2>محاولتك غير المحفوظة</h2><pre>{{ attempted.tags }}</pre><pre>{{ attempted.note }}</pre>
 <div id="attempted-question-types"><h3>أنواع السؤال في المحاولة</h3>

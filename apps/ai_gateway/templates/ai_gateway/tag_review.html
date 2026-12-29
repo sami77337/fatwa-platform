@@ -1,0 +1,27 @@
+{% extends "casework/base.html" %}
+{% block title %}اقتراح وسوم تجريبية{% endblock %}
+{% block content %}
+<h1>اقتراح وسوم تجريبية</h1>
+<p>اقتراح من قائمة اختبار اصطناعية مستقلة، وليست قائمة معتمدة للإنتاج. لا يحفظ وسمًا ولا يقرر حكمًا شرعيًا.</p>
+{% if prepared %}
+<section data-tag-state="PREPARED">
+<h2>تأكيد النطاق من السؤال الأصلي</h2>
+<p>الأحرف {{ prepared.source.start }} إلى {{ prepared.source.end }} (النهاية غير مشمولة).</p>
+<pre>{{ prepared.text }}</pre>
+<p>نسخة قائمة الاختبار {{ prepared.catalogue_version }}.</p>
+<form action="/casework/staff/ai-tags/" method="post">{% csrf_token %}
+<input type="hidden" name="action" value="suggest"><input type="hidden" name="state" value="{{ state }}">
+<button>تأكيد النطاق وطلب الاقتراح التجريبي</button></form>
+</section>
+{% elif result %}
+<section data-tag-state="UNREVIEWED">
+<h2>الاقتراحات غير المعتمدة</h2>
+{% if result.status == "CANDIDATES" %}
+<ul>{% for row in rows %}<li>{{ row.label }} ({{ row.start }}–{{ row.end }}): <bdi>{{ row.text }}</bdi></li>{% endfor %}</ul>
+{% elif result.status == "ABSTAINED" %}<p>لم يقترح الموفر أي وسم؛ وليس ذلك حكمًا على ملاءمة الوسوم.</p>
+{% else %}<p>تعذر تقديم اقتراح مطابق؛ لم تتغير القضية.</p>{% endif %}
+<p>هذه المقترحات مؤقتة. لا تعتمد أو تحرر أو تحفظ من هنا.</p>
+</section>
+{% endif %}
+<form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="organization_open"><input type="hidden" name="case_ref" value="{{ case_ref }}"><button>العودة إلى التنظيم اليدوي</button></form>
+{% endblock %}

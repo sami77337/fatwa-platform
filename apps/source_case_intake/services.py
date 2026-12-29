@@ -14,6 +14,8 @@ from apps.case_attachments import services as attachments
 from apps.case_attachments.storage_bindings import binding_locks, raw_for_owner
 from apps.casework import services as cases
 from apps.casework.models import CaseEvidence
+from apps.data_privacy import integration as privacy
+from apps.data_privacy.services import PrivacyDenied
 from apps.delivery_queue.services import synthetic_queue_atomic
 from apps.mufti_review.identity import IdentityUnavailable, resolve_identity
 from apps.platform_recovery.integration import mutation_service
@@ -220,13 +222,25 @@ def _reviewer(provider, subject_id):
 
 
 @mutation_service
+@privacy.projected
 def review_queue(*, subject_id, provider, synthetic_fixtures_only=False):
     _guard(synthetic_fixtures_only)
-    _reviewer(provider, subject_id)
+    actor = _reviewer(provider, subject_id)
     rows = SourceReceipt.objects.filter(
         reviewticket__isnull=False, evidencebinding__isnull=True
     ).order_by("received_at", "id")[:100]
-    return [{**_result(row), **_origin(row)} for row in rows]
+    visible = []
+    for row in rows:
+        try:
+            # Match the native source desk: review scope is not current
+            # READ/SEARCH or permission to expose an individually suppressed
+            # original. Keep admitted source pins through the entire projection.
+            privacy.staff("SOURCE_RECEIPT", row.pk, actor=actor, provider=provider, action="SEARCH")
+            privacy.staff("SOURCE_RECEIPT", row.pk, actor=actor, provider=provider)
+        except PrivacyDenied:
+            continue
+        visible.append({**_result(row), **_origin(row)})
+    return visible
 
 
 @mutation_service

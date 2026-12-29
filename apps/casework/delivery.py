@@ -17,6 +17,7 @@ from apps.delivery_queue import approval_adapter as adapter
 from apps.delivery_queue import services as queue
 from apps.delivery_queue.signed_provider_receipts import (
     Ed25519ProviderEventVerifier,
+    _utc as _provider_event_utc,
     audit_provider_reported_delivery,
     record_signed_provider_event,
 )
@@ -328,6 +329,48 @@ def resolve_case_delivery_text(
         return segment
 
 
+@contextmanager
+def _provider_event_commit_boundary(event, verifier, provider, ack, *, final_check=None):
+    """Keep signed provider evidence fresh through the enclosing case commit.
+
+    The queue's last verification is inside a nested transaction. Case evidence,
+    identity and citation callbacks run afterwards. Retain their final pins,
+    reverify the *live* signed event after those callbacks, then check all pure
+    source pins and the event clock before the outer owned transaction commits.
+    """
+    if ack is not True:
+        raise cases.CaseConflict("synthetic_ack_required")
+    if not isinstance(verifier, Ed25519ProviderEventVerifier):
+        raise queue.QueueConflict("trusted_provider_receipt_context_required")
+    with queue.synthetic_queue_atomic():
+        # A live key-status reader is itself a callback and may span an identity
+        # change. Require the established pure identity generation contract in
+        # that dynamic case. Legacy fixture verifiers with static keys remain
+        # supported without adding a new directory requirement.
+        from apps.answer_media.editor_boundary import identity_snapshot
+
+        identity_pin = identity_snapshot(provider) if verifier._key_status is not None else None
+        with (
+            privacy.projection(atomic=False) as privacy_pin,
+            cases._answer_use_boundary() as answer_pin,
+        ):
+            yield
+        if verifier(event) is not True:
+            raise queue.QueueConflict("provider_receipt_unverified")
+        answer_pin.verify_bytes()
+        answer_pin.final_pins()
+        privacy_pin.final_pins()
+        if identity_pin is not None and identity_snapshot(provider) != identity_pin:
+            raise cases.CaseConflict("case_approver_identity_changed")
+        # Clock-only pin, not a replacement for the live signature/key check.
+        if final_check is not None:
+            final_check()
+        if not verifier._valid_window(
+            _provider_event_utc(event.issued_at), _provider_event_utc(event.expires_at), None
+        ):
+            raise queue.QueueConflict("provider_receipt_unverified")
+
+
 @mutation_service
 def record_case_provider_event(
     *,
@@ -340,17 +383,18 @@ def record_case_provider_event(
     synthetic_fixtures_only=False,
 ):
     """Attach an offline signed provider event only to the current bound decision."""
-    with _staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (
-        case,
-        identity,
-    ):
-        decision, binding, _ = _bound(case)
-        _approver(decision, identity, provider)
-        if getattr(event, "plan_fingerprint", None) != binding.approval.plan_fingerprint:
-            raise cases.CaseConflict("case_provider_plan_mismatch")
-        result = record_signed_provider_event(lease=lease, event=event, verifier=verifier)
-        _evidence_reader(case, decision, provider, subject_id)(case.public_ref)
-        return result
+    with _provider_event_commit_boundary(event, verifier, provider, synthetic_fixtures_only):
+        with _staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (
+            case,
+            identity,
+        ):
+            decision, binding, _ = _bound(case)
+            _approver(decision, identity, provider)
+            if getattr(event, "plan_fingerprint", None) != binding.approval.plan_fingerprint:
+                raise cases.CaseConflict("case_provider_plan_mismatch")
+            result = record_signed_provider_event(lease=lease, event=event, verifier=verifier)
+            _evidence_reader(case, decision, provider, subject_id)(case.public_ref)
+            return result
 
 
 def _requester_delivery_locked(case, verifier):

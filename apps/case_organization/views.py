@@ -2,6 +2,7 @@
 
 import uuid
 
+from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
 from django.db import DatabaseError
 from django.shortcuts import render
@@ -49,6 +50,10 @@ def _page(request, common, *, status=200, error="", attempted=None):
             "case_organization/desk.html",
             {
                 "organization": result,
+                "ai_tags": all(getattr(settings, key, False) is True for key in (
+                    "FATWA_AI_GATEWAY_ENABLED", "FATWA_AI_TAG_CANDIDATES_ENABLED",
+                    "FATWA_AI_TAG_HTTP_ENABLED",
+                )),
                 "error": error,
                 "attempted": attempted,
                 "command_id": str(uuid.uuid4()),

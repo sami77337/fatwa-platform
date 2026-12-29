@@ -17,11 +17,13 @@ from apps.delivery_planner.planner import Capabilities
 from apps.delivery_queue import services as queue
 from apps.delivery_queue.models import (
     ApprovalClaim,
+    DeliveryAuditEvent,
     DeliveryAttempt,
     DeliveryIntent,
     ProviderReceipt,
     ProviderSignatureEvidence,
 )
+from apps.delivery_queue.signed_provider_receipts import Ed25519ProviderEventVerifier
 from tests.casework.delivery_fixtures import CaseDeliveryFixture
 
 from . import services as composite
@@ -146,6 +148,39 @@ class CompositeTests(CaseDeliveryFixture, TransactionTestCase):
         self.assertEqual(DeliveryAttempt.objects.count(), 3)
         self.assertEqual(self.stage(receipt=receipt)["status"], "ALREADY_RECORDED")
         self.assertIsNone(self.reserve())
+
+    def test_composite_receipt_revoked_during_current_case_read_rolls_back(self):
+        self.approve()
+        self.stage()
+        lease = self.reserve()
+        part = self.resolve(lease)
+        event = self.simulator.event(lease=lease, part=part, reported="DELIVERED")
+        before = list(DeliveryAuditEvent.objects.values())
+        revoked = set()
+        self.directory.projection_epoch = lambda: repr((
+            self.directory.epoch, self.directory.role, sorted(self.directory.refs),
+        ))
+        self.channel_verifier = Ed25519ProviderEventVerifier(
+            issuer=event.issuer, audience=event.audience, provider=event.provider,
+            trusted_public_keys={event.key_id: self.simulator._key.public_key().public_bytes_raw()},
+            is_key_revoked=lambda key: key in revoked,
+        )
+        resolve = self.directory.resolve
+
+        def revoke(subject):
+            if ProviderReceipt.objects.filter(pk=event.receipt_reference).exists():
+                revoked.add(event.key_id)
+            return resolve(subject)
+
+        with patch.object(self.directory, "resolve", side_effect=revoke):
+            with self.assertRaisesRegex(queue.QueueConflict, "provider_receipt_unverified"):
+                self.record(lease, event)
+        self.assertIn(event.key_id, revoked)
+        self.assertEqual(ProviderReceipt.objects.count(), 0)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 0)
+        self.assertEqual(before, list(DeliveryAuditEvent.objects.values()))
+        self.assertEqual(DeliveryIntent.objects.get(pk=lease.intent_key).state, "LEASED")
+        queue.verify_audit_chain()
 
     def test_capability_kind_mime_size_text_and_receipt_gaps_block_entire_staging(self):
         self.approve()
