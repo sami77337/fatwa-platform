@@ -128,8 +128,8 @@ def detail(request, publication_id):
     if fatwa_references.optional_grant(publication_id) is not None:
         with fatwa_references.projection(publication_id=publication_id) as result:
             return _detail(request, publication_id, chosen, **result)
-    edition = services.read(str(publication_id))
-    return _detail(request, publication_id, chosen, edition=edition)
+    with services.read_response_projection(str(publication_id)) as edition:
+        return _detail(request, publication_id, chosen, edition=edition)
 
 
 def _detail(request, publication_id, chosen, *, edition, fatwa_reference=""):
@@ -162,12 +162,12 @@ def by_reference(request):
 @safe_read
 def source(request, publication_id, position):
     chosen = _filters(request)
-    result = services.read_reference(str(publication_id), position)
-    result.update(_navigation(chosen))
-    result["publication_url"] = (
-        reverse("library_preview:detail", args=[publication_id]) + "?" + _query(chosen)
-    )
-    return render(request, "library_preview/source.html", result)
+    with services.reference_response_projection(str(publication_id), position) as result:
+        result.update(_navigation(chosen))
+        result["publication_url"] = (
+            reverse("library_preview:detail", args=[publication_id]) + "?" + _query(chosen)
+        )
+        return render(request, "library_preview/source.html", result)
 
 
 @safe_read

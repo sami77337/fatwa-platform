@@ -1,9 +1,10 @@
 """Native owned PostgreSQL immutable archive and current-access boundary evidence."""
 from dataclasses import replace
 from hashlib import sha256
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 import uuid
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.test import TransactionTestCase, override_settings
 
@@ -187,6 +188,54 @@ class ArchiveTests(TransactionTestCase):
             self.read()
         self.authority.denied.clear()
         self.assertEqual(self.read()["preview"]["status"],"REVIEW_REQUIRED")
+
+    def test_read_rejects_store_configuration_disabled_by_final_epoch_callback(self):
+        self.stage()
+        verify = services._verify
+        epoch = self.authority.projection_epoch
+        verifications = 0
+
+        def armed_verify(*args, **kwargs):
+            nonlocal verifications
+            verify(*args, **kwargs)
+            verifications += 1
+
+        def disabling_epoch():
+            value = epoch()
+            if verifications == 2:
+                settings.FATWA_WRITTEN_ARCHIVE_STORE_ENABLED = False
+            return value  # stale epoch from the authority no longer configured
+
+        with override_settings(FATWA_WRITTEN_ARCHIVE_STORE_ENABLED=True), \
+                patch.object(services, "_verify", side_effect=armed_verify), \
+                patch.object(self.authority, "projection_epoch", side_effect=disabling_epoch):
+            with self.assertRaises(cases.CaseConflict):
+                self.read()
+        self.assertEqual(verifications, 2)
+        self.assertEqual(self.read()["receipt"]["status"], "REVIEW_REQUIRED")
+
+    def test_stage_rejects_scanner_replaced_by_last_receipt_spec_callback(self):
+        original_scanner = self.scanner
+        callbacks_after_insert = 0
+
+        def replacing_spec():
+            nonlocal callbacks_after_insert
+            if ArchiveBatch.objects.exists():
+                callbacks_after_insert += 1
+                # During the final receipt check: guard, two spec checks, then
+                # another guard and two spec checks. Revoke at the last callback.
+                if callbacks_after_insert == 6:
+                    settings.FATWA_UPLOAD_SCANNER = None
+            return original_scanner.current
+
+        with override_settings(FATWA_UPLOAD_SCANNER=original_scanner), \
+                patch.object(type(original_scanner), "spec", new_callable=PropertyMock,
+                             side_effect=replacing_spec):
+            with self.assertRaises(cases.CaseConflict):
+                self.stage()
+        self.assertEqual(callbacks_after_insert, 6)
+        self.assertEqual(self.counts(), (0, 0))
+        self.assertEqual(self.stage()["status"], "REVIEW_REQUIRED")
 
     def _plan_pins(self, source_row_id="000001"):
         staged = self.stage()

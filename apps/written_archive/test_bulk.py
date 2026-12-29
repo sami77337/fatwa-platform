@@ -145,3 +145,67 @@ class BulkArchiveTests(TransactionTestCase):
         self.assertTrue(advanced)
         self.assertFalse(ArchiveBatch.objects.exists())
         self.assertFalse(ArchiveRecord.objects.exists())
+
+    def test_first_scan_expiring_during_last_second_scanner_pin_rolls_back_all(self):
+        """A later receipt's scanner spec callback cannot outlive the first receipt."""
+        from hashlib import sha256
+        from unittest.mock import PropertyMock
+        from tools.written_fatwa_preview import native_preflight
+
+        first, second = (sha256(raw).hexdigest() for raw in self.bundle.parts)
+        clock = 0.0
+        in_check = False
+        delay_due = False
+        final_second_passes = 0
+        advanced = False
+        original_scan = services._scan
+        original_check = services._check_receipt
+        original_pins = native_preflight.Receipt.pins
+
+        def scan(raw, scope):
+            nonlocal clock
+            result = original_scan(raw, scope)
+            if sha256(raw).hexdigest() == first:
+                clock = 1.0  # first deadline=20, second deadline=21
+            return result
+
+        def check(receipt):
+            nonlocal in_check
+            in_check = True
+            try:
+                return original_check(receipt)
+            finally:
+                in_check = False
+
+        def pins(receipt):
+            nonlocal delay_due, final_second_passes
+            if (not in_check and receipt.files[0][0] == second
+                    and ArchiveBatch.objects.count() == 2):
+                final_second_passes += 1
+                if final_second_passes == 2:
+                    # Last whole-set pin pass, after the first receipt just
+                    # passed; the subsequent scanner callback advances time.
+                    delay_due = True
+            try:
+                return original_pins(receipt)
+            finally:
+                delay_due = False
+
+        def spec():
+            nonlocal clock, advanced
+            if delay_due:
+                clock = 20.5
+                advanced = True
+            return self.scanner.current
+
+        with (patch.object(native_preflight, "monotonic", side_effect=lambda: clock),
+              patch.object(services, "_scan", side_effect=scan),
+              patch.object(services, "_check_receipt", side_effect=check),
+              patch.object(native_preflight.Receipt, "pins", pins),
+              patch.object(type(self.scanner), "spec", new_callable=PropertyMock,
+                           side_effect=spec)):
+            with self.assertRaises(cases.CaseConflict):
+                self.stage()
+        self.assertTrue(advanced)
+        self.assertFalse(ArchiveBatch.objects.exists())
+        self.assertFalse(ArchiveRecord.objects.exists())

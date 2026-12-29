@@ -70,6 +70,7 @@ LABELS = [
     "apps.canonical_search.test_recovery",
     "apps.canonical_search.test_recordings",
     "apps.canonical_search.test_matches",
+    "apps.canonical_search.test_research_selection",
     "apps.canonical_search.test_match_http",
     "apps.canonical_search.test_match_recovery",
     "apps.canonical_search.test_semantic_candidates",

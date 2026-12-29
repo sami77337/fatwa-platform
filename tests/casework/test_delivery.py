@@ -443,6 +443,96 @@ class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
         self.assertEqual(CaseDelivery.objects.count(), 1)
         self.assertEqual(ApprovalClaim.objects.count(), 1)
 
+    def test_guard_probe_cleanup_waits_for_real_backend_exit_but_never_drops_active_database(self):
+        from time import sleep
+        from uuid import uuid4
+
+        import psycopg
+        from psycopg import sql
+
+        from apps.intake_workflow import guards
+        from tests.casework.forward_migration_probe import (
+            maintenance_drop_budget,
+            read_database_identity,
+            wait_for_probe_database_idle,
+        )
+
+        parent = guards.require_owned_database(synthetic_fixtures_only=True)
+        identity = read_database_identity()
+        self.assertEqual((identity["database"], identity["oid"]), (parent.database_name, parent.database_oid))
+        name = "wave7_synthetic_probe_" + uuid4().hex[:12]
+
+        def probe_identity(cursor):
+            cursor.execute(
+                "SELECT oid::bigint, pg_get_userbyid(datdba) FROM pg_database WHERE datname=%s",
+                [name],
+            )
+            return cursor.fetchone()
+
+        child = None
+        with connection.cursor() as cursor:
+            self.assertIsNone(probe_identity(cursor))
+            cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+            created = probe_identity(cursor)
+        self.assertIsNotNone(created)
+        oid, owner = created
+        self.assertEqual(owner, identity["role"])
+        self.assertNotEqual(oid, parent.database_oid)
+        try:
+            # Actual native backend, with no writes or fixture data in the child.
+            child = psycopg.connect(
+                dbname=name, user=identity["role"], host=identity["client_host"],
+                port=identity["client_port"], connect_timeout=3, autocommit=True,
+            )
+            with child.cursor() as child_cursor:
+                child_cursor.execute("SELECT current_database()")
+                self.assertEqual(child_cursor.fetchone()[0], name)
+            with connection.cursor() as cursor:
+                for wrong in ((oid + 1, owner), (oid, "unexpected-owner")):
+                    with self.assertRaisesRegex(AssertionError, "historical_probe_database_identity_changed"):
+                        wait_for_probe_database_idle(cursor, name=name, expected=wrong, timeout=0)
+                # Exercise the real positive deadline with the backend held
+                # throughout, not only the immediate timeout branch.
+                with patch("tests.casework.forward_migration_probe.sleep", wraps=sleep) as poll_sleep:
+                    with self.assertRaisesRegex(AssertionError, "historical_probe_database_not_idle"):
+                        wait_for_probe_database_idle(cursor, name=name, expected=created, timeout=0.15)
+                self.assertGreater(poll_sleep.call_count, 0)
+                # Active session was neither cancelled nor force-dropped.
+                self.assertEqual(probe_identity(cursor), created)
+                with child.cursor() as child_cursor:
+                    child_cursor.execute("SELECT 1")
+                    self.assertEqual(child_cursor.fetchone()[0], 1)
+
+                natural_exit = Event()
+
+                def release_backend_then_poll(delay):
+                    if not natural_exit.is_set():
+                        child.close()
+                        natural_exit.set()
+                    sleep(delay)
+
+                # The first real activity read observes the open backend. The
+                # connection exits only when the bounded poll releases it, so
+                # the old one-shot cleanup assertion deterministically fails.
+                with patch("tests.casework.forward_migration_probe.sleep", side_effect=release_backend_then_poll):
+                    wait_for_probe_database_idle(cursor, name=name, expected=created)
+                self.assertTrue(natural_exit.is_set())
+                cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datid=%s", [oid])
+                self.assertEqual(cursor.fetchone()[0], 0)
+        finally:
+            if child is not None:
+                child.close()
+            self.assertEqual(guards.require_owned_database(synthetic_fixtures_only=True), parent)
+            self.assertEqual(read_database_identity(), identity)
+            with connection.cursor() as cursor:
+                self.assertEqual(probe_identity(cursor), created)
+                # Only the just-created DB, no FORCE; PostgreSQL refuses to
+                # drop a live backend even if the regression fails.
+                with maintenance_drop_budget(cursor):
+                    cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+                self.assertIsNone(probe_identity(cursor))
+
+
     def test_guard_migration_preserves_populated_bindings_and_signed_evidence(self):
         import json
         import os
@@ -456,7 +546,9 @@ class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
         from psycopg import sql
 
         from apps.intake_workflow import guards
-        from tests.casework.forward_migration_probe import maintenance_drop_budget, read_database_identity
+        from tests.casework.forward_migration_probe import (
+            maintenance_drop_budget, read_database_identity, wait_for_probe_database_idle,
+        )
 
         self.approve()
         self.stage()
@@ -530,9 +622,10 @@ class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
             self.assertEqual(guards.require_owned_database(synthetic_fixtures_only=True), parent)
             self.assertEqual(read_database_identity(), identity)
             with connection.cursor() as cursor:
+                wait_for_probe_database_idle(cursor, name=name, expected=created)
+                self.assertEqual(guards.require_owned_database(synthetic_fixtures_only=True), parent)
+                self.assertEqual(read_database_identity(), identity)
                 self.assertEqual(probe_identity(cursor), created)
-                cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datid=%s", [oid])
-                self.assertEqual(cursor.fetchone()[0], 0)
                 # Do not cancel sessions or use FORCE. Refuse on identity drift.
                 with maintenance_drop_budget(cursor):
                     cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))

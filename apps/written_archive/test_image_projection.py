@@ -159,6 +159,10 @@ class ArchiveImageProjectionTests(TransactionTestCase):
         registered = []
         actual = services._retain_response
         def capture(scope, receipt):
+            # Intentionally simulate the captured session-enabled mode only
+            # for this closure unit test; the real MFA HTTP tests exercise
+            # actual RequestDirectory binding and response middleware.
+            scope.session_required = True
             with patch.object(services.sessions, "enabled", return_value=True), \
                  patch.object(services.sessions, "retain_final_guard",
                               side_effect=lambda guard, **kw: registered.append(guard)):
@@ -167,7 +171,8 @@ class ArchiveImageProjectionTests(TransactionTestCase):
         with patch.object(services, "_retain_response", side_effect=capture):
             self.project()
         self.assertEqual(len(registered), 1)
-        registered[0]()
-        self.authority.denied = True
-        with self.assertRaises(cases.CaseConflict):
+        with patch.object(services.sessions, "enabled", return_value=True):
             registered[0]()
+            self.authority.denied = True
+            with self.assertRaises(cases.CaseConflict):
+                registered[0]()

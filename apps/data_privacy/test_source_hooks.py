@@ -1,8 +1,9 @@
 """Existing source originals, public fatwas and citation metadata retain privacy."""
 
+import json
 from unittest.mock import patch
 
-from django.test import TransactionTestCase, override_settings
+from django.test import Client, TransactionTestCase, override_settings
 
 from apps.case_citations import services as citations
 from apps.casework import services as cases
@@ -13,10 +14,10 @@ from apps.library_preview.tests import ENABLED as PREVIEW_FEATURES
 from apps.library_preview.tests import PreviewFixture
 from apps.source_case_intake import desk_services
 from apps.source_case_intake import http_tests as intake_http
-from apps.source_case_intake import services as intake
+from apps.source_case_intake import services as intake, simulators
 from apps.source_rights import services as rights
 from apps.source_rights.tests import Authority as RightsAuthority
-from tests.casework.test_http import post
+from tests.casework.test_http import Directory, post
 
 from . import services
 from .catalog import locate
@@ -180,3 +181,113 @@ class SourceIntakePrivacyTests(PrivacyFixture, TransactionTestCase):
         self.assertEqual(
             response.content, intake.staff_raw(receipt_id=self.held["receipt_id"], **self.common)
         )
+
+
+@override_settings(
+    **{
+        **intake_http.DESK_SETTINGS,
+        "ROOT_URLCONF": "apps.requester_portal.urls",
+        "FATWA_REQUESTER_PORTAL_ENABLED": True,
+    }
+)
+class RequesterSourceHistoryPrivacyTests(PrivacyFixture, TransactionTestCase):
+    """The canonical token authorizes the case, not every copied source reply."""
+
+    REPLY = "SOURCE-RECEIPT PRIVATE SYNTHETIC REPLY"
+    DIRECT = "DIRECT SYNTHETIC REQUESTER REPLY"
+
+    def setUp(self):
+        with override_settings(FATWA_DATA_PRIVACY_ENABLED=False):
+            self.receipt = intake_http.receive(simulators.telegram())
+            raw = json.loads(simulators.telegram(2, parent=1))
+            raw["message"]["text"] = self.REPLY
+            self.reply = intake.ingest(
+                raw=simulators.raw(raw),
+                context=simulators.context("telegram"),
+                token=self.receipt["token"],
+                synthetic_fixtures_only=True,
+            )
+            self.assertEqual(self.reply["status"], "FOLLOWUP")
+            cases.add_followup(
+                token=self.receipt["token"],
+                text=self.DIRECT,
+                expected_revision=2,
+                synthetic_fixtures_only=True,
+            )
+        self.directory = Directory()
+        self.directory.projection_epoch = lambda: repr(self.directory.current)
+        self.directory.grant(self.receipt["public_ref"])
+        self.authority = Authority()
+        configured = override_settings(
+            FATWA_DATA_PRIVACY_ENABLED=True,
+            FATWA_DATA_PRIVACY_AUTHORITY=self.authority,
+            FATWA_CASEWORK_IDENTITY_PROVIDER=self.directory,
+        )
+        configured.enable()
+        self.addCleanup(configured.disable)
+        self.target = locate("CASE", self.receipt["case_id"])
+        self.original = locate("SOURCE_RECEIPT", self.receipt["receipt_id"])
+        self.reply_target = locate("SOURCE_RECEIPT", self.reply["receipt_id"])
+        self.requester = services.requester_principal(
+            cases.Case.objects.get(pk=self.receipt["case_id"]),
+            cases._digest(self.receipt["token"]),
+        )
+        for target in (self.target, self.original, self.reply_target):
+            self.classify(target)
+        for target in (self.target, self.original):
+            self.allow(target, "CONFIDENTIAL", "READ", principal=self.requester)
+        # Exact staff READ and exact requester SEARCH are not requester READ.
+        self.allow(self.reply_target, "CONFIDENTIAL", "READ")
+        self.allow(self.reply_target, "CONFIDENTIAL", "SEARCH", principal=self.requester)
+        self.client = Client(
+            enforce_csrf_checks=True, REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1"
+        )
+
+    def snapshot(self):
+        from apps.requester_access_review.services import requester_snapshot
+
+        return requester_snapshot(
+            self.receipt["token"], synthetic_fixtures_only=True
+        )["requester_history"]
+
+    def grant_reply_read(self):
+        return self.allow(
+            self.reply_target, "CONFIDENTIAL", "READ", principal=self.requester
+        )
+
+    def test_exact_source_read_controls_copied_followup_in_native_snapshot(self):
+        denied = self.snapshot()
+        self.assertEqual([entry["kind"] for entry in denied], ["question", "followup"])
+        self.assertNotIn(self.REPLY, repr(denied))
+        self.assertEqual(denied[-1]["text"], self.DIRECT)
+        self.assertEqual([entry["evidence_version"] for entry in denied], [1, 3])
+        self.assertNotIn(self.reply_target.identifier, repr(denied))
+
+        key = self.grant_reply_read()
+        visible = self.snapshot()
+        self.assertEqual([entry["kind"] for entry in visible], ["question", "followup", "followup"])
+        self.assertEqual([entry["text"] for entry in visible[1:]], [self.REPLY, self.DIRECT])
+
+        del self.authority.grants[key]
+        self.assertEqual(self.snapshot(), denied)
+
+    def test_requester_http_hides_and_restores_only_the_bound_source_reply(self):
+        path = "/casework/status/"
+        response = post(
+            self.client, path, {"action": "unlock", "token": self.receipt["token"]},
+            self.client.get(path),
+        )
+        self.assertEqual(response.status_code, 303)
+        denied = self.client.get(path)
+        self.assertContains(denied, self.DIRECT)
+        self.assertNotContains(denied, self.REPLY)
+        self.assertContains(denied, 'data-history-kind="followup"', count=1)
+        self.assertNotContains(denied, self.reply_target.identifier)
+        key = self.grant_reply_read()
+        visible = self.client.get(path)
+        self.assertContains(visible, self.REPLY)
+        self.assertContains(visible, 'data-history-kind="followup"', count=2)
+        del self.authority.grants[key]
+        denied = self.client.get(path)
+        self.assertContains(denied, self.DIRECT)
+        self.assertNotContains(denied, self.REPLY)

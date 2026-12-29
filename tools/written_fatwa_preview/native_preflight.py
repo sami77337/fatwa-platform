@@ -44,6 +44,13 @@ def _policy(policy):
         and 1<=policy.max_quarantined_files<=10000,"scan_policy_invalid")
 
 
+def require_current_deadlines(*receipts):
+    """Check all admitted receipt deadlines at one instant, without callbacks."""
+    now = monotonic()
+    _require(bool(receipts) and all(now < receipt.deadline for receipt in receipts),
+             "scan_snapshot_changed")
+
+
 @dataclass(frozen=True)
 class Receipt:
     scanner: FileScanner
@@ -60,6 +67,8 @@ class Receipt:
         for digest,size in self.files:
             _require(self.blocked(digest) is False,"blocked_or_unavailable")
         _require(monotonic()<self.deadline and _spec(self.scanner,self.allow_synthetic)==self.spec,"scan_snapshot_changed")
+        # The final scanner.spec callback itself can outlive the deadline.
+        require_current_deadlines(self)
 
     def check(self):
         self.guard()

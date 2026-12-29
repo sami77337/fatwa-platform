@@ -15,8 +15,8 @@ from .models import ArchiveBatch, ArchiveRecord
 
 
 class BulkScope(services.Scope):
-    def pins(self):
-        super().pins()
+    def configuration_pins(self):
+        super().configuration_pins()
         if getattr(settings, "FATWA_WRITTEN_ARCHIVE_BULK_ENABLED", False) is not True:
             services.deny()
 
@@ -87,6 +87,11 @@ def stage_partition(*, namespace, parts, lineage, provider, subject_id,
                 receipt.pins()
         except ArchiveError:
             services.deny()
+        scope.configuration_pins()
+        # The later receipt's scanner-spec or blocked-ledger callback may
+        # itself outlive an earlier receipt; one callback-free clock sample
+        # verifies the whole set after the final callback.
+        services._check_receipt_deadlines(*receipts)
 
     def check_all():
         for receipt in receipts:

@@ -55,11 +55,20 @@ class ImageScope(services.Scope):
         self.image_resource = None
         super().__init__(*args)
 
+    def configuration_pins(self):
+        super().configuration_pins()
+        if (
+            getattr(settings, "FATWA_WRITTEN_ARCHIVE_IMAGE_ENABLED", False) is not True
+            or getattr(settings, "FATWA_WRITTEN_ARCHIVE_IMAGE_AUTHORITY", None) is not self.image_policy[0]
+        ):
+            services.deny()
+
     def pins(self):
         super().pins()
         current = _policy()
         if current[0] is not self.image_policy[0] or current[1] != self.image_policy[1]:
             services.deny()
+        self.configuration_pins()
 
     def _image_grant(self, resource):
         try:

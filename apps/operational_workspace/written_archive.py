@@ -29,7 +29,7 @@ from apps.staff_sessions import integration as sessions
 from apps.upload_security import services as scan_services
 from apps.upload_security.contract import MAX_BYTES
 from tools.written_fatwa_preview.archive_word import ArchiveError
-from tools.written_fatwa_preview.native_preflight import prepare
+from tools.written_fatwa_preview.native_preflight import prepare, require_current_deadlines
 
 from . import access, identity
 
@@ -532,6 +532,7 @@ def workspace(request):
                 if _scanner_selected()!=selected:_fail()
                 receipt.pins()
                 scope.pins()
+                require_current_deadlines(receipt)
             except ArchiveError as exc:raise cases.CaseConflict("written_archive_scan_changed") from exc
         final()
         sessions.retain_final_guard(final,failure=cases.CaseConflict,code="written_archive_response_unavailable")

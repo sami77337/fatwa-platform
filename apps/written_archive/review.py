@@ -38,11 +38,20 @@ class ReviewScope(services.Scope):
         self.review_calls = []
         super().__init__(*args)
 
+    def configuration_pins(self):
+        super().configuration_pins()
+        if (
+            getattr(settings, "FATWA_WRITTEN_ARCHIVE_REVIEW_ENABLED", False) is not True
+            or getattr(settings, "FATWA_WRITTEN_ARCHIVE_REVIEW_AUTHORITY", None) is not self.review_policy[0]
+        ):
+            services.deny()
+
     def pins(self):
         super().pins()
         current = _policy()
         if current[0] is not self.review_policy[0] or current[1] != self.review_policy[1]:
             services.deny()
+        self.configuration_pins()
 
     def _review_grant(self, action, resource):
         try:
