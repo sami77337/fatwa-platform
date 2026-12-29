@@ -8,6 +8,7 @@ search, approximate fallback or anonymous staff identity is created.
 import os
 import re
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -166,7 +167,9 @@ def projection(*, reference=None, publication_id=None):
 
             check()
             edition = {
-                **result["publication"],
+                # Rendering adds navigation URLs to reference dictionaries.
+                # Never mutate the canonical publication projection's DTO.
+                **deepcopy(result["publication"]),
                 "history": preview._history(preview.policy(), source),
             }
             yield {"edition": edition, "fatwa_reference": grant.reference}

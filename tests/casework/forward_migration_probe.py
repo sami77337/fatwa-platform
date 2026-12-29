@@ -11,11 +11,12 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from dataclasses import asdict
+from time import monotonic, sleep
 from unittest import TestCase
 
 import django
 from django.core.management import call_command
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, connection, connections, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.recorder import MigrationRecorder
 
@@ -59,6 +60,34 @@ def read_database_identity():
         client_host=client_host, client_port=client_port,
         server_host=server_host, server_port=server_port,
     )
+
+
+
+def wait_for_probe_database_idle(cursor, *, name, expected, timeout=5.0):
+    """Require natural backend exit for the exact owned probe, never cancel or force.
+
+    A child process exiting does not synchronize PostgreSQL's backend exit or
+    stats visibility. Refresh the snapshot on each bounded attempt and pin BOTH
+    the database OID and owner every time, including the final zero count.
+    """
+    deadline = monotonic() + timeout
+    while True:
+        cursor.execute("SELECT pg_stat_clear_snapshot()")
+        cursor.execute(
+            "SELECT d.oid::bigint, pg_get_userbyid(d.datdba), "
+            "(SELECT count(*) FROM pg_stat_activity a WHERE a.datid=d.oid) "
+            "FROM pg_database d WHERE d.datname=%s",
+            [name],
+        )
+        observed = cursor.fetchone()
+        if observed is None or observed[:2] != expected:
+            raise AssertionError("historical_probe_database_identity_changed")
+        if observed[2] == 0:
+            return
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise AssertionError(f"historical_probe_database_not_idle: {observed[2]} backend(s)")
+        sleep(min(0.05, remaining))
 
 
 @contextmanager
@@ -396,13 +425,18 @@ def verify_current():
 
 if __name__ == "__main__":
     django.setup()
-    if sys.argv[1:] == ["--assert-empty"]:
-        assert_empty()
-    elif sys.argv[1:] == ["--forward-current"]:
-        forward_current()
-    elif sys.argv[1:] == ["--verify-current"]:
-        verify_current()
-    elif len(sys.argv) == 2:
-        verify_forward(sys.argv[1])
-    else:
-        raise RuntimeError("expected an enclosing test profile")
+    try:
+        if sys.argv[1:] == ["--assert-empty"]:
+            assert_empty()
+        elif sys.argv[1:] == ["--forward-current"]:
+            forward_current()
+        elif sys.argv[1:] == ["--verify-current"]:
+            verify_current()
+        elif len(sys.argv) == 2:
+            verify_forward(sys.argv[1])
+        else:
+            raise RuntimeError("expected an enclosing test profile")
+    finally:
+        # Explicitly release every child connection even on identity rejection.
+        # The parent still independently checks database identity and idleness.
+        connections.close_all()

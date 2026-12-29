@@ -8,6 +8,7 @@ canonical services validate their current approval and bindings under the case l
 import os
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 
 from django.conf import settings
 from django.db import connection, transaction
@@ -496,4 +497,43 @@ def read_reference(publication_id: str, position: int) -> dict:
             "publication_title": edition.title,
             "position": position,
             "source": display,
+        }
+
+
+@contextmanager
+def read_response_projection(publication_id: str):
+    """Keep the canonical text boundary open through ordinary HTML rendering."""
+    from apps.public_answer_media.public import publication_projection
+
+    selected = policy()
+    with publication_projection(publication_id, include_media=False) as result:
+        # Reject any mixed-policy history rather than collecting it under a
+        # replacement policy before the publication boundary catches the change.
+        _recheck(selected)
+        # View-specific source URLs must not mutate the canonical comparison DTO.
+        edition = deepcopy(result["publication"])
+        source = PublicationEdition.objects.get(pk=publication_id)
+        edition["history"] = _history(selected, source)
+        yield edition
+
+
+@contextmanager
+def reference_response_projection(publication_id: str, position: int):
+    """Exact independently permitted display reference, guarded through render."""
+    if type(position) is not int or not 1 <= position <= 12:
+        raise PreviewUnavailable()
+    from apps.public_answer_media.public import publication_projection
+
+    with publication_projection(publication_id, include_media=False) as result:
+        edition = result["publication"]
+        source = next(
+            (item for item in edition["references"] if item["position"] == position), None
+        )
+        if source is None:
+            raise PreviewUnavailable()
+        yield {
+            "publication_id": edition["id"],
+            "publication_title": edition["title"],
+            "position": position,
+            "source": {key: deepcopy(source[key]) for key in SOURCE_FIELDS},
         }

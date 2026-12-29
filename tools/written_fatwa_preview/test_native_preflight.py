@@ -96,3 +96,24 @@ class PreflightTests(unittest.TestCase):
         self.files["assets/A.png"]=out.getvalue();self.files["assets/B.png"]=out.getvalue()
         self.raw=package(self.m,self.files)
         with self.assertRaises(ArchiveError):self.run_preview()
+    def test_final_spec_callback_cannot_outlive_receipt_deadline(self):
+        from unittest.mock import PropertyMock
+        from . import native_preflight as preflight
+
+        _, receipt = self.run_preview()
+        receipt = replace(receipt, deadline=1.0)
+        clock = 0.0
+        calls = 0
+
+        def spec():
+            nonlocal calls, clock
+            calls += 1
+            if calls == 2:
+                clock = 1.0
+            return self.scanner.spec_value
+
+        with (patch.object(preflight, "monotonic", side_effect=lambda: clock),
+              patch.object(Scanner, "spec", new_callable=PropertyMock, side_effect=spec)):
+            with self.assertRaises(ArchiveError):
+                receipt.pins()
+        self.assertEqual(calls, 2)

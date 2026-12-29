@@ -24,7 +24,7 @@ from apps.platform_recovery.integration import mutation_service, require_admissi
 from apps.staff_sessions import integration as sessions
 from apps.upload_security.contract import MAX_BYTES
 from tools.written_fatwa_preview.archive_word import ArchiveError
-from tools.written_fatwa_preview.native_preflight import prepare
+from tools.written_fatwa_preview.native_preflight import prepare, require_current_deadlines
 
 from . import contract
 from .authority import ArchiveStoreAuthority
@@ -66,9 +66,12 @@ class Scope:
         self.directory = identity.configured(provider)
         # When the application has staff sessions, accept only an actual
         # request-bound operations provider; no raw identity fallback.
-        if sessions.enabled() and type(provider) is not identity.RequestDirectory:
+        self.session_required = sessions.enabled()
+        self.mfa_required = getattr(settings, "FATWA_STAFF_MFA_ENABLED", False) is True
+        self.scanner_selection = None
+        if self.session_required and type(provider) is not identity.RequestDirectory:
             deny()
-        if getattr(settings, "FATWA_STAFF_MFA_ENABLED", False) is True and not sessions.enabled():
+        if self.mfa_required and not self.session_required:
             deny()
         self.provider = provider
         self.epoch = identity.epoch(provider)
@@ -77,9 +80,30 @@ class Scope:
         self.deadline = self.actor.valid_until
         self.calls = []
         self.request_pins = request_pins
-        if request_pins is not None and (not sessions.enabled() or not callable(request_pins)):
+        if request_pins is not None and (not self.session_required or not callable(request_pins)):
             deny()
         self.pins()
+
+    def configuration_pins(self):
+        """Recheck actual configuration after callbacks without calling them again."""
+        require_admission()
+        if (
+            not enabled()
+            or getattr(settings, "FATWA_WRITTEN_ARCHIVE_STORE_AUTHORITY", None) is not self.policy[0]
+            or identity.configured(self.provider) is not self.directory
+            or sessions.enabled() != self.session_required
+            or (getattr(settings, "FATWA_STAFF_MFA_ENABLED", False) is True) != self.mfa_required
+            or self.deadline <= timezone.now()
+        ):
+            deny()
+        selected = self.scanner_selection
+        if selected is not None and (
+            getattr(settings, "FATWA_UPLOAD_SECURITY_ENABLED", False) is not True
+            or getattr(settings, "FATWA_UPLOAD_SCAN_POLICY", None) is not selected[1]
+            or getattr(settings, "FATWA_UPLOAD_SCANNER", None) is not selected[3]
+            or (getattr(settings, "FATWA_UPLOAD_SECURITY_ALLOW_SYNTHETIC", False) is True) != selected[5]
+        ):
+            deny()
 
     def pins(self):
         require_admission()
@@ -93,6 +117,9 @@ class Scope:
             or self.deadline <= timezone.now()
         ):
             deny()
+        # Even a callback returning the old epoch can change the configured
+        # authority, directory, session gate or scanner before it returns.
+        self.configuration_pins()
 
     def _grant(self, action, resource):
         try:
@@ -170,7 +197,12 @@ def _scan(raw, scope):
 def _retain_response(scope, receipt, *additional_receipts):
     # The native transport retains only pure revision/session/scanner pins,
     # after all grant callbacks and through the outer session middleware.
-    if not sessions.enabled():
+    # Direct native fixture callers also require current configuration at the
+    # return/commit boundary, after the last scan receipt callback.
+    receipts = (receipt, *additional_receipts)
+    scope.configuration_pins()
+    _check_receipt_deadlines(*receipts)
+    if not scope.session_required:
         return
 
     def final():
@@ -178,7 +210,6 @@ def _retain_response(scope, receipt, *additional_receipts):
             scope.pins()
             if _scanner_selected() != scope.scanner_selection:
                 deny()
-            receipts = (receipt, *additional_receipts)
             for selected_receipt in receipts:
                 selected_receipt.pins()
             if _scanner_selected() != scope.scanner_selection:
@@ -188,6 +219,8 @@ def _retain_response(scope, receipt, *additional_receipts):
             # last session check must not leave an earlier deadline unchecked.
             for selected_receipt in receipts:
                 selected_receipt.pins()
+            scope.configuration_pins()
+            _check_receipt_deadlines(*receipts)
         except ArchiveError:
             deny()
 
@@ -228,6 +261,13 @@ def _fingerprint():
         set(ArchiveBatch.objects.values_list("id", "digest")),
         set(ArchiveRecord.objects.values_list("id", "batch_id", "record_sha256")),
     )
+
+
+def _check_receipt_deadlines(*receipts):
+    try:
+        require_current_deadlines(*receipts)
+    except ArchiveError:
+        deny()
 
 
 def _check_receipt(receipt):

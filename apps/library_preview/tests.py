@@ -2,6 +2,7 @@
 
 import os
 import uuid
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from time import perf_counter
@@ -110,6 +111,122 @@ class PreviewTests(PreviewFixture, TransactionTestCase):
         ):
             self.assertNotIn(private, data)
         self.assertEqual(set(source["source"]), set(services.SOURCE_FIELDS))
+
+    def test_public_detail_and_source_refuse_policy_replacement_during_render(self):
+        from django.conf import settings
+
+        from . import views
+
+        original_render = views.render
+        replacement = replace(self.preview_policy, references=())
+        for url in (self.detail_url, self.source_url):
+            with self.subTest(url=url):
+                def render_then_revoke(*args, **kwargs):
+                    response = original_render(*args, **kwargs)
+                    settings.FATWA_LIBRARY_PREVIEW_POLICY = replacement
+                    return response
+
+                try:
+                    with patch.object(views, "render", side_effect=render_then_revoke):
+                        response = self.client.get(url)
+                    self.assertEqual(response.status_code, 404)
+                    self.assertEqual(response.content.decode(), "المعاينة غير متاحة")
+                    self.assertIn("no-store", response["Cache-Control"])
+                finally:
+                    settings.FATWA_LIBRARY_PREVIEW_POLICY = self.preview_policy
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_exact_ft_open_with_permitted_citation_and_relationship_metadata(self):
+        from apps.research_library.test_support import bind_identity_snapshot
+
+        from .fatwa_references import FatwaReferenceGrant, PublicFatwaReferences
+
+        bind_identity_snapshot(self.directory)
+        grant = FatwaReferenceGrant(
+            self.receipt["public_ref"], self.grant.publication_id, self.grant.content_sha256,
+            self.directory.provider_id, "publisher", "epoch-1",
+        )
+        policy = PublicFatwaReferences(
+            (grant,), timezone.now() + timedelta(minutes=15), True
+        )
+        with override_settings(
+            FATWA_REFERENCE_LOOKUP_ENABLED=True,
+            FATWA_PUBLIC_FATWA_REFERENCES=policy,
+            FATWA_CASEWORK_IDENTITY_PROVIDER=self.directory,
+        ):
+            for url in (
+                self.detail_url,
+                reverse("library_preview:by_reference") + "?ref=" + self.receipt["public_ref"],
+            ):
+                with self.subTest(url=url):
+                    response = self.client.get(url)
+                    self.assertEqual(response.status_code, 200, response.content)
+                    self.assertContains(response, self.receipt["public_ref"])
+                    self.assertContains(response, self.source_url)
+                    self.assertEqual(len(response.context["edition"]["references"]), 1)
+                    self.assertEqual(len(response.context["edition"]["relations"]["references"]), 1)
+                    for source in (
+                        response.context["edition"]["references"][0],
+                        response.context["edition"]["relations"]["references"][0],
+                    ):
+                        self.assertIn(self.source_url, source["url"])
+                    self.assertNotContains(response, self.receipt["case_id"])
+                    self.assertNotContains(response, "PRIVATE")
+            detail = self.client.get(self.source_url)
+            self.assertEqual(detail.status_code, 200)
+            self.assertEqual(detail.context["source"]["printed_page"], 2)
+
+    def test_public_reference_response_matches_existing_exact_fields_without_optional_media(self):
+        from apps.public_answer_media import public as media_public
+
+        expected = services.read_reference(self.edition["id"], 1)
+        with patch.object(media_public, "_candidate", side_effect=AssertionError("optional media")):
+            with services.reference_response_projection(self.edition["id"], 1) as result:
+                self.assertEqual(result, expected)
+            page = self.client.get(self.source_url)
+            self.assertEqual(page.status_code, 200)
+            for key in expected:
+                self.assertEqual(page.context[key], expected[key])
+            self.assertEqual(self.client.get(self.detail_url).status_code, 200)
+
+    def test_detail_never_collects_history_using_replacement_policy(self):
+        from django.conf import settings
+
+        original = services._projection
+
+        def replace_policy(*args):
+            result = original(*args)
+            settings.FATWA_LIBRARY_PREVIEW_POLICY = replace(self.preview_policy)
+            return result
+
+        try:
+            with (
+                patch.object(services, "_projection", side_effect=replace_policy),
+                patch.object(services, "_history", side_effect=AssertionError("mixed policy history")),
+            ):
+                self.assertEqual(self.client.get(self.detail_url).status_code, 404)
+        finally:
+            settings.FATWA_LIBRARY_PREVIEW_POLICY = self.preview_policy
+
+    def test_public_detail_refuses_withdrawal_during_render_and_rolls_back(self):
+        from . import views
+
+        original_render = views.render
+
+        def render_then_withdraw(*args, **kwargs):
+            response = original_render(*args, **kwargs)
+            self.withdraw()
+            return response
+
+        with patch.object(views, "render", side_effect=render_then_withdraw):
+            denied = self.client.get(self.detail_url)
+        self.assertEqual(denied.status_code, 404)
+        self.assertEqual(denied.content.decode(), "المعاينة غير متاحة")
+        self.assertFalse(
+            PublicationEdition.objects.get(pk=self.edition["id"])
+            .actions.filter(action="WITHDRAW").exists()
+        )
+        self.assertEqual(self.client.get(self.detail_url).status_code, 200)
 
     def test_default_gate_and_expiring_explicit_synthetic_policy(self):
         for settings in (
@@ -470,7 +587,9 @@ class AnswerMatchNavigationTests(SimpleTestCase):
         }
 
     def detail_page(self, query, body=None):
-        with patch.object(services, "read", return_value=self.edition(body)):
+        with patch.object(
+            services, "read_response_projection", return_value=nullcontext(self.edition(body))
+        ):
             return self.client.get(self.detail_url, {"q": query})
 
     def test_search_result_detail_jump_and_return_keep_exact_normalized_phrase(self):
@@ -484,7 +603,9 @@ class AnswerMatchNavigationTests(SimpleTestCase):
             result = self.client.get(self.list_url, {"q": "احكام الصلاة", "category": "عبادات"})
         self.assertContains(result, "تطابق في النص")
         self.assertNotContains(result, "بداية")
-        with patch.object(services, "read", return_value=self.edition()):
+        with patch.object(
+            services, "read_response_projection", return_value=nullcontext(self.edition())
+        ):
             page = self.client.get(result.context["items"][0]["url"])
         self.assertContains(page, 'href="#answer-match"')
         self.assertContains(page, '<mark id="answer-match" tabindex="-1">أَحكامُ<br>الصَّلاة</mark>')

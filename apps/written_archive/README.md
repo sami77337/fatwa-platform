@@ -29,6 +29,10 @@ Independently authorized actions:
   Returns only the selected record (no whole-batch preview or count).
 
 All methods require synthetic_fixtures_only=True and explicit current grants.
+Actual configured authority, directory, session/MFA gates and scanner settings are
+rechecked after the final authority/scan callbacks, including the native
+fixture commit/return boundary. Returning a stale epoch from a removed or
+disabled configuration cannot admit storage or record disclosure.
 A stable lowercase namespace is separately authorized; producer batch_id never
 creates or chooses that namespace. IDs are exact strings (leading zeroes remain).
 The same uploader provider/subject may replay the **same exact ZIP** in the same
@@ -119,7 +123,9 @@ and ordered part hashes, plus every existing per-part SCAN_STAGE and STORE
 grant. All exact parts are scanned before any database write; receipt and grant
 pins are rechecked under one native transaction and existing advisory lock. The entire receipt set
 is rechecked after the last part's grant callbacks and retained together; an
-earlier scan expiring while a later grant is checked rolls back every new part.
+earlier scan expiring while a later grant or scanner pin is checked rolls back
+every new part; one callback-free final monotonic deadline check covers the
+whole supplied receipt set.
 Mixed preexisting/new batches are denied; exact all-present replay is allowed.
 The returned receipt covers the supplied set, not a new durable parent ledger.
 The original parent digest is producer-asserted; no original parent bytes,

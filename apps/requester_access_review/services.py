@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from apps.casework import delivery
 from apps.casework import services as cases
+from apps.data_privacy.integration import evidence_allowed
 from apps.delivery_queue.models import RequesterTrackingToken
 from apps.delivery_queue.services import QueueConflict
 from apps.delivery_queue.signed_provider_receipts import Ed25519ProviderEventVerifier
@@ -43,8 +44,10 @@ def _requester_history(case, private_answer):
     """Allowlisted conversation projection, never the internal event/audit log.
 
     FOLLOWUP is also used by staff imports. Only an unannotated event authored
-    by this requester represents their own submitted text. Imported evidence and
-    attachment provenance have their own guarded surfaces and stay out of this one.
+    by this requester can represent their own submitted text, but source intake
+    also uses that exact event shape. Keep the independent source receipt READ
+    gate for copied evidence, rather than treating the case token as its grant.
+    Explicitly annotated attachment and transcript events stay out of this view.
     """
     evidence = {item.version: item for item in case.evidence.all()}
     history = []
@@ -55,7 +58,10 @@ def _requester_history(case, private_answer):
         elif (
             event.action == "FOLLOWUP" and event.subject_id == case.requester_id and not event.note
         ):
-            kind, label, text = "followup", "تعقيبك المحفوظ", evidence[event.evidence_version].text
+            item = evidence[event.evidence_version]
+            if not evidence_allowed(item):
+                continue
+            kind, label, text = "followup", "تعقيبك المحفوظ", item.text
         elif event.action == "CLARIFICATION":
             kind, label, text = "clarification", "استيضاح من الفريق", event.note
         elif (
