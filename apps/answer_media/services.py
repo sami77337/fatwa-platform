@@ -599,42 +599,88 @@ def _requester_manifest(case):
         or release.manifest_sha256 != manifest.sha256
     ):
         raise cases.CaseConflict("private_multipart_unavailable")
+    _release_issuer(case, release)
+    return manifest
+
+
+def _release_issuer(case, release):
     directory = getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None)
     if directory is None or getattr(directory, "provider_id", None) != release.provider_id:
         raise cases.CaseConflict("private_release_authority_unavailable")
     current = cases._identity(directory, release.subject_id, case)
-    if current.auth_epoch != release.auth_epoch:
+    if (
+        current.auth_epoch != release.auth_epoch
+        or getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None) is not directory
+    ):
         raise cases.CaseConflict("private_release_authority_changed")
-    return manifest
+    return directory, current
 
 
 def _requester_pin(case, token):
+    # Pin the existing case/token before even the first directory callback.
+    # A valid identity response must not bless a changed canonical head.
+    expected = head(case.pk)
+    grant = RequesterTrackingToken.objects.get(pk=cases._digest(token))
     directory = getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None)
+    # Signed byte/range responses require a pure, versioned authority pin
+    # through the *outer* response boundary, even for ordinary files. Preserve
+    # the older unversioned, unsigned synthetic profile's live identity check.
     editor = (
         EditorBoundary(directory)
-        if AnswerPart.objects.filter(
-            manifest_id=case.approved_answer_id, kind=youtube.KIND
-        ).exists()
+        if (
+            callable(getattr(directory, "projection_epoch", None))
+            or getattr(settings, "FATWA_PRIVATE_MEDIA_LINKS_ENABLED", False) is True
+            or AnswerPart.objects.filter(
+                manifest_id=case.approved_answer_id, kind=youtube.KIND
+            ).exists()
+        )
         else None
     )
-    grant = RequesterTrackingToken.objects.get(pk=cases._digest(token))
-    return editor, head(case.pk), grant.case_id, grant.expires_at, grant.revoked_at
+    release = PrivateAnswerRelease.objects.filter(manifest_id=case.approved_answer_id).first()
+    if release is None:
+        raise cases.CaseConflict("private_multipart_unavailable")
+    issuer_directory, issuer = _release_issuer(case, release)
+    if issuer_directory is not directory:
+        raise cases.CaseConflict("private_release_authority_changed")
+    return (
+        editor, expected, grant.case_id, grant.expires_at, grant.revoked_at,
+        release, directory, issuer.valid_until,
+    )
 
 
 def _check_requester_pin(pin, case, token):
-    editor, expected, tracking_id, expires, revoked = pin
-    grant = RequesterTrackingToken.objects.get(pk=cases._digest(token))
-    if (
-        head(case.pk) != expected
-        or grant.case_id != tracking_id
-        or grant.expires_at != expires
-        or grant.revoked_at != revoked
-        or grant.revoked_at is not None
-        or timezone.now() >= expires
-    ):
-        raise cases.CaseConflict("answer_requester_projection_changed")
+    editor, expected, tracking_id, expires, revoked, release, directory, issuer_until = pin
+    # Storage/annotation callbacks run after the first manifest verification.
+    # The ordinary file path must re-resolve its actual release issuer too.
+    issuer_directory, issuer = _release_issuer(case, release)
+    if issuer_directory is not directory:
+        raise cases.CaseConflict("private_release_authority_changed")
+    deadline = min(expires, issuer_until, issuer.valid_until)
+
+    def final_pins():
+        _release_enabled()
+        if editor:
+            editor.check()
+        grant = RequesterTrackingToken.objects.get(pk=cases._digest(token))
+        if (
+            getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None) is not directory
+            or head(case.pk) != expected
+            or grant.case_id != tracking_id
+            or grant.expires_at != expires
+            or grant.revoked_at != revoked
+            or grant.revoked_at is not None
+            or timezone.now() >= deadline
+        ):
+            raise cases.CaseConflict("answer_requester_projection_changed")
+
+    final_pins()
     if editor:
-        editor.check()
+        # The signed response wrapper may still construct a range or ticket.
+        # Retain the exact original issuer generation and deadline, not a new
+        # permission callback after other independently retained source pins.
+        from apps.private_media.links import retain_projection
+
+        retain_projection(final_pins)
 
 
 @mutation_service

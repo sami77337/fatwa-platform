@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import asdict, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from django.test import Client, TransactionTestCase, override_settings
@@ -10,13 +10,16 @@ from django.utils import timezone
 
 from apps.casework import services as cases
 from apps.delivery_planner.planner import Capabilities
-from apps.delivery_queue.models import DeliveryAttempt, DeliveryIntent, ProviderReceipt
+from apps.delivery_queue.models import (
+    DeliveryAttempt, DeliveryAuditEvent, DeliveryIntent, ProviderReceipt, ProviderSignatureEvidence,
+)
+from apps.delivery_queue import services as queue
 from apps.source_case_intake import services as origins
 from apps.source_case_intake import simulators
 from tests.casework.delivery_fixtures import CaseDeliveryFixture
 from tests.casework.test_http import WEB_SETTINGS, hidden, post
 
-from . import desk, services
+from . import desk, services, views
 from . import tests as fixtures
 from .simulator import OfflineProviderSimulator
 
@@ -215,6 +218,78 @@ class DeliveryDeskTests(DeskFixture, TransactionTestCase):
         self.assertEqual(DeliveryAttempt.objects.count(), 1)
         self.assertContains(page, "تسليم جزئي؛ بقية الأجزاء لم يثبت تسليمها")
         self.assertEqual(self.snapshot()["status"]["verified_parts"], 1)
+
+    def test_receipt_expired_during_native_response_render_rolls_back(self):
+        self.approve()
+        self.stage()
+        lease = self.reserve()
+        part = self.resolve(lease)
+        bundle = self.bundle(lease, part, "DELIVERED")
+        event = json.loads(bundle)["event"]
+        now = [datetime.fromisoformat(event["issued_at"])]
+        self.simulator.verifier._clock = lambda: now[0]
+        page = self.open(self.login())
+        before = list(DeliveryAuditEvent.objects.order_by("sequence").values())
+        render = views.render
+        advanced = []
+
+        def delayed(*args, **kwargs):
+            response = render(*args, **kwargs)
+            if ProviderReceipt.objects.filter(pk=event["receipt_reference"]).exists():
+                advanced.append(True)
+                now[0] = datetime.fromisoformat(event["expires_at"]) + timedelta(seconds=1)
+            return response
+
+        with patch.object(views, "render", side_effect=delayed):
+            response = self.action(
+                page, "composite_receipt", part_id=part["id"], confirm="yes", response_json=bundle
+            )
+        self.assertTrue(advanced)
+        self.assertEqual(response.status_code, 409)
+        self.assertNotContains(response, "حُفظ الإيصال الموقّع", status_code=409)
+        self.assertEqual(ProviderReceipt.objects.count(), 0)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 0)
+        self.assertEqual(DeliveryIntent.objects.get(pk=lease.intent_key).state, "LEASED")
+        self.assertEqual(DeliveryAttempt.objects.count(), 1)
+        self.assertEqual(before, list(DeliveryAuditEvent.objects.order_by("sequence").values()))
+        queue.verify_audit_chain()
+
+    @override_settings(FATWA_COMPOSITE_RETRY_ENABLED=True)
+    def test_receipt_key_revoked_during_native_retry_enabled_render_rolls_back(self):
+        self.directory.projection_epoch = lambda: repr((
+            self.directory.provider_id, self.directory.refs, self.directory.role, self.directory.epoch,
+        ))
+        revoked = set()
+        self.simulator.verifier._key_status = lambda key: key in revoked
+        self.approve()
+        self.stage()
+        lease = self.reserve()
+        part = self.resolve(lease)
+        bundle = self.bundle(lease, part, "DELIVERED")
+        event = json.loads(bundle)["event"]
+        page = self.open(self.login())
+        before = list(DeliveryAuditEvent.objects.order_by("sequence").values())
+        render = views.render
+
+        def changed(*args, **kwargs):
+            response = render(*args, **kwargs)
+            if ProviderReceipt.objects.filter(pk=event["receipt_reference"]).exists():
+                revoked.add(event["key_id"])
+            return response
+
+        with patch.object(views, "render", side_effect=changed):
+            response = self.action(
+                page, "composite_receipt", part_id=part["id"], confirm="yes", response_json=bundle
+            )
+        self.assertIn(event["key_id"], revoked)
+        self.assertEqual(response.status_code, 409)
+        self.assertNotContains(response, "حُفظ الإيصال الموقّع", status_code=409)
+        self.assertEqual(ProviderReceipt.objects.count(), 0)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 0)
+        self.assertEqual(DeliveryIntent.objects.get(pk=lease.intent_key).state, "LEASED")
+        self.assertEqual(DeliveryAttempt.objects.count(), 1)
+        self.assertEqual(before, list(DeliveryAuditEvent.objects.order_by("sequence").values()))
+        queue.verify_audit_chain()
 
     def test_unknown_timeout_reconciles_then_exact_signed_part_without_retry(self):
         self.approve()

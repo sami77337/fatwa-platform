@@ -60,15 +60,19 @@ not rewritten, and there is no synthesized religious answer.
 
 ## Remaining boundary
 
-The synthetic protected staff workspace now delegates cs_research_group on
+The synthetic protected staff workspace now delegates cs_research_group and cs_research_group_form on
 its existing /casework/staff/ POST route. It uses the same authenticated staff
 cookie, CSRF protection, form-field validation, request budget and loopback
 guard. With the independent feature flag enabled, an ordinary or semantic
 source opened after current OPEN/READ and SEARCH checks supplies a short-lived
 signed browser locator template. Direct READ-only source openings and draft
-answers do not issue locators. Copy 2–8 distinct source locators into the JSON
-selection list and replace the null range endpoints with explicit Unicode
-character offsets; supply phrases as a separate bounded JSON array. Scope is
+answers do not issue locators. The native form accepts 2–8 distinct source locators copied without changes;
+each slot has independent beginning/end numeric controls, and phrases are
+entered one per line (1–6). The original JSON POST remains compatible and
+uses explicit Unicode offsets and a bounded JSON phrase array. The native
+form translates only complete fixed slots and leaves literal phrase text
+unchanged apart from explicit line separators. It introduces no JavaScript,
+client persistence or CSP allowances. Scope is
 CASE unless SCOPED is explicitly selected. Duplicate JSON keys, malformed
 locators, wrong browser binding, stale pinned sources and denied authority reject
 the whole request. The native output is private/no-store, rendered while the

@@ -104,7 +104,14 @@ def desk(request):
                 )
             )
         )
-        with boundary:
+        receipt = (
+            control.receipt_boundary(
+                **common, response_json=values["response_json"],
+                selection_mode=values.get("selection_mode"),
+            )
+            if action == "composite_receipt" else nullcontext()
+        )
+        with receipt, boundary:
             notice = ""
             proposal = None
             if action == "composite_choice" and values["confirm"] != "yes":

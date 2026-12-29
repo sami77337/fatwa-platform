@@ -238,6 +238,29 @@ class ExportTests(ExportFixture, TransactionTestCase):
             ),
         )
 
+    def test_new_jsonl_scope_enforces_cumulative_file_bound_without_changing_old_replay(self):
+        job = self.prepare_export(format="JSONL")
+        self.assertEqual(self.build(job)["state"], "READY")
+        old = self.download_export(job)["raw"]
+        members, _ = self.unpack(old)
+        raw = members["records.jsonl"]
+        lines = raw.splitlines(keepends=True)
+        self.assertEqual(len(lines), 2)
+        limit = len(raw) - 1
+        self.assertLessEqual(max(map(len, lines)), limit)
+        request_key = ExportJob.objects.get(pk=job["id"]).request_key
+        with patch.object(serialization, "MAX_FILE_BYTES", limit):
+            # Existing data and request-key replay remain byte-compatible.
+            self.assertEqual(self.prepare_export(format="JSONL", request_key=request_key)["id"], job["id"])
+            self.assertEqual(self.download_export(job)["raw"], old)
+            before = (ExportJob.objects.count(), ExportEvent.objects.count(), ExportArtifact.objects.count())
+            with self.assertRaisesRegex(cases.CaseConflict, "export_serialization_bound"):
+                self.prepare_export(format="JSONL")
+            self.assertEqual(
+                (ExportJob.objects.count(), ExportEvent.objects.count(), ExportArtifact.objects.count()),
+                before,
+            )
+
     def test_transcript_exact_text_metadata_and_distinct_sensitive_grant(self):
         selected = self.transcript_resource()
         self.export_authority.denied.add(("EXPORT_SENSITIVE", "TRANSCRIPT"))
@@ -1095,6 +1118,21 @@ class ExportFormatRoundtripTests(SimpleTestCase):
                     self.assertIs(type(values[2]), bool)
                     self.assertIs(type(values[3]), int)
                     self.assertIs(type(values[4]), int)
+
+    def test_new_jsonl_data_scope_bound_counts_actual_arabic_utf8_without_truncation(self):
+        rows = [dict(ordinal=i, kind="TRANSCRIPT", identifier=f"synthetic-{i}",
+                     version_sha256="a" * 64, metadata={},
+                     content={"question": None, "answer": {"text": "ع" * 65536,
+                                                            "start_ms": 0, "end_ms": 1}},
+                     relationships=[], files=[]) for i in range(17)]
+        near = rows[:15]
+        serialization.validate_new_data_scope("JSONL", near)
+        old = serialization.data_file("JSONL", rows)[1]
+        self.assertGreater(len(old), serialization.MAX_FILE_BYTES)
+        self.assertEqual([json.loads(line) for line in old.split(b"\n")[:-1]], rows)
+        with self.assertRaisesRegex(cases.CaseConflict, "export_serialization_bound"):
+            serialization.validate_new_data_scope("JSONL", rows)
+        self.assertEqual(serialization.data_file("JSONL", rows)[1], old)
 
     def test_xlsx_inline_cells_fail_closed_at_excel_utf16_and_escape_boundaries(self):
         def record(value):

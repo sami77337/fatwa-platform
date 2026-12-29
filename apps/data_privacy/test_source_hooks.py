@@ -183,6 +183,44 @@ class SourceIntakePrivacyTests(PrivacyFixture, TransactionTestCase):
             self.classify(target)
         return [self.allow(target, "CONFIDENTIAL", action) for action in actions]
 
+    def test_native_source_attachment_staff_read_revocation_rolls_back_mutation(self):
+        from apps.case_attachments.models import CaseAttachment
+        from apps.source_case_intake.models import AttachmentBinding
+
+        case = cases.Case.objects.get(pk=self.root["case_id"])
+        case_pin = locate("CASE", case.pk)
+        source_pin = locate("SOURCE_RECEIPT", self.root["receipt_id"])
+        self.admit("CASE", case.pk, "READ", "SEARCH")
+        staff_read, _ = self.admit("SOURCE_RECEIPT", self.root["receipt_id"], "READ", "SEARCH")
+        requester = services.requester_principal(case, cases._digest(self.root["token"]))
+        for pin in (case_pin, source_pin):
+            self.allow(pin, "CONFIDENTIAL", "READ", principal=requester)
+        page = intake_http.SourceDeskHTTPTests.open(self, self.root)
+        self.assertEqual(page.status_code, 200)
+        initial = (case.revision, case.evidence_version)
+        validate = intake.attachments._validate
+        revoked = False
+
+        def revoke(*args, **kwargs):
+            nonlocal revoked
+            checked = validate(*args, **kwargs)
+            # Revoke only the staff source READ after native form admission;
+            # case scope, requester capability and its exact grants stay valid.
+            if not revoked:
+                revoked = True
+                self.authority.grants.pop(staff_read)
+            return checked
+
+        with patch.object(intake.attachments, "_validate", side_effect=revoke):
+            response = intake_http.SourceDeskHTTPTests.upload(self, page)
+        self.assertTrue(revoked)
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(CaseAttachment.objects.filter(case_id=case.pk).exists())
+        self.assertFalse(AttachmentBinding.objects.filter(receipt_id=self.root["receipt_id"]).exists())
+        case.refresh_from_db()
+        self.assertEqual((case.revision, case.evidence_version), initial)
+        self.assertEqual(cases.requester_status(self.root["token"], synthetic_fixtures_only=True)["revision"], initial[0])
+
     def test_bound_and_unbound_receipts_are_filtered_before_inbox_metadata_and_raw(self):
         self.assertEqual(desk_services.inbox(**self.common)["receipts"], [])
         self.admit("CASE", self.root["case_id"], "READ", "SEARCH")

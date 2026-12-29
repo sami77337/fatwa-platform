@@ -5,6 +5,8 @@ import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Event, Timer
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -63,13 +65,52 @@ class StaffMfaBrowserTests(NativeFixture, LiveServerTestCase):
         self.assertEqual(response.value.status, expected, page.locator("body").inner_text()[:500])
         return response.value
 
+    @contextmanager
+    def hold_casework_stylesheet(self):
+        # Deliberately expose the DOM-ready / stylesheet-pending interval on
+        # the real native completion response, without changing product CSS.
+        server = self.server_thread.httpd
+        original = server.get_app()
+        requested, release = Event(), Event()
+
+        def app(environ, start_response):
+            if environ["PATH_INFO"] == "/casework/casework.css" and not requested.is_set():
+                requested.set()
+                if not release.wait(15):
+                    raise TimeoutError("test stylesheet was not released")
+            return original(environ, start_response)
+
+        server.set_app(app)
+        try:
+            yield requested, release
+        finally:
+            release.set()
+            server.set_app(original)
+
     def capture(self, page, name, *, html=True):
+        # Native POSTs return at DOMContentLoaded. Recovery codes may overflow
+        # the default browser layout until the real casework CSS is applied.
+        if html:
+            page.wait_for_load_state("load", timeout=15000)
+            self.assertTrue(
+                page.evaluate("""() => {
+                    const link = document.querySelector('link[href="/casework/casework.css"]');
+                    const body = getComputedStyle(document.body);
+                    return Boolean(link?.sheet?.cssRules.length
+                        && body.margin === '0px' && body.boxSizing === 'border-box');
+                }"""),
+                "casework stylesheet must be loaded and applied before measurement",
+            )
+        measured = {}
         for width in (320, 1280):
             page.set_viewport_size({"width": width, "height": 900})
             if html:
                 self.assertEqual(page.locator("html").get_attribute("dir"), "rtl")
-                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+                measured[str(width)] = page.evaluate("document.documentElement.scrollWidth")
+                self.assertLessEqual(measured[str(width)], width)
             page.screenshot(path=str(OUT / f"{name}-{width}.png"), full_page=True)
+        if html:
+            return measured
 
     def token(self, page, secret, *, used=None):
         period = self.authority.rule.period
@@ -189,14 +230,33 @@ class StaffMfaBrowserTests(NativeFixture, LiveServerTestCase):
                         page.goto(self.live_server_url + path)
                         code, counter = self.token(page, secret)
                     page.locator("#mfa-code").fill(code)
-                    self.submit(
-                        page,
-                        page.get_by_role("button", name="تأكيد تسجيل العامل والدخول", exact=True),
-                    )
-                    self.assertEqual(page.locator("#mfa-completed").count(), 1)
-                    codes = page.locator("#mfa-recovery-codes code").all_text_contents()
-                    self.assertEqual(len(codes), self.authority.rule.recovery_codes)
-                    self.capture(page, subject + "-two-factors-complete")
+                    with self.hold_casework_stylesheet() as (requested, release):
+                        self.submit(
+                            page,
+                            page.get_by_role("button", name="تأكيد تسجيل العامل والدخول", exact=True),
+                        )
+                        self.assertEqual(page.locator("#mfa-completed").count(), 1)
+                        codes = page.locator("#mfa-recovery-codes code").all_text_contents()
+                        self.assertEqual(len(codes), self.authority.rule.recovery_codes)
+                        page.set_viewport_size({"width": 320, "height": 900})
+                        self.assertTrue(requested.wait(5), "stylesheet request did not reach server")
+                        initial = page.evaluate("""() => ({
+                            width: document.documentElement.scrollWidth,
+                            cssLoaded: Boolean(document.querySelector(
+                                'link[href="/casework/casework.css"]').sheet),
+                            margin: getComputedStyle(document.body).margin
+                        })""")
+                        print("MFA_PRE_CSS=" + json.dumps({"subject": subject, **initial}), flush=True)
+                        self.assertFalse(initial["cssLoaded"])
+                        timer = Timer(1, release.set)
+                        timer.start()
+                        try:
+                            styled = self.capture(page, subject + "-two-factors-complete")
+                            print("MFA_POST_CSS=" + json.dumps({"subject": subject, **styled}), flush=True)
+                        finally:
+                            release.set()
+                            timer.cancel()
+                            timer.join()
                     self.assertEqual(page.goto(self.live_server_url + home).status, 200)
                     self.assertIn(self.receipt["public_ref"], page.locator("body").inner_text())
                     people[subject] = (page, context, secret, counter, codes)

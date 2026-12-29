@@ -13,6 +13,11 @@ from . import research_selection
 from .text import canonical, digest
 
 MAX_TICKET = 4096
+MAX_LOCATOR = MAX_TICKET + 512
+NATIVE_SLOTS = tuple(range(1, research_selection.MAX_MATERIALS + 1))
+NATIVE_FIELDS = {"scope", "phrase_lines"} | {
+    f"{key}_{i}" for i in NATIVE_SLOTS for key in ("locator", "start", "end")
+}
 MAX_SELECTION_JSON = 40000
 MAX_PHRASE_JSON = 4096
 ITEM_KEYS = {"case_ref", "state", "start", "end"}
@@ -35,13 +40,17 @@ def _invalid_constant(_):
     raise InvalidForm("research_selection_json_invalid")
 
 
-def _array(value, limit):
+def _decode(value, limit):
     if type(value) is not str or not 1 <= len(value) <= limit:
         raise InvalidForm("research_selection_json_capacity")
     try:
-        rows = json.loads(value, object_pairs_hook=_unique, parse_constant=_invalid_constant)
+        return json.loads(value, object_pairs_hook=_unique, parse_constant=_invalid_constant)
     except (ValueError, RecursionError, OverflowError) as exc:
         raise InvalidForm("research_selection_json_invalid") from exc
+
+
+def _array(value, limit):
+    rows = _decode(value, limit)
     if type(rows) is not list:
         raise InvalidForm("research_selection_array_required")
     return rows
@@ -119,11 +128,62 @@ def _selection(request, base, row):
     )
 
 
-def handle(request, base, fields):
+def _offset(value):
+    if (
+        type(value) is not str
+        or not 1 <= len(value) <= len(str(cases.MAX_TEXT))
+        or not value.isascii()
+        or not value.isdecimal()
+        or int(value) > cases.MAX_TEXT
+    ):
+        raise InvalidForm("research_selection_offset_invalid")
+    return int(value)
+
+
+def _form_input(fields):
+    """Translate fixed, independently labeled native controls into exact wire rows.
+
+    The pasted ticket is unedited: range fields are the only new user input.
+    Missing/partial slots and ambiguous phrase separators fail closed.
+    """
+    rows = []
+    for i in NATIVE_SLOTS:
+        locator, start, end = (fields[f"{key}_{i}"] for key in ("locator", "start", "end"))
+        if not any((locator, start, end)):
+            continue
+        item = _decode(locator, MAX_LOCATOR)
+        if (
+            type(item) is not dict
+            or set(item) != ITEM_KEYS
+            or item["start"] is not None
+            or item["end"] is not None
+        ):
+            raise InvalidForm("research_selection_unedited_locator_required")
+        rows.append({**item, "start": _offset(start), "end": _offset(end)})
+    raw = fields["phrase_lines"]
+    if type(raw) is not str or not 1 <= len(raw) <= MAX_PHRASE_JSON:
+        raise InvalidForm("research_selection_phrase_lines_capacity")
+    # Form textareas may submit CRLF. Preserve every phrase character except
+    # its explicit line separator; do not normalize or strip literal text.
+    raw = raw.replace("\r\n", "\n")
+    if "\r" in raw:
+        raise InvalidForm("research_selection_phrase_separator_invalid")
+    if raw.endswith("\n"):
+        raw = raw[:-1]
+    phrases = raw.split("\n")
+    if not 1 <= len(phrases) <= research_selection.MAX_PHRASES or any(not value.strip() for value in phrases):
+        raise InvalidForm("research_selection_phrase_lines_invalid")
+    return rows, phrases
+
+
+def handle(request, base, fields, *, native_form=False):
     """Reject the whole native projection if any selection or final grant changed."""
     research_selection._enabled(base["provider"])
-    rows = _array(fields["selections"], MAX_SELECTION_JSON)
-    phrases = _array(fields["phrases"], MAX_PHRASE_JSON)
+    if native_form:
+        rows, phrases = _form_input(fields)
+    else:
+        rows = _array(fields["selections"], MAX_SELECTION_JSON)
+        phrases = _array(fields["phrases"], MAX_PHRASE_JSON)
     if not 2 <= len(rows) <= research_selection.MAX_MATERIALS:
         raise InvalidForm("research_selection_capacity")
     selections, reopen = zip(*(_selection(request, base, row) for row in rows), strict=True)
