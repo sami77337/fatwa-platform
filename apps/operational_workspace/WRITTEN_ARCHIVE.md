@@ -114,3 +114,17 @@ parent_bytes_verified stays false; offline transfer matching is not server
 proof of the parent, independent source lineage/rights, historical identity,
 scientific approval or publication. No parent ledger, Case, AnswerRevision,
 approval, source rights, raw file download or publication is created.
+
+### Exact selected-record observation workflow (synthetic review gate)
+
+A staff member granted only READ_RECORD may now select that same record's
+observation history from its projected stable ID and SHA-256. The actions
+`read_selected_history` and `append_selected_review` accept the namespace,
+source row ID and record digest, not parent pins, and use the same current
+store, scan and exact independent review authority as the existing full-pin
+actions. The parent is resolved internally. A history or append response
+provides only the selected observation chain, with kind/finding, sequence
+and digest; it excludes parent/actor identifiers and other records. A form
+for the next observation carries the last visible predecessor digest; stale
+submissions fail and the uploader still cannot review the imported record.
+No scientific approval or publication transition is implied.

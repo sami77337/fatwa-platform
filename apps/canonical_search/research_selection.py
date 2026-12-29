@@ -5,11 +5,12 @@ recommendation, approval or publication is involved.
 """
 
 import re
+from contextlib import contextmanager
 
 from django.conf import settings
 
 from apps.casework import services as cases
-from apps.platform_recovery.integration import mutation_service
+from apps.platform_recovery.integration import mutation_context, mutation_service
 
 from . import policy, services
 from .text import digest, query
@@ -22,12 +23,20 @@ _KEYS = frozenset({"case_id", "generation_id", "document_id", "pin_digest", "sta
 _HEX = re.compile(r"[0-9a-f]{64}")
 
 
+def available():
+    return getattr(settings, "FATWA_RESEARCH_SELECTION_ENABLED", False) is True
+
+
 def _enabled(provider):
+    from apps.casework_web.access import RequestDirectory
+
     policy.enabled()
-    if getattr(settings, "FATWA_RESEARCH_SELECTION_ENABLED", False) is not True:
+    if not available():
         raise cases.CaseConflict("research_selection_disabled")
-    if provider is None or provider is not getattr(
-        settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None
+    configured = getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None)
+    if configured is None or not (
+        provider is configured
+        or (isinstance(provider, RequestDirectory) and provider._provider is configured)
     ):
         raise cases.CaseConflict("research_selection_current_identity_required")
 
@@ -135,9 +144,10 @@ def _group(opened, phrases):
     )
 
 
-@mutation_service
-def group(*, selections, phrases, scope="CASE", **base):
-    """Group explicit current selections after both OPEN/READ and SEARCH grants.
+@mutation_context
+@contextmanager
+def projection(*, selections, phrases, scope="CASE", **base):
+    """Hold native authority and exact source pins through projection consumption.
 
     A locator is not authorization. Use current canonical generation and exact
     source pin digest supplied by the existing search/source-open service. Match
@@ -180,8 +190,16 @@ def group(*, selections, phrases, scope="CASE", **base):
         # was admitted, not incrementally during rights checks.
         result = _group(opened, phrases)
         _enabled(provider)
+        yield result
+        _enabled(provider)
     # The canonical boundary finishes all current source/identity/rights,
-    # index, and privacy projections before returning any bytes. Check this
-    # optional gate again after its final callbacks.
+    # index, and privacy projections after the caller renders the response.
+    # Check the optional gate once more after every final callback.
     _enabled(provider)
-    return result
+
+
+@mutation_service
+def group(*, selections, phrases, scope="CASE", **base):
+    """Return the standalone bounded grouping after every current-authority check."""
+    with projection(selections=selections, phrases=phrases, scope=scope, **base) as result:
+        return result

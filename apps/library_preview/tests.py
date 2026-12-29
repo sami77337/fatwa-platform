@@ -112,6 +112,49 @@ class PreviewTests(PreviewFixture, TransactionTestCase):
             self.assertNotIn(private, data)
         self.assertEqual(set(source["source"]), set(services.SOURCE_FIELDS))
 
+    def test_public_catalog_refuses_policy_replacement_during_render(self):
+        from django.conf import settings
+
+        from . import views
+
+        original_render = views.render
+        replacement = replace(self.preview_policy, publications=())
+
+        def render_then_revoke(*args, **kwargs):
+            response = original_render(*args, **kwargs)
+            settings.FATWA_LIBRARY_PREVIEW_POLICY = replacement
+            return response
+
+        try:
+            with patch.object(views, "render", side_effect=render_then_revoke):
+                response = self.client.get(reverse("library_preview:index"), {"q": "عنوان"})
+            self.assertEqual(response.status_code, 404)
+            self.assertNotIn(self.detail_url, response.content.decode())
+            self.assertIn("no-store", response["Cache-Control"])
+        finally:
+            settings.FATWA_LIBRARY_PREVIEW_POLICY = self.preview_policy
+        self.assertEqual(self.client.get(reverse("library_preview:index")).status_code, 200)
+
+    def test_public_catalog_refuses_withdrawal_during_render_and_rolls_back(self):
+        from . import views
+
+        original_render = views.render
+
+        def render_then_withdraw(*args, **kwargs):
+            response = original_render(*args, **kwargs)
+            self.withdraw()
+            return response
+
+        with patch.object(views, "render", side_effect=render_then_withdraw):
+            denied = self.client.get(reverse("library_preview:index"))
+        self.assertEqual(denied.status_code, 404)
+        self.assertNotIn(self.detail_url, denied.content.decode())
+        self.assertFalse(
+            PublicationEdition.objects.get(pk=self.edition["id"])
+            .actions.filter(action="WITHDRAW").exists()
+        )
+        self.assertEqual(self.client.get(reverse("library_preview:index")).status_code, 200)
+
     def test_public_detail_and_source_refuse_policy_replacement_during_render(self):
         from django.conf import settings
 
@@ -596,10 +639,10 @@ class AnswerMatchNavigationTests(SimpleTestCase):
         item = self.edition()
         item.pop("body")
         item["match_reasons"] = ["body"]
-        with patch.object(services, "browse", return_value={
+        with patch.object(services, "browse_response_projection", return_value=nullcontext({
             "items": [item], "categories": ["عبادات"], "total": 1,
             "has_previous": False, "has_next": False,
-        }):
+        })):
             result = self.client.get(self.list_url, {"q": "احكام الصلاة", "category": "عبادات"})
         self.assertContains(result, "تطابق في النص")
         self.assertNotContains(result, "بداية")
@@ -640,14 +683,14 @@ class AnswerMatchNavigationTests(SimpleTestCase):
         item.pop("body")
         with patch.object(
             services,
-            "browse",
-            return_value={
+            "browse_response_projection",
+            return_value=nullcontext({
                 "items": [item],
                 "categories": ["عبادات", "معاملات"],
                 "total": 25,
                 "has_previous": True,
                 "has_next": True,
-            },
+            }),
         ) as browse:
             page = self.client.get(self.list_url, params)
         browse.assert_called_once_with(
@@ -675,14 +718,14 @@ class AnswerMatchNavigationTests(SimpleTestCase):
         category = "تصنيف <قديم>"
         with patch.object(
             services,
-            "browse",
-            return_value={
+            "browse_response_projection",
+            return_value=nullcontext({
                 "items": [],
                 "categories": ["عبادات"],
                 "total": 0,
                 "has_previous": False,
                 "has_next": False,
-            },
+            }),
         ) as browse:
             page = self.client.get(self.list_url, {"category": category})
         browse.assert_called_once_with(query="", category=category, material="", page=1)
@@ -698,14 +741,14 @@ class AnswerMatchNavigationTests(SimpleTestCase):
     def test_normalized_empty_category_displays_all_without_unavailable_option(self):
         with patch.object(
             services,
-            "browse",
-            return_value={
+            "browse_response_projection",
+            return_value=nullcontext({
                 "items": [],
                 "categories": ["عبادات"],
                 "total": 0,
                 "has_previous": False,
                 "has_next": False,
-            },
+            }),
         ) as browse:
             page = self.client.get(self.list_url, {"category": "َ"})
         browse.assert_called_once_with(query="", category="َ", material="", page=1)
@@ -720,14 +763,14 @@ class AnswerMatchNavigationTests(SimpleTestCase):
                 with self.subTest(projected=projected, category=category):
                     with patch.object(
                         services,
-                        "browse",
-                        return_value={
+                        "browse_response_projection",
+                        return_value=nullcontext({
                             "items": [],
                             "categories": projected,
                             "total": 0,
                             "has_previous": False,
                             "has_next": False,
-                        },
+                        }),
                     ) as browse:
                         page = self.client.get(self.list_url, {"category": category})
                     browse.assert_called_once_with(query="", category=category, material="", page=1)
@@ -747,10 +790,10 @@ class AnswerMatchNavigationTests(SimpleTestCase):
         from django.utils.html import escape
 
         filters = {"q": "أحكام & الصلاة", "category": "عِبادات", "material": "reference", "page": 9}
-        with patch.object(services, "browse", return_value={
+        with patch.object(services, "browse_response_projection", return_value=nullcontext({
             "items": [], "categories": ["عبادات"], "total": 1,
             "has_previous": True, "has_next": False,
-        }) as browse:
+        })) as browse:
             response = self.client.get(self.list_url, filters)
         browse.assert_called_once_with(
             query=filters["q"], category=filters["category"], material="reference", page=9
@@ -763,10 +806,10 @@ class AnswerMatchNavigationTests(SimpleTestCase):
         )
         item = self.edition()
         item.pop("body")
-        with patch.object(services, "browse", return_value={
+        with patch.object(services, "browse_response_projection", return_value=nullcontext({
             "items": [item], "categories": ["عبادات"], "total": 1,
             "has_previous": False, "has_next": False,
-        }) as browse:
+        })) as browse:
             recovered = self.client.get(self.list_url + first_query)
         browse.assert_called_once_with(
             query=filters["q"], category=filters["category"], material="reference", page=1
@@ -775,10 +818,10 @@ class AnswerMatchNavigationTests(SimpleTestCase):
         self.assertNotContains(recovered, "العودة إلى الصفحة الأولى")
 
     def test_true_zero_matches_does_not_offer_stale_page_recovery(self):
-        with patch.object(services, "browse", return_value={
+        with patch.object(services, "browse_response_projection", return_value=nullcontext({
             "items": [], "categories": [], "total": 0,
             "has_previous": True, "has_next": False,
-        }):
+        })):
             response = self.client.get(self.list_url, {"q": "غير موجود", "page": 9})
         self.assertContains(response, "عدد النتائج: 0")
         self.assertContains(response, "لا توجد مواد متاحة مطابقة.")

@@ -1,5 +1,6 @@
 """Database-free HTTP shell checks for the existing public collection entry point."""
 
+from contextlib import nullcontext
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -32,10 +33,10 @@ class CollectionNavigationTests(SimpleTestCase):
     def catalog(self):
         # Replace only the storage-backed read with an empty synthetic DTO.
         # Real routing, preview policy, request boundary and template are exercised.
-        with patch.object(services, "browse", return_value={
+        with patch.object(services, "browse_response_projection", return_value=nullcontext({
             "items": [], "categories": [], "total": 0,
             "has_previous": False, "has_next": False,
-        }):
+        })):
             return self.client.get(reverse("library_preview:index"))
 
     @override_settings(FATWA_PUBLIC_COLLECTIONS_ENABLED=True)

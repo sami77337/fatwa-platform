@@ -176,6 +176,8 @@ LABELS = [
     "apps.ai_gateway.test_rerank_contract",
     "apps.ai_gateway.test_rerank_audit",
     "apps.ai_gateway.test_rerank_audit_contract",
+    "apps.ai_gateway.test_tag_contract",
+    "apps.ai_gateway.test_tag_candidates",
     "tests.registered_events.test_protocol",
     "apps.registered_events.test_ledger",
     "apps.registered_events.test_recovery",

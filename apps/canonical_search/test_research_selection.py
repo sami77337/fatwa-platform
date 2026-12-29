@@ -360,3 +360,141 @@ class ResearchSelectionSourceRightsTests(SearchFixture, TransactionTestCase):
         with patch.object(selection, "_group", side_effect=AssertionError("revoked source grouped")):
             with self.assertRaises(cases.CaseConflict):
                 self.group()
+
+
+@override_settings(**CONFIG)
+class ResearchSelectionHTTPTests(SearchFixture, TransactionTestCase):
+    """Real protected POST, source-open tickets and final-render authority."""
+
+    def setUp(self):
+        super().setUp()
+        self.other_text = self.question + " other permitted synthetic source"
+        self.other = self.new_case(self.other_text)
+        self.grant(self.other["public_ref"])
+        self.build()
+        self.build(case_id=self.other["case_id"])
+        self.client, self.staff_page = self.login()
+
+    def login(self):
+        from django.test import Client
+        from tests.casework.test_http import post
+
+        client = Client(enforce_csrf_checks=True, REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        page = client.get("/casework/staff/login/")
+        response = post(client, "/casework/staff/login/",
+                        {"credential": "synthetic-editor-credential-32-characters"}, page)
+        self.assertEqual(response.status_code, 303)
+        return client, client.get("/casework/staff/")
+
+    def submit(self, action, response, *, case_ref=None, client=None, **fields):
+        from tests.casework.test_http import post
+
+        return post(client or self.client, "/casework/staff/", {
+            "action": action, "case_ref": case_ref or self.receipt["public_ref"], **fields,
+        }, response)
+
+    def ticket(self, receipt, original, *, start=0, end=None):
+        import json
+        import re
+        from html import unescape
+
+        page = self.submit("cs_open", self.staff_page, case_ref=receipt["public_ref"])
+        self.assertEqual(page.status_code, 200)
+        page = self.submit("cs_search", page, case_ref=receipt["public_ref"],
+                           query=self.question.split()[1], mode="LITERAL", kind="QUESTION",
+                           scope="CASE", page="1")
+        self.assertEqual(page.status_code, 200)
+        match = re.search(r'value="cs_source".*?name="state" value="([^"]+)"',
+                          page.content.decode(), re.S)
+        self.assertIsNotNone(match)
+        page = self.submit("cs_source", page, case_ref=receipt["public_ref"],
+                           state=unescape(match.group(1)))
+        self.assertEqual(page.status_code, 200)
+        match = re.search(r'<textarea[^>]*id="research-source-locator"[^>]*>(.*?)</textarea>',
+                          page.content.decode(), re.S)
+        self.assertIsNotNone(match, "protected source locator missing")
+        item = json.loads(unescape(match.group(1)))
+        self.assertIsNone(item["start"])
+        self.assertIsNone(item["end"])
+        return {**item, "start": start, "end": len(original) if end is None else end}
+
+    def tickets(self):
+        return [self.ticket(self.receipt, self.question, start=2),
+                self.ticket(self.other, self.other_text, start=2)]
+
+    def report(self, selected=None, *, client=None, page=None, **fields):
+        import json
+
+        return self.submit("cs_research_group", page or self.staff_page, client=client, **{
+            "scope": "SCOPED", "selections": json.dumps(
+                selected if selected is not None else self.tickets()),
+            "phrases": json.dumps([self.question.split()[1], "other"]), **fields,
+        })
+
+    def test_native_exact_ranges_original_navigation_no_new_acceptance(self):
+        tickets = self.tickets()
+        before = CaseEvent.objects.count()
+        response = self.report(tickets)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertContains(response, 'id="research-selection-result"')
+        self.assertContains(response, "LITERAL_SELECTION_ONLY")
+        self.assertContains(response, "NO_LITERAL_MATCH_IN_RANGE")
+        self.assertContains(response, "other permitted synthetic source")
+        self.assertContains(response, 'data-selection-start="2"', count=2)
+        self.assertContains(response, 'value="cs_source"', count=2)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(CaseEvent.objects.count(), before)
+
+    def test_native_malformed_forged_cross_browser_and_scope_denied(self):
+        tickets = self.tickets()
+        for value in ('[{"state":"x","state":"y"}]', '[' * 1000,
+                      '0', '["x"]', ' ' * 40001):
+            with self.subTest(value=value[:50]):
+                response = self.report(tickets, selections=value)
+                self.assertEqual(response.status_code, 400)
+        forged = deepcopy(tickets)
+        forged[0]["state"] += "x"
+        self.assertEqual(self.report(forged).status_code, 400)
+        other_client, other_page = self.login()
+        self.assertEqual(self.report(tickets, client=other_client, page=other_page).status_code, 400)
+        self.assertEqual(self.report(tickets, scope="CASE").status_code, 409)
+        self.assertEqual(self.report(tickets, phrases='["x","x"]').status_code, 409)
+
+    def test_native_csrf_disabled_and_stale_or_revoked_deny_whole_response(self):
+        from django.test import Client
+
+        tickets = self.tickets()
+        anonymous = Client(enforce_csrf_checks=True, REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        self.assertEqual(anonymous.post("/casework/staff/", {
+            "action": "cs_research_group",
+        }).status_code, 403)
+        with override_settings(FATWA_RESEARCH_SELECTION_ENABLED=False):
+            self.assertEqual(self.report(tickets).status_code, 409)
+            page = self.submit("cs_open", self.staff_page)
+            self.assertNotContains(page, "cs_research_group")
+        self.authority.denied.add("SEARCH")
+        response = self.report(tickets)
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(b"other permitted synthetic source", response.content)
+        self.authority.denied.clear()
+        self.answer()
+        self.build()
+        response = self.report(tickets)
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(b"other permitted synthetic source", response.content)
+
+    def test_native_late_render_revocation_discards_entire_response(self):
+        from django.shortcuts import render
+        from . import research_selection_views
+
+        tickets = self.tickets()
+
+        def revoke(*args, **kwargs):
+            result = render(*args, **kwargs)
+            self.authority.denied.add("SEARCH")
+            return result
+
+        with patch.object(research_selection_views, "render", side_effect=revoke):
+            response = self.report(tickets)
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(b"other permitted synthetic source", response.content)

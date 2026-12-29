@@ -24,12 +24,13 @@ from apps.editorial_workbench.reviewer_access import browser_proof
 from apps.intake_workflow.guards import SyntheticWriteDenied
 from apps.mufti_review.identity import IdentityUnavailable, resolve_identity
 
-from . import governance_pins, governance_views, matches, organization_filter, policy, semantic_candidates, services, taxonomy
+from . import governance_pins, governance_views, matches, organization_filter, policy, research_selection, research_selection_views, semantic_candidates, services, taxonomy
 from .text import digest
 
 SALT = "fatwa.canonical-search.native.v1"
 FIELDS = {
     "cs_open": set(),
+    "cs_research_group": {"selections", "phrases", "scope"},
     "cs_search": {"query", "mode", "kind", "page", "scope"},
     "cs_semantic_search": {"query", "kind", "scope"},
     "cs_semantic_source": {"state"},
@@ -260,6 +261,10 @@ def _page(request, base, *, search=None, selected=None, message="", semantic=Fal
                     "semantic_unavailable": semantic_unavailable,
                     "semantic_available": getattr(settings, "FATWA_SEMANTIC_CANDIDATES_ENABLED", False) is True,
                     "opened": opened,
+                    "research_selection_available": research_selection.available(),
+                    "research_source_locator": research_selection_views.source_locator(
+                        request, base, opened, selected,
+                    ),
                     "message": message,
                     "modes": MODES,
                     "kinds": KINDS,
@@ -289,7 +294,7 @@ def _page(request, base, *, search=None, selected=None, message="", semantic=Fal
         )
 
 
-@sensitive_post_parameters("query", "state", "organization_tag")
+@sensitive_post_parameters("query", "state", "organization_tag", "selections", "phrases")
 @csrf_protect
 def workspace(request):
     try:
@@ -312,6 +317,8 @@ def workspace(request):
             provider=provider,
             synthetic_fixtures_only=True,
         )
+        if action == "cs_research_group":
+            return research_selection_views.handle(request, base, fields)
         if action in benchmark_views.FIELDS:
             return benchmark_views.handle(request, base, action, fields)
         if action in governance_views.FIELDS:

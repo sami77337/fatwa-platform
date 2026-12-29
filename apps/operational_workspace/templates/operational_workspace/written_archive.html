@@ -67,7 +67,7 @@
 </form>
 </section>
 {% endif %}
-{% if review_enabled %}
+{% if review_enabled and not selected_review_exact %}
 <section>
 <h2>سجل الملاحظات الفنية والتحريرية للأرشيف التجريبي</h2>
 <p>يتطلب قراءة الفتوى المعنية وصلاحية منفصلة للمراجعة. لا يحق لرافع الدفعة تسجيل ملاحظة عليها. استعمل المعرفات والبصمات الدقيقة من إيصال الدفعة والفتوى. هذه الملاحظات ليست اعتمادًا علميًا أو إذنًا بالنشر أو باستعمال المصدر.</p>
@@ -110,6 +110,44 @@
 <ol>{% for event in review_history.events %}<li>التسلسل {{ event.sequence }} — المراجع <bdi>{{ event.subject_id }}</bdi> — <bdi>{{ event.kind }}</bdi> — <bdi>{{ event.finding }}</bdi> — <bdi>{{ event.digest }}</bdi></li>{% empty %}<li>لا ملاحظات مسجلة</li>{% endfor %}</ol>
 </section>
 {% endif %}
+{% endif %}
+{% if review_enabled and selected_review_exact %}
+<section aria-label="ملاحظات الفتوى المحددة">
+<h2>ملاحظات الفتوى المحددة</h2>
+<p>هذه ملاحظات فنية أو تحريرية مستقلة. لا تُعرض بيانات الدفعة أو هويات المراجعين، ولا تُنشأ قضية أو اعتماد علمي أو إذن بالنشر أو باستعمال المصدر.</p>
+<form method="post" action="/casework/operations/written-archive/">
+{% csrf_token %}
+<input type="hidden" name="action" value="read_selected_history"><input type="hidden" name="synthetic" value="yes">
+<input type="hidden" name="namespace" value="{{ selected_review_exact.namespace }}">
+<input type="hidden" name="source_row_id" value="{{ selected_review_exact.source_row_id }}">
+<input type="hidden" name="record_sha256" value="{{ selected_review_exact.record_sha256 }}">
+<button type="submit">قراءة سجل ملاحظات الفتوى <bdi>{{ selected_review_exact.source_row_id }}</bdi></button>
+</form>
+{% if selected_review_history or selected_review_event %}
+<form method="post" action="/casework/operations/written-archive/">
+{% csrf_token %}
+<input type="hidden" name="action" value="append_selected_review"><input type="hidden" name="synthetic" value="yes">
+<input type="hidden" name="namespace" value="{{ selected_review_exact.namespace }}">
+<input type="hidden" name="source_row_id" value="{{ selected_review_exact.source_row_id }}">
+<input type="hidden" name="record_sha256" value="{{ selected_review_exact.record_sha256 }}">
+<input type="hidden" name="previous_digest" value="{{ review_predecessor }}">
+<p><label>نوع الملاحظة <select name="kind" required><option value="">اختر</option><option value="TECHNICAL">فنية</option><option value="EDITORIAL">تحريرية</option></select></label></p>
+<p><label>النتيجة <select name="finding" required><option value="">اختر</option><option value="ISSUE_NOTED">وجدت ملاحظة</option><option value="NO_ISSUE_NOTED">لم ألاحظ مشكلة</option></select></label></p>
+<p><label><input type="checkbox" name="confirm" value="yes" required> أؤكد تسجيل هذه الملاحظة التجريبية دون اعتماد علمي.</label></p>
+<button type="submit">تسجيل ملاحظة على الفتوى المحددة</button>
+</form>
+{% endif %}
+{% if selected_review_history %}
+<h3>سجل الملاحظات — <bdi>REVIEW_REQUIRED</bdi></h3>
+<p>آخر بصمة <bdi>{{ selected_review_history.current_digest|default:"لا توجد" }}</bdi></p>
+<ol>{% for event in selected_review_history.events %}<li>التسلسل {{ event.sequence }} — <bdi>{{ event.kind }}</bdi> — <bdi>{{ event.finding }}</bdi> — <bdi>{{ event.digest }}</bdi></li>{% empty %}<li>لا ملاحظات مسجلة</li>{% endfor %}</ol>
+{% endif %}
+{% if selected_review_event %}
+<h3>تم تسجيل ملاحظة — <bdi>REVIEW_REQUIRED</bdi></h3>
+<p>التسلسل {{ selected_review_event.sequence }} — <bdi>{{ selected_review_event.kind }}</bdi> — <bdi>{{ selected_review_event.finding }}</bdi></p>
+<p>بصمة الملاحظة <bdi>{{ selected_review_event.digest }}</bdi></p>
+{% endif %}
+</section>
 {% endif %}
 {% if partition_receipt %}
 <section data-partition-status="REVIEW_REQUIRED" data-parent-verified="false">

@@ -88,21 +88,30 @@ def _hash(value, allow_empty=False):
     return value
 
 
-def _exact(*, scope, namespace, producer_batch_id, source_row_id, receipt_digest, record_sha256):
+def _exact(*, scope, namespace, source_row_id, record_sha256,
+           producer_batch_id=None, receipt_digest=None, selected_record_only=False):
     namespace = services._namespace(namespace)
-    producer_batch_id = services._identifier(producer_batch_id)
     source_row_id = services._identifier(source_row_id)
-    _hash(receipt_digest)
     _hash(record_sha256)
+    parent = {}
+    if not selected_record_only:
+        parent = {
+            "batch__producer_batch_id": services._identifier(producer_batch_id),
+            "batch__digest": _hash(receipt_digest),
+        }
+    elif producer_batch_id is not None or receipt_digest is not None:
+        services.deny()
     scope.permit("READ_INDEX", {"namespace": namespace, "source_row_id": source_row_id})
     row = ArchiveRecord.objects.select_related("batch").filter(
         namespace=namespace, source_row_id=source_row_id,
-        batch__namespace=namespace, batch__producer_batch_id=producer_batch_id,
-        batch__digest=receipt_digest, record_sha256=record_sha256,
+        batch__namespace=namespace, record_sha256=record_sha256, **parent,
     ).first()
     if row is None:
         services.deny()
     batch = row.batch
+    # Selected readers furnish only their visible record pins. The full,
+    # unchanged review mandate still receives the exact verified parent.
+    producer_batch_id, receipt_digest = batch.producer_batch_id, batch.digest
     exact = {
         "namespace": namespace, "producer_batch_id": producer_batch_id,
         "batch_id": str(batch.pk), "receipt_digest": receipt_digest,
@@ -150,6 +159,17 @@ def _result(event):
     }
 
 
+def _selected_result(event):
+    """No actor identifiers or parent/row UUIDs escape the selected projection."""
+    return {
+        **{key: getattr(event, key) for key in (
+            "kind", "finding", "sequence", "previous_digest", "digest",
+        )},
+        "status": "REVIEW_REQUIRED", "source_rights_verified": False,
+        "scientific_approval": False, "publication_authorized": False,
+    }
+
+
 def _history(row):
     events = list(ArchiveReviewEvent.objects.filter(record=row).order_by("sequence")[:9])
     if len(events) > 8:
@@ -177,11 +197,8 @@ def _check(scope, receipt):
     scope.pins()
 
 
-@mutation_service
-def append_review(*, namespace, producer_batch_id, source_row_id, receipt_digest,
-                  record_sha256, previous_digest, kind, finding, provider, subject_id,
-                  synthetic_fixtures_only=False, request_pins=None):
-    scope = ReviewScope(provider, subject_id, synthetic_fixtures_only, request_pins)
+def _append_review(*, scope, source_row_id, record_sha256, namespace, previous_digest, kind, finding,
+                   producer_batch_id=None, receipt_digest=None, selected_record_only=False):
     if (type(kind) is not str or kind not in {"TECHNICAL", "EDITORIAL"}
             or type(finding) is not str or finding not in {"ISSUE_NOTED", "NO_ISSUE_NOTED"}):
         services.deny()
@@ -189,6 +206,7 @@ def append_review(*, namespace, producer_batch_id, source_row_id, receipt_digest
     row, exact, scanner = _exact(
         scope=scope, namespace=namespace, producer_batch_id=producer_batch_id,
         source_row_id=source_row_id, receipt_digest=receipt_digest, record_sha256=record_sha256,
+        selected_record_only=selected_record_only,
     )
     if scope.actor.subject_id == row.batch.subject_id:
         services.deny()
@@ -207,8 +225,8 @@ def append_review(*, namespace, producer_batch_id, source_row_id, receipt_digest
             if len(events) >= 8 or previous_digest != (events[-1].digest if events else ""):
                 services.deny()
             event = ArchiveReviewEvent(
-                record=row, namespace=namespace, producer_batch_id=producer_batch_id,
-                batch_digest=receipt_digest, record_sha256=record_sha256,
+                record=row, namespace=row.namespace, producer_batch_id=exact['producer_batch_id'],
+                batch_digest=exact['receipt_digest'], record_sha256=row.record_sha256,
                 provider_id=scope.provider.provider_id, subject_id=scope.actor.subject_id,
                 auth_epoch=scope.actor.auth_epoch, role=scope.actor.role, kind=kind, finding=finding,
                 sequence=len(events)+1, previous_digest=previous_digest,
@@ -221,18 +239,40 @@ def append_review(*, namespace, producer_batch_id, source_row_id, receipt_digest
             if before != _fingerprint() or base != services._fingerprint():
                 services.deny()
             services._retain_response(scope, scanner)
-            return _result(event)
+            return _selected_result(event) if selected_record_only else _result(event)
     except IntegrityError:
         services.deny()
 
 
 @mutation_service
-def read_history(*, namespace, producer_batch_id, source_row_id, receipt_digest,
-                 record_sha256, provider, subject_id, synthetic_fixtures_only=False, request_pins=None):
+def append_review(*, namespace, producer_batch_id, source_row_id, receipt_digest,
+                  record_sha256, previous_digest, kind, finding, provider, subject_id,
+                  synthetic_fixtures_only=False, request_pins=None):
     scope = ReviewScope(provider, subject_id, synthetic_fixtures_only, request_pins)
+    return _append_review(
+        scope=scope, namespace=namespace, producer_batch_id=producer_batch_id,
+        source_row_id=source_row_id, receipt_digest=receipt_digest, record_sha256=record_sha256,
+        previous_digest=previous_digest, kind=kind, finding=finding,
+    )
+
+
+@mutation_service
+def append_selected_review(*, namespace, source_row_id, record_sha256, previous_digest,
+                           kind, finding, provider, subject_id,
+                           synthetic_fixtures_only=False, request_pins=None):
+    """Append an independent observation without requiring/disclosing parent pins."""
+    scope = ReviewScope(provider, subject_id, synthetic_fixtures_only, request_pins)
+    return _append_review(
+        scope=scope, namespace=namespace, source_row_id=source_row_id, record_sha256=record_sha256,
+        previous_digest=previous_digest, kind=kind, finding=finding, selected_record_only=True,
+    )
+
+def _read_history(*, scope, namespace, source_row_id, record_sha256, producer_batch_id=None,
+                  receipt_digest=None, selected_record_only=False):
     row, exact, scanner = _exact(
         scope=scope, namespace=namespace, producer_batch_id=producer_batch_id,
         source_row_id=source_row_id, receipt_digest=receipt_digest, record_sha256=record_sha256,
+        selected_record_only=selected_record_only,
     )
     scope.permit_review("READ_REVIEW_HISTORY", exact)
     events = _history(row)
@@ -249,5 +289,26 @@ def read_history(*, namespace, producer_batch_id, source_row_id, receipt_digest,
     services._retain_response(scope, scanner)
     sessions.retain_final_guard(current_history, failure=CaseConflict,
                                 code="written_archive_review_response_unavailable")
-    return {"events": [_result(event) for event in events],
+    project = _selected_result if selected_record_only else _result
+    return {"events": [project(event) for event in events],
             "current_digest": events[-1].digest if events else ""}
+
+@mutation_service
+def read_history(*, namespace, producer_batch_id, source_row_id, receipt_digest,
+                 record_sha256, provider, subject_id, synthetic_fixtures_only=False, request_pins=None):
+    scope = ReviewScope(provider, subject_id, synthetic_fixtures_only, request_pins)
+    return _read_history(
+        scope=scope, namespace=namespace, producer_batch_id=producer_batch_id,
+        source_row_id=source_row_id, receipt_digest=receipt_digest, record_sha256=record_sha256,
+    )
+
+
+@mutation_service
+def read_selected_history(*, namespace, source_row_id, record_sha256, provider, subject_id,
+                          synthetic_fixtures_only=False, request_pins=None):
+    """Read one exact observation chain under the existing full-record mandates."""
+    scope = ReviewScope(provider, subject_id, synthetic_fixtures_only, request_pins)
+    return _read_history(
+        scope=scope, namespace=namespace, source_row_id=source_row_id,
+        record_sha256=record_sha256, selected_record_only=True,
+    )

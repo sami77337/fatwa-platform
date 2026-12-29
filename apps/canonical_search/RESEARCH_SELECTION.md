@@ -1,4 +1,4 @@
-# Literal research-material grouping (backend only, optional)
+# Literal research-material grouping (protected native, optional)
 
 This bounded development projection contributes to owner items 235–241,
 SPEC-U05-021/022/023. It is **not** an AI Research Results launch or a verified
@@ -60,10 +60,22 @@ not rewritten, and there is no synthesized religious answer.
 
 ## Remaining boundary
 
-No browser/API route is introduced by this internal service. Future UI work
-must keep selection explicit, preserve exact pins/offsets through protected
-rendering, expose nonmention and truncation honestly, and use authorized original
-navigation rather than guessed links. Lesson/book adapters, retrieval/ranking
+The synthetic protected staff workspace now delegates cs_research_group on
+its existing /casework/staff/ POST route. It uses the same authenticated staff
+cookie, CSRF protection, form-field validation, request budget and loopback
+guard. With the independent feature flag enabled, an ordinary or semantic
+source opened after current OPEN/READ and SEARCH checks supplies a short-lived
+signed browser locator template. Direct READ-only source openings and draft
+answers do not issue locators. Copy 2–8 distinct source locators into the JSON
+selection list and replace the null range endpoints with explicit Unicode
+character offsets; supply phrases as a separate bounded JSON array. Scope is
+CASE unless SCOPED is explicitly selected. Duplicate JSON keys, malformed
+locators, wrong browser binding, stale pinned sources and denied authority reject
+the whole request. The native output is private/no-store, rendered while the
+canonical scope and source locks are held, and subject to final grant and flag
+checks after rendering; the original-source navigation retains its existing
+signed exact source-opening state. No new route, persisted note or scientific
+claim is involved. The form is a limited development aid, not the final design. Lesson/book adapters, retrieval/ranking
 of related materials, provider-backed source-bounded suggestions, authenticated
 scholarly facts, independent specialist evaluation and actual user workflow
 acceptance are separate unimplemented gates. No new source is granted by the

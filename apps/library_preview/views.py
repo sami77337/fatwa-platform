@@ -83,7 +83,11 @@ def _source_url(publication_id, position, filters):
 @safe_read
 def index(request):
     chosen = _filters(request)
-    result = services.browse(**chosen)
+    with services.browse_response_projection(**chosen) as result:
+        return _index(request, chosen, result)
+
+
+def _index(request, chosen, result):
     for row in result["items"]:
         row["url"] = reverse("library_preview:detail", args=[row["id"]]) + "?" + _query(chosen)
     result.update(_navigation(chosen))
