@@ -368,7 +368,7 @@ class ResearchSelectionHTTPTests(SearchFixture, TransactionTestCase):
 
     def setUp(self):
         super().setUp()
-        self.other_text = self.question + " other permitted synthetic source"
+        self.other_text = self.question + " other permitted synthetic source 😀زَكاة"
         self.other = self.new_case(self.other_text)
         self.grant(self.other["public_ref"])
         self.build()
@@ -393,8 +393,7 @@ class ResearchSelectionHTTPTests(SearchFixture, TransactionTestCase):
             "action": action, "case_ref": case_ref or self.receipt["public_ref"], **fields,
         }, response)
 
-    def ticket(self, receipt, original, *, start=0, end=None):
-        import json
+    def raw_ticket(self, receipt):
         import re
         from html import unescape
 
@@ -413,7 +412,12 @@ class ResearchSelectionHTTPTests(SearchFixture, TransactionTestCase):
         match = re.search(r'<textarea[^>]*id="research-source-locator"[^>]*>(.*?)</textarea>',
                           page.content.decode(), re.S)
         self.assertIsNotNone(match, "protected source locator missing")
-        item = json.loads(unescape(match.group(1)))
+        return unescape(match.group(1))
+
+    def ticket(self, receipt, original, *, start=0, end=None):
+        import json
+
+        item = json.loads(self.raw_ticket(receipt))
         self.assertIsNone(item["start"])
         self.assertIsNone(item["end"])
         return {**item, "start": start, "end": len(original) if end is None else end}
@@ -430,6 +434,74 @@ class ResearchSelectionHTTPTests(SearchFixture, TransactionTestCase):
                 selected if selected is not None else self.tickets()),
             "phrases": json.dumps([self.question.split()[1], "other"]), **fields,
         })
+
+    def native_fields(self):
+        fields = {f"{key}_{i}": "" for i in range(1, 9) for key in ("locator", "start", "end")}
+        point = self.other_text.index("😀") + 1
+        fields.update({
+            "locator_1": self.raw_ticket(self.receipt),
+            "start_1": "2", "end_1": str(len(self.question)),
+            "locator_2": self.raw_ticket(self.other),
+            "start_2": str(point), "end_2": str(point + len("زَكاة")),
+            "phrase_lines": "زَكاة\r\n" + self.question.split()[1] + "\r\n",
+            "scope": "SCOPED",
+        })
+        return fields
+
+    def native_report(self, fields, *, client=None, page=None):
+        return self.submit("cs_research_group_form", page or self.staff_page, client=client, **fields)
+
+    def test_native_form_uses_unchanged_locators_and_explicit_unicode_offsets(self):
+        page = self.submit("cs_open", self.staff_page)
+        self.assertContains(page, 'value="cs_research_group_form"')
+        self.assertContains(page, 'name="locator_8"')
+        self.assertContains(page, 'name="start_1"')
+        self.assertContains(page, 'name="end_1"')
+        self.assertContains(page, 'name="phrase_lines"')
+        fields = self.native_fields()
+        before = CaseEvent.objects.count()
+        response = self.native_report(fields)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertContains(response, "LITERAL_SELECTION_ONLY")
+        self.assertContains(response, '<pre class="original">زَكاة</pre>', html=True)
+        self.assertContains(response, f'data-selection-start="{fields["start_2"]}"')
+        self.assertContains(response, f'data-selection-end="{fields["end_2"]}"')
+        self.assertContains(response, 'value="cs_source"', count=2)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(CaseEvent.objects.count(), before)
+
+    def test_native_form_invalid_partial_forged_stale_and_cross_browser(self):
+        import json
+
+        fields = self.native_fields()
+        for update in (
+            {"start_2": "1e0"}, {"start_2": "١"}, {"start_2": "-1"},
+            {"start_2": "000000"}, {"end_2": ""},
+            {"start_8": "0"}, {"locator_8": " "},
+            {"locator_1": "[" * 1000},
+            {"locator_1": json.dumps({"state": "x", "state2": "y"})},
+            {"locator_1": fields["locator_1"].replace('"start":null', '"start":0')},
+            {"phrase_lines": "زَكاة\n\nother"},
+            {"phrase_lines": "زَكاة\rother"},
+            {"phrase_lines": "\n".join(str(i) for i in range(7))},
+        ):
+            with self.subTest(update=update):
+                self.assertEqual(self.native_report({**fields, **update}).status_code, 400)
+        token = json.loads(fields["locator_1"])
+        token["state"] += "x"
+        self.assertEqual(self.native_report({**fields, "locator_1": json.dumps(token)}).status_code, 400)
+        other_client, other_page = self.login()
+        self.assertEqual(self.native_report(fields, client=other_client, page=other_page).status_code, 400)
+        self.assertEqual(self.native_report({**fields, "scope": "CASE"}).status_code, 409)
+        self.authority.denied.add("SEARCH")
+        response = self.native_report(fields)
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn("زَكاة".encode(), response.content)
+        self.assertNotIn(b"LITERAL_SELECTION_ONLY", response.content)
+        self.authority.denied.clear()
+        self.answer()
+        self.build()
+        self.assertEqual(self.native_report(fields).status_code, 409)
 
     def test_native_exact_ranges_original_navigation_no_new_acceptance(self):
         tickets = self.tickets()

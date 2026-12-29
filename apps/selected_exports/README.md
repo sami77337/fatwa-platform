@@ -115,7 +115,12 @@ projection, including exact relationship targets. Media metadata omits original
 filenames, owner identity, filesystem location and storage backend/key.
 
 - JSON has schema `selected-export-records.v1` and a `records` array.
-- JSONL has one complete record per LF-terminated line.
+- JSONL has one complete record per LF-terminated line. New job admission
+  checks the cumulative actual UTF-8 file size (2 MiB) across all lines;
+  JSON and CSV are likewise preflighted before a new job is persisted. Legacy
+  already-admitted JSONL jobs retain their exact historical serializer and ZIP
+  bounds for request-key/rebuild/download replay, without retroactive truncation
+  or invalidating durable artifact bytes.
 - XLSX is a minimal deterministic SpreadsheetML workbook `records.xlsx`
   inside the selected-export ZIP. It has one RTL sheet named `Records`, the
   same eight headers, and one row per actual included record (maximum twenty).

@@ -1,9 +1,22 @@
 <form method="post" action="/casework/staff/" id="research-selection-form">{% csrf_token %}
-<input type="hidden" name="action" value="cs_research_group"><input type="hidden" name="case_ref" value="{{ desk.case_ref }}">
+<input type="hidden" name="action" value="cs_research_group_form"><input type="hidden" name="case_ref" value="{{ desk.case_ref }}">
 <h2>تجميع حرفي لمقاطع مصادر مختارة (تجريبي)</h2>
-<p>افتح النص الأصلي من نتائج البحث المصرح بها، وانسخ محدد كل مصدر إلى قائمة JSON تضم مصدرين إلى ثمانية. اختر بداية ونهاية كل مقطع صراحة بعدد حروف Unicode في الأصل (البداية مشمولة والنهاية غير مشمولة)، حتى 2000 حرف للمقطع. أدخل من عبارة إلى ست عبارات حرفية في قائمة JSON مستقلة. لا يُنشئ هذا المسار جوابًا ولا يحكم بتشابه الأحكام أو اختلافها.</p>
-<label for="research-selections">محددات المصادر والنطاقات المختارة</label><textarea id="research-selections" name="selections" rows="6" cols="50" maxlength="40000" dir="ltr" required></textarea>
-<label for="research-phrases">العبارات الحرفية المختارة (قائمة JSON)</label><textarea id="research-phrases" name="phrases" rows="3" cols="50" maxlength="4096" required></textarea>
+<p>افتح النص الأصلي من نتائج البحث المصرح بها، وانسخ محدد المصدر كما هو، دون تعديله. للمصدر المفتوح الآن يكون المحدد الأول معبأً إن أتيح. اختر مصدرين إلى ثمانية وحدد بداية ونهاية كل مقطع صراحة بعدد حروف Unicode في الأصل (البداية مشمولة والنهاية غير مشمولة)، حتى 2000 حرف للمقطع. تُحسب الحركات والحروف المنفصلة كلٌّ على حدة. لا يحكم هذا المسار بتشابه الأحكام أو اختلافها.</p>
+{% for slot in research_selection_slots %}
+{% if slot == 3 %}<details><summary>مصادر إضافية (اختياري)</summary>{% endif %}
+<fieldset>
+<legend>المصدر {{ slot }}{% if slot <= 2 %} (مطلوب){% endif %}</legend>
+<label for="research-locator-{{ slot }}">محدد المصدر كما نُسخ</label>
+<textarea id="research-locator-{{ slot }}" name="locator_{{ slot }}" rows="3" cols="32" maxlength="{{ research_locator_limit }}" dir="ltr"{% if slot <= 2 %} required{% endif %}>{% if slot == 1 %}{{ research_source_locator }}{% endif %}</textarea>
+<label for="research-start-{{ slot }}">بداية المقطع (من الصفر)</label>
+<input id="research-start-{{ slot }}" name="start_{{ slot }}" type="number" min="0" max="{{ research_offset_limit }}" step="1" dir="ltr"{% if slot <= 2 %} required{% endif %}>
+<label for="research-end-{{ slot }}">نهاية المقطع (غير مشمولة)</label>
+<input id="research-end-{{ slot }}" name="end_{{ slot }}" type="number" min="1" max="{{ research_offset_limit }}" step="1" dir="ltr"{% if slot <= 2 %} required{% endif %}>
+</fieldset>
+{% if forloop.last %}</details>{% endif %}
+{% endfor %}
+<label for="research-phrases">العبارات الحرفية المختارة (عبارة واحدة في كل سطر، من عبارة إلى ست)</label>
+<textarea id="research-phrases" name="phrase_lines" rows="3" cols="32" maxlength="4096" required></textarea>
 <label for="research-scope">نطاق القضايا</label><select id="research-scope" name="scope"><option value="CASE">هذه القضية</option><option value="SCOPED">القضايا المصرح بها الآن</option></select>
 <button>عرض الملاحظات الحرفية للمقاطع المختارة</button>
 </form>

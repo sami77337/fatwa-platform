@@ -445,27 +445,26 @@ def resolve_composite_part(
         return {**part, "raw": raw, "envelope_sha256": intent.payload_sha256}
 
 
+def _receipt_config_pins():
+    _enabled()
+    return (
+        getattr(settings, "FATWA_COMPOSITE_CHOICES_ENABLED", False) is True,
+        getattr(settings, "FATWA_COMPOSITE_RETRY_ENABLED", False) is True,
+        id(getattr(settings, "FATWA_COMPOSITE_DELIVERY_CAPABILITIES", None)),
+        id(getattr(settings, "FATWA_COMPOSITE_DELIVERY_PROVIDER_VERIFIER", None)),
+        id(getattr(settings, "FATWA_CASE_DELIVERY_APPROVAL_VERIFIER", None)),
+    )
+
+
 @mutation_service
 def record_composite_event(
     *, case_id, subject_id, provider, lease, event, verifier, synthetic_fixtures_only=False
 ):
-    _enabled()
-
-    def config_pins():
-        _enabled()
-        return (
-            getattr(settings, "FATWA_COMPOSITE_CHOICES_ENABLED", False) is True,
-            getattr(settings, "FATWA_COMPOSITE_RETRY_ENABLED", False) is True,
-            id(getattr(settings, "FATWA_COMPOSITE_DELIVERY_CAPABILITIES", None)),
-            id(getattr(settings, "FATWA_COMPOSITE_DELIVERY_PROVIDER_VERIFIER", None)),
-            id(getattr(settings, "FATWA_CASE_DELIVERY_APPROVAL_VERIFIER", None)),
-        )
-
-    config = config_pins()
+    config = _receipt_config_pins()
     retry_pins = []
 
     def final_check():
-        if config_pins() != config:
+        if _receipt_config_pins() != config:
             raise cases.CaseConflict("composite_context_changed")
         for check in retry_pins:
             check()

@@ -165,3 +165,20 @@ Browser harness uses Playwright1.58.0 installed only in the local test environme
 and the configured Chromium executable; shared dependency files were not edited.
 Existing eight-part/parser/storage bounds, private-release policy, external
 connector restrictions and all acceptance gates remain unchanged.
+
+### Native signed receipt commit boundary
+
+The receipt-only native action retains the same signed event and configured
+verifier through the enclosing staff case transaction, optional choice/retry
+boundary, source reread, and buffered HTML render. The final live signature,
+key status and expiry checks run before the owned transaction commits; pure
+source, exact configuration and retry trust pins remain current afterward.
+This covers native callback-time rollback, not post-commit network delivery or
+future revocation. Failed admission leaves the original attempt, queue
+intent, signed receipt/evidence counts, and audit chain unchanged. No new
+send, resend, retry, or provider transport was introduced.
+
+Synthetic PG regression: the actual HTML renderer can consume the event's
+remaining lifetime or trigger revocation of a trusted signing key while retry
+configuration is enabled. Both paths must return 409 without storing receipt
+or evidence, and the positive signed receipt/retry journeys remain covered.

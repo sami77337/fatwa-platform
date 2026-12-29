@@ -355,6 +355,10 @@ def attach_fixture(
                     actor = cases._identity(staff_provider, staff_subject_id, owner)
                 else:
                     actor = None
+                if actor is not None:
+                    privacy.staff("SOURCE_RECEIPT", source.pk, actor=actor, provider=staff_provider)
+                else:
+                    privacy.current("SOURCE_RECEIPT", source.pk)
                 if expected_revision is not None or expected_evidence_version is not None:
                     cases._mutation_versions(expected_revision, expected_evidence_version)
                     cases._versions(owner, expected_revision, expected_evidence_version)
@@ -367,7 +371,15 @@ def attach_fixture(
     scans.prepare_authorized([raw], authorize)
     checked = attachments._validate(raw, filename, media_type)
     storage = configured_storage()
-    with binding_locks(storage, [checked.sha256]), scan_receipts.boundary():
+    # Preserve the existing storage and atomic scanner boundary while keeping
+    # the exact receipt permission pinned until *after* the scanner's final
+    # projection callbacks and before committing the new evidence/binding.
+    with (
+        binding_locks(storage, [checked.sha256]),
+        synthetic_queue_atomic(),
+        privacy.projection(atomic=False),
+        scan_receipts.projection(),
+    ):
         row = _receipt(receipt_id)
         _lock(row.source, row.account)
         bound = EvidenceBinding.objects.filter(receipt=row).first()
@@ -379,6 +391,9 @@ def attach_fixture(
             identity = None
             if staff_subject_id is not None or staff_provider is not None:
                 identity = cases._identity(staff_provider, staff_subject_id, case)
+                privacy.staff("SOURCE_RECEIPT", row.pk, actor=identity, provider=staff_provider)
+            else:
+                privacy.current("SOURCE_RECEIPT", row.pk)
             if expected_revision is not None or expected_evidence_version is not None:
                 cases._mutation_versions(expected_revision, expected_evidence_version)
                 cases._versions(case, expected_revision, expected_evidence_version)

@@ -362,6 +362,59 @@ class SignedPrivateOriginalTests(LinkAssertions, PrivateOriginalFixture, Transac
             revoked.disable()
         self.exact_range(self.requester, url, self.raw)
 
+    def test_release_issuer_revocation_during_range_discards_response(self):
+        url = self.answer_url(self.requester, "status")
+        actor = self.directory.current
+        original = self.originals()
+        build = links._range_response
+
+        def revoke_issuer(*args, **kwargs):
+            response = build(*args, **kwargs)
+            self.directory.current = replace(actor, auth_epoch="revoked")
+            return response
+
+        try:
+            with patch.object(links, "_range_response", side_effect=revoke_issuer) as callback:
+                response = self.requester.get(url, HTTP_RANGE="bytes=0-15")
+            callback.assert_called_once()
+            self.denied_file(response, self.raw)
+        finally:
+            self.directory.current = actor
+        self.exact_range(self.requester, url, self.raw)
+        self.assertEqual(self.originals(), original)
+
+    def test_release_issuer_revocation_during_unsigned_file_read_discards_bytes(self):
+        path = f"/casework/status/answer-media/{self.part.pk}/"
+        actor = self.directory.current
+        raw_for_part = answer_media.raw_for_part
+        reads = 0
+
+        def revoke_issuer(row):
+            nonlocal reads
+            raw = raw_for_part(row)
+            if row.pk == self.part.pk:
+                reads += 1
+                # _requester_manifest's first verification already happened, and
+                # its release authority check precedes this second byte read.
+                if reads == 2:
+                    self.directory.current = replace(actor, auth_epoch="revoked")
+            return raw
+
+        try:
+            with (
+                override_settings(FATWA_PRIVATE_MEDIA_LINKS_ENABLED=False),
+                patch.object(answer_media, "raw_for_part", side_effect=revoke_issuer),
+            ):
+                response = self.requester.get(path)
+            self.assertGreaterEqual(reads, 2)
+            self.assertEqual(response.status_code, 404, response.content)
+            self.assertNotIn(self.raw, response.content)
+            self.assertNotIn("Content-Disposition", response)
+        finally:
+            self.directory.current = actor
+        with override_settings(FATWA_PRIVATE_MEDIA_LINKS_ENABLED=False):
+            self.assertEqual(self.requester.get(path).content, self.raw)
+
     def test_disabled_new_feature_preserves_existing_private_access_checks(self):
         with override_settings(FATWA_PRIVATE_MEDIA_LINKS_ENABLED=False):
             path = f"/casework/status/answer-media/{self.part.pk}/"

@@ -6,6 +6,7 @@ references, never a guessed external API address or a choice of another recipien
 
 import json
 import uuid
+from contextlib import contextmanager, nullcontext
 from dataclasses import fields
 from datetime import datetime
 from hmac import compare_digest
@@ -24,7 +25,7 @@ from apps.delivery_queue.signed_provider_receipts import (
     Ed25519ProviderEventVerifier,
     SignedProviderEvent,
 )
-from apps.platform_recovery.integration import mutation_service
+from apps.platform_recovery.integration import mutation_context, mutation_service
 
 from . import publication_proposal, retries, services
 from .models import CompositeDelivery, CompositeRetry
@@ -325,6 +326,44 @@ def decode_provider_bundle(raw):
         raise cases.CaseConflict("invalid_provider_bundle") from exc
 
 
+@mutation_context
+@contextmanager
+def receipt_boundary(
+    *, case_id, subject_id, provider, response_json, selection_mode=None,
+    synthetic_fixtures_only=False,
+):
+    """Retain signed receipt evidence until the native desk commit, after render.
+
+    Existing receipt service checks already protect its savepoint. The desk and
+    optional choice/retry contexts can run additional callbacks after that
+    service returns. Nothing may commit until the same configured verifier
+    revalidates the signed event through the outermost owned transaction.
+    """
+    config = services._receipt_config_pins()
+    _, _, event = decode_provider_bundle(response_json)
+    verifier = getattr(settings, "FATWA_COMPOSITE_DELIVERY_PROVIDER_VERIFIER", None)
+    retry_trust = (
+        (retries._trust(verifier), retries._approval_trust())
+        if retries.enabled() else None
+    )
+
+    def final_check():
+        if services._receipt_config_pins() != config:
+            raise cases.CaseConflict("composite_context_changed")
+        if retry_trust is not None:
+            retries._enabled()
+            if (retries._trust(verifier), retries._approval_trust()) != retry_trust:
+                raise cases.CaseConflict("composite_retry_trust_changed")
+
+    with legacy._provider_event_commit_boundary(
+        event, verifier, provider, synthetic_fixtures_only, final_check=final_check
+    ):
+        with legacy._staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (case, _):
+            prepared = services._prepare(case, subject_id, provider, selection_mode)
+            yield
+            services._reader(case, subject_id, provider, prepared)(case.public_ref)
+
+
 @mutation_service
 def apply_desk_action(
     *,
@@ -354,7 +393,17 @@ def apply_desk_action(
         Ed25519ProviderEventVerifier,
     ):
         raise cases.CaseConflict("composite_provider_verifier_unavailable")
-    with legacy._staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (case, _):
+    receipt = (
+        receipt_boundary(
+            case_id=case_id, subject_id=subject_id, provider=provider,
+            response_json=response_json, selection_mode=selection_mode,
+            synthetic_fixtures_only=synthetic_fixtures_only,
+        )
+        if action == "composite_receipt" else nullcontext()
+    )
+    with receipt, legacy._staff_case(
+        case_id, subject_id, provider, synthetic_fixtures_only
+    ) as (case, _):
         cases._versions(case, revision, evidence_version)
         prepared = services._prepare(case, subject_id, provider, selection_mode)
         if not queue._hex(plan_sha256) or not compare_digest(

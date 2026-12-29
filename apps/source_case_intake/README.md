@@ -90,6 +90,13 @@ V8 remains responsible for type/size validation, private storage, evidence versi
 authorization and rollback. Its attachment `source` stays `REQUESTER_UPLOAD` because
 the existing contract is used unchanged; `AttachmentBinding` supplies the external
 origin relationship. Replays validate bytes/name/type; changed content is rejected.
+The selected bound receipt has its own current READ and suppression boundary:
+staff uploads require the staff receipt READ in addition to the independently
+validated requester case capability; token-only uploads require the requester
+receipt READ. Pre-scan admission and the final locked write both check that same
+receipt. Its exact source and authority pins survive the scanner's final
+checks before the owned attachment transaction commits. A late denial does
+not append case evidence, attachment metadata or the immutable source binding.
 No new storage adapter, size increase or malware-scan claim is made. Captionless
 media remains held for review; it does not become a fabricated question.
 

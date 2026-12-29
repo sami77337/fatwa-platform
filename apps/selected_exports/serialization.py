@@ -162,6 +162,27 @@ def data_file(format, records):
     raise CaseConflict("export_format_invalid")
 
 
+def validate_new_data_scope(format, records):
+    """Reject new impossible/oversized scopes, retaining historical artifact replay.
+
+    JSONL's serializer has historically bounded each complete line and the ZIP,
+    rather than its cumulative data member. Preserve exact bytes for existing
+    admitted jobs, but reject new scopes exceeding the shared data-file bound.
+    Stop counting as soon as the bound is exceeded instead of joining all lines.
+    """
+    if format == "JSONL":
+        size = 0
+        for row in records:
+            _, raw = data_file(format, [row])
+            size += len(raw)
+            if size > MAX_FILE_BYTES:
+                raise CaseConflict("export_serialization_bound")
+        return
+    _, raw = data_file(format, records)
+    if len(raw) > MAX_FILE_BYTES:
+        raise CaseConflict("export_serialization_bound")
+
+
 def archive(*, job, records, files, outcomes):
     name, data = data_file(job.format, records)
     members = {name: data, **files}

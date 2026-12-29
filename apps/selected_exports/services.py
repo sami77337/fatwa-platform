@@ -16,7 +16,7 @@ from apps.research_workspace import services as research
 
 from . import policy, resources
 from .models import ExportArtifact, ExportEvent, ExportJob
-from .serialization import archive, data_file, digest
+from .serialization import archive, data_file, digest, validate_new_data_scope
 
 MAX_ITEMS = 20
 MAX_JOBS = 32
@@ -326,7 +326,7 @@ def prepare(
     ):
         cases._versions(case, expected_revision, expected_evidence_version)
         selection = []
-        xlsx_records = []
+        prepared_records = []
         for ordinal, value in enumerate(chosen, 1):
             record, _ = resources.read(
                 case=case,
@@ -337,11 +337,10 @@ def prepare(
                 include_files=include_files,
             )
             selection.append(resources.pin(value, record))
-            if format == "XLSX":
-                xlsx_records.append(record)
+            prepared_records.append(record)
         if format == "XLSX":
             # Reject unrepresentable spreadsheet scope before persisting a job.
-            data_file(format, xlsx_records)
+            data_file(format, prepared_records)
         ttl = getattr(settings, "FATWA_SELECTED_EXPORTS_TTL_SECONDS", 1800)
         if type(ttl) is not int or not 1 <= ttl <= 1800:
             raise cases.CaseConflict("export_expiry_configuration")
@@ -370,6 +369,10 @@ def prepare(
             job = existing
             event = _current(job, actor, common["provider"])
         else:
+            # The artifact's data member must be representable before admitting
+            # a new immutable job. Keep existing request-key replays unchanged.
+            if format != "XLSX":  # already validated above, including replay
+                validate_new_data_scope(format, prepared_records)
             if (
                 ExportJob.objects.filter(
                     case=case, provider_id=job.provider_id, subject_id=actor.subject_id
