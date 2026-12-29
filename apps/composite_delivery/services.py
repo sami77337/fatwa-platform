@@ -450,22 +450,53 @@ def record_composite_event(
     *, case_id, subject_id, provider, lease, event, verifier, synthetic_fixtures_only=False
 ):
     _enabled()
-    with legacy._staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (case, _):
-        binding, prepared = _bound(case, subject_id, provider)
-        if getattr(event, "plan_fingerprint", None) != binding.approval.plan_fingerprint:
-            from . import retries
 
-            return retries.record_locked(
-                case=case,
-                subject_id=subject_id,
-                provider=provider,
-                lease=lease,
-                event=event,
-                verifier=verifier,
-            )
-        result = record_signed_provider_event(lease=lease, event=event, verifier=verifier)
-        _reader(case, subject_id, provider, prepared)(case.public_ref)
-        return result
+    def config_pins():
+        _enabled()
+        return (
+            getattr(settings, "FATWA_COMPOSITE_CHOICES_ENABLED", False) is True,
+            getattr(settings, "FATWA_COMPOSITE_RETRY_ENABLED", False) is True,
+            id(getattr(settings, "FATWA_COMPOSITE_DELIVERY_CAPABILITIES", None)),
+            id(getattr(settings, "FATWA_COMPOSITE_DELIVERY_PROVIDER_VERIFIER", None)),
+            id(getattr(settings, "FATWA_CASE_DELIVERY_APPROVAL_VERIFIER", None)),
+        )
+
+    config = config_pins()
+    retry_pins = []
+
+    def final_check():
+        if config_pins() != config:
+            raise cases.CaseConflict("composite_context_changed")
+        for check in retry_pins:
+            check()
+
+    with legacy._provider_event_commit_boundary(
+        event, verifier, provider, synthetic_fixtures_only, final_check=final_check
+    ):
+        with legacy._staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (case, _):
+            binding, prepared = _bound(case, subject_id, provider)
+            if getattr(event, "plan_fingerprint", None) != binding.approval.plan_fingerprint:
+                from . import retries
+
+                trust = retries._trust(verifier), retries._approval_trust()
+
+                def retry_check():
+                    retries._enabled()
+                    if (retries._trust(verifier), retries._approval_trust()) != trust:
+                        raise cases.CaseConflict("composite_retry_trust_changed")
+
+                retry_pins.append(retry_check)
+                return retries.record_locked(
+                    case=case,
+                    subject_id=subject_id,
+                    provider=provider,
+                    lease=lease,
+                    event=event,
+                    verifier=verifier,
+                )
+            result = record_signed_provider_event(lease=lease, event=event, verifier=verifier)
+            _reader(case, subject_id, provider, prepared)(case.public_ref)
+            return result
 
 
 @mutation_service

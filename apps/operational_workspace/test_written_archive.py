@@ -3,9 +3,10 @@ from datetime import timedelta
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
-from unittest.mock import patch
+from unittest.mock import patch, PropertyMock
 from urllib.parse import urlencode
 
+from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TransactionTestCase, override_settings
 from django.utils import timezone
@@ -22,6 +23,7 @@ from apps.upload_security.test_support import configure_scanner
 from tests.casework.test_http import hidden
 from tools.written_fatwa_preview.test_bundle import fixture, package
 from tools.written_fatwa_preview.partitioner import partition_bundle
+from tools.written_fatwa_preview.native_preflight import Receipt
 from . import written_archive as archive
 
 PATH="/casework/operations/written-archive/"
@@ -169,6 +171,124 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertGreaterEqual(response.status_code,400)
         self.assertNotIn(b"PRIVATE_TEST_ONLY",response.content)
         self.assertEqual(self.counts(),before)
+    def test_final_scanner_callback_revocation_discards_preview(self):
+        client, page = self.login()
+        before = self.counts()
+        real = Receipt.pins
+        middleware = session_middleware._check
+        in_final = False
+        in_receipt = False
+        revoked = False
+
+        def final_check(*args, **kwargs):
+            nonlocal in_final
+            in_final = True
+            return middleware(*args, **kwargs)
+
+        def receipt_pins(receipt):
+            nonlocal in_receipt
+            in_receipt = True
+            try:
+                return real(receipt)
+            finally:
+                in_receipt = False
+
+        def spec():
+            nonlocal revoked
+            if in_final and in_receipt:
+                revoked = True
+                # Even a callback returning the admitted spec cannot leave a
+                # scanner that is no longer configured at the HTTP boundary.
+                settings.FATWA_UPLOAD_SCANNER = None
+            return self.scanner.current
+
+        with override_settings(FATWA_UPLOAD_SCANNER=self.scanner), \
+                patch.object(session_middleware, "_check", final_check), \
+                patch.object(Receipt, "pins", receipt_pins), \
+                patch.object(type(self.scanner), "spec", new_callable=PropertyMock, side_effect=spec):
+            response = self.request_preview(client, page)
+        self.assertTrue(revoked)
+        self.assertIn(response.status_code, {403, 404, 409})
+        self.assertNotIn(b"PRIVATE_TEST_ONLY", response.content)
+        self.assertEqual(self.counts(), before)
+
+    def test_final_preview_authority_callback_revocation_discards_preview(self):
+        client, page = self.login()
+        before = self.counts()
+        real = Receipt.pins
+        epoch = self.archive_authority.projection_epoch
+        middleware = session_middleware._check
+        in_final = False
+        receipt_checked = False
+        revoked = False
+
+        def final_check(*args, **kwargs):
+            nonlocal in_final
+            in_final = True
+            return middleware(*args, **kwargs)
+
+        def receipt_pins(receipt):
+            nonlocal receipt_checked
+            real(receipt)
+            if in_final:
+                receipt_checked = True
+
+        def projection_epoch():
+            nonlocal revoked
+            value = epoch()
+            if receipt_checked:
+                revoked = True
+                settings.FATWA_WRITTEN_ARCHIVE_AUTHORITY = None
+            return value
+
+        with override_settings(FATWA_WRITTEN_ARCHIVE_AUTHORITY=self.archive_authority), \
+                patch.object(session_middleware, "_check", final_check), \
+                patch.object(Receipt, "pins", receipt_pins), \
+                patch.object(self.archive_authority, "projection_epoch", projection_epoch):
+            response = self.request_preview(client, page)
+        self.assertTrue(revoked)
+        self.assertIn(response.status_code, {403, 404, 409})
+        self.assertNotIn(b"PRIVATE_TEST_ONLY", response.content)
+        self.assertEqual(self.counts(), before)
+
+    def test_final_authority_callback_changes_same_scanner_spec_discards_preview(self):
+        client, page = self.login()
+        before = self.counts()
+        real = Receipt.pins
+        epoch = self.archive_authority.projection_epoch
+        middleware = session_middleware._check
+        in_final = False
+        receipt_checked = False
+        changed = False
+
+        def final_check(*args, **kwargs):
+            nonlocal in_final
+            in_final = True
+            return middleware(*args, **kwargs)
+
+        def receipt_pins(receipt):
+            nonlocal receipt_checked
+            real(receipt)
+            if in_final:
+                receipt_checked = True
+
+        def projection_epoch():
+            nonlocal changed
+            value = epoch()
+            if receipt_checked:
+                changed = True
+                self.scanner.current = replace(self.scanner.current, signature_version="SYNTHETIC-next")
+            return value
+
+        with patch.object(session_middleware, "_check", final_check), \
+                patch.object(Receipt, "pins", receipt_pins), \
+                patch.object(self.archive_authority, "projection_epoch", projection_epoch):
+            response = self.request_preview(client, page)
+        self.assertTrue(changed)
+        self.assertIn(response.status_code, {403, 404, 409})
+        self.assertNotIn(b"PRIVATE_TEST_ONLY", response.content)
+        self.assertEqual(self.counts(), before)
+
     def test_blocked_scan_and_malformed_zip_no_preview(self):
         client,page=self.login();before=self.counts()
         self.scanner.changes={"status":"BLOCKED"}

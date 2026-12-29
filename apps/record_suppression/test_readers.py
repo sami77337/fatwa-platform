@@ -272,3 +272,58 @@ class ExportSuppressionTests(SuppressionFixture, export_fixture.ExportFixture, T
             "RESTORE", kind="TRANSCRIPT_LINK", identifier=selected.identifier, subject="editor"
         )
         self.assertEqual(self.download_export(job)["raw"], raw)
+
+
+@override_settings(**FEATURES, FATWA_SOURCE_CASE_INTAKE_ENABLED=True)
+class SourceReceiptSuppressionTests(Fixture, TransactionTestCase):
+    def test_legacy_review_queue_never_releases_suppressed_original(self):
+        from dataclasses import replace
+
+        from apps.source_case_intake import desk_services, simulators
+        from apps.source_case_intake import services as intake
+        from apps.source_case_intake.models import EvidenceBinding, SourceReceipt
+
+        candidates = [
+            intake.ingest(
+                raw=raw, context=simulators.context(source), synthetic_fixtures_only=True
+            )
+            for raw, source in (
+                (simulators.telegram(parent=99), "telegram"),
+                (simulators.youtube(parent=99), "youtube"),
+            )
+        ]
+        self.assertEqual([row["status"] for row in candidates], ["NEEDS_REVIEW"] * 2)
+        hidden, visible = [row["receipt_id"] for row in candidates]
+        raw = SourceReceipt.objects.get(pk=hidden)
+        original_text = raw.original_text
+        self.assertTrue(original_text)
+        actor = self.directory.identities["mufti"]
+        self.directory.identities["mufti"] = replace(
+            actor, case_keys=actor.case_keys | {intake.REVIEW_SCOPE}
+        )
+        self.suppression_authority.choices += (("SOURCE_RECEIPT", hidden),)
+        pin = catalog.target("SOURCE_RECEIPT", hidden)
+        for action in ("READ_AUDIT", "SOFT_DELETE", "RESTORE"):
+            self.suppression_authority.grants.add(
+                ("admin", action, "SOURCE_RECEIPT", hidden, pin.source_digest)
+            )
+        common = self.suppression_common("mufti")
+        before = list(SourceReceipt.objects.order_by("pk").values())
+        self.assertCountEqual(
+            [row["receipt_id"] for row in intake.review_queue(**common)], [hidden, visible]
+        )
+        self.change(kind="SOURCE_RECEIPT", identifier=hidden)
+        native = desk_services.inbox(state="review", **common)["receipts"]
+        self.assertEqual([row["receipt_id"] for row in native], [visible])
+        legacy = intake.review_queue(**common)
+        self.assertEqual([row["receipt_id"] for row in legacy], [visible])
+        self.assertNotIn(original_text, str(legacy))
+        self.assertNotIn(hidden, str(legacy))
+        self.assertFalse(EvidenceBinding.objects.exists())
+        self.assertEqual(list(SourceReceipt.objects.order_by("pk").values()), before)
+
+        self.change("RESTORE", kind="SOURCE_RECEIPT", identifier=hidden)
+        self.assertCountEqual(
+            [row["receipt_id"] for row in intake.review_queue(**common)], [hidden, visible]
+        )
+        self.assertEqual(list(SourceReceipt.objects.order_by("pk").values()), before)

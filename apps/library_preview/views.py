@@ -9,6 +9,8 @@ from django.http import HttpResponse
 from django.shortcuts import render
 from django.urls import reverse
 
+from apps.data_privacy import integration as privacy
+from apps.data_privacy.services import PrivacyDenied
 from apps.editorial_search.highlights import first_literal_phrase
 from apps.editorial_search.query_terms import normalize_editorial_search
 from apps.public_answer_media.navigation import publication_recordings_url
@@ -137,6 +139,18 @@ def detail(request, publication_id):
 
 
 def _detail(request, publication_id, chosen, *, edition, fatwa_reference=""):
+    # Direct READ is independent of discovery/search. Returning from a search
+    # can carry a query in the URL, but it never supplies a current SEARCH grant.
+    # This operation is inside the ordinary/FT publication projection so even
+    # a grant revoked during rendering rejects the already computed match.
+    answer_match = None
+    if normalize_editorial_search(chosen["query"]):
+        try:
+            privacy.public("PUBLICATION", edition["id"], action="SEARCH")
+        except PrivacyDenied:
+            pass
+        else:
+            answer_match = first_literal_phrase(edition["body"], chosen["query"])
     for source in edition["references"] + edition["relations"]["references"]:
         source["url"] = _source_url(publication_id, source["position"], chosen)
     return render(
@@ -145,7 +159,7 @@ def _detail(request, publication_id, chosen, *, edition, fatwa_reference=""):
         {
             "edition": edition,
             "editorial_category_url": editorial_category_url(edition["category"]),
-            "answer_match": first_literal_phrase(edition["body"], chosen["query"]),
+            "answer_match": answer_match,
             "fatwa_reference": fatwa_reference,
             "knowledge_url": _knowledge_url(publication_id),
             "recordings_url": publication_recordings_url(publication_id),

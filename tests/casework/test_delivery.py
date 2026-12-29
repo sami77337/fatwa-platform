@@ -187,6 +187,121 @@ class CaseDeliveryTests(CaseDeliveryFixture, TransactionTestCase):
         ):
             self.assertNotIn(secret, str(status))
 
+    def test_expiry_during_final_case_identity_check_cannot_commit_provider_receipt(self):
+        self.approve()
+        self.stage()
+        lease = self.reserve()
+        event = self.event(lease, expires_at=(self.now + timedelta(seconds=5)).isoformat())
+        before = list(DeliveryAuditEvent.objects.values())
+        resolve = self.directory.resolve
+        advanced = False
+
+        def delayed(subject):
+            nonlocal advanced
+            if ProviderReceipt.objects.filter(pk=event.receipt_reference).exists():
+                advanced = True
+                self.now += timedelta(seconds=6)
+            return resolve(subject)
+
+        with patch.object(self.directory, "resolve", side_effect=delayed):
+            with self.assertRaisesRegex(queue.QueueConflict, "provider_receipt_unverified"):
+                self.record(lease, event)
+        self.assertTrue(advanced)
+        self.assertEqual(ProviderReceipt.objects.count(), 0)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 0)
+        self.assertEqual(DeliveryIntent.objects.get(pk=lease.intent_key).state, "LEASED")
+        self.assertEqual(before, list(DeliveryAuditEvent.objects.values()))
+        queue.verify_audit_chain()
+
+    def test_revocation_during_final_case_identity_check_cannot_commit_provider_receipt(self):
+        self.approve()
+        self.stage()
+        lease = self.reserve()
+        event = self.event(lease)
+        before = list(DeliveryAuditEvent.objects.values())
+        revoked = set()
+        self.directory.projection_epoch = lambda: repr((
+            self.directory.epoch, self.directory.role, sorted(self.directory.refs),
+        ))
+        self.channel_verifier = self.verifier(is_key_revoked=lambda key: key in revoked)
+        resolve = self.directory.resolve
+
+        def changed(subject):
+            if ProviderReceipt.objects.filter(pk=event.receipt_reference).exists():
+                revoked.add(event.key_id)
+            return resolve(subject)
+
+        with patch.object(self.directory, "resolve", side_effect=changed):
+            with self.assertRaisesRegex(queue.QueueConflict, "provider_receipt_unverified"):
+                self.record(lease, event)
+        self.assertIn(event.key_id, revoked)
+        self.assertEqual(ProviderReceipt.objects.count(), 0)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 0)
+        self.assertEqual(DeliveryIntent.objects.get(pk=lease.intent_key).state, "LEASED")
+        self.assertEqual(before, list(DeliveryAuditEvent.objects.values()))
+        queue.verify_audit_chain()
+
+    def test_final_provider_callback_cannot_outlive_case_identity_generation(self):
+        self.approve()
+        self.stage()
+        lease = self.reserve()
+        event = self.event(lease)
+        self.directory.projection_epoch = lambda: repr((
+            self.directory.epoch, self.directory.role, sorted(self.directory.refs),
+        ))
+        before = list(DeliveryAuditEvent.objects.values())
+        final_identity_checked = False
+        resolve = self.directory.resolve
+
+        def directory_read(subject):
+            nonlocal final_identity_checked
+            if ProviderReceipt.objects.filter(pk=event.receipt_reference).exists():
+                final_identity_checked = True
+            return resolve(subject)
+
+        def key_status(key):
+            if final_identity_checked:
+                self.directory.epoch = "changed-in-final-key-status"
+            return False
+
+        self.channel_verifier = self.verifier(is_key_revoked=key_status)
+        with patch.object(self.directory, "resolve", side_effect=directory_read):
+            with self.assertRaisesRegex(s.CaseConflict, "case_approver_identity_changed"):
+                self.record(lease, event)
+        self.assertEqual(self.directory.epoch, "changed-in-final-key-status")
+        self.assertEqual(ProviderReceipt.objects.count(), 0)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 0)
+        self.assertEqual(DeliveryIntent.objects.get(pk=lease.intent_key).state, "LEASED")
+        self.assertEqual(before, list(DeliveryAuditEvent.objects.values()))
+        queue.verify_audit_chain()
+
+    def test_dynamic_provider_key_status_with_stable_identity_and_exact_replay(self):
+        self.approve()
+        self.stage()
+        lease = self.reserve()
+        event = self.event(lease)
+        self.directory.projection_epoch = lambda: repr((
+            self.directory.epoch, self.directory.role, sorted(self.directory.refs),
+        ))
+        self.channel_verifier = self.verifier(is_key_revoked=lambda key: False)
+        result = self.record(lease, event)
+        before = list(DeliveryAuditEvent.objects.values())
+        self.assertEqual(self.record(lease, event), result)
+        self.assertEqual(before, list(DeliveryAuditEvent.objects.values()))
+        self.assertEqual(ProviderReceipt.objects.count(), 1)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 1)
+        queue.verify_audit_chain()
+
+    def test_dynamic_provider_key_status_without_identity_generation_fails_closed(self):
+        self.approve()
+        self.stage()
+        lease = self.reserve()
+        self.channel_verifier = self.verifier(is_key_revoked=lambda key: False)
+        with self.assertRaisesRegex(s.CaseConflict, "answer_editor_identity_snapshot_required"):
+            self.record(lease)
+        self.assertEqual(ProviderReceipt.objects.count(), 0)
+        self.assertEqual(DeliveryIntent.objects.get(pk=lease.intent_key).state, "LEASED")
+
     def test_scholarly_approval_and_explicit_split_required_before_return(self):
         with self.assertRaises(s.CaseConflict):
             self.request()

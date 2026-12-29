@@ -82,6 +82,17 @@ class Scope:
         self.deadline=min(deadline,actor.valid_until)
         self.calls=[]
 
+    def configuration_pins(self):
+        # These checks deliberately make no provider/authority/scan callbacks.
+        # A callback may return its previous epoch after revoking the actual
+        # configured route, identity or feature gate.
+        require_admission()
+        if (not enabled()
+            or getattr(settings, "FATWA_WRITTEN_ARCHIVE_AUTHORITY", None) is not self.selected[0]
+            or getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None) is not self.directory
+            or self.deadline <= timezone.now()):
+            _fail()
+
     def pins(self):
         require_admission()
         current=_policy()
@@ -89,6 +100,7 @@ class Scope:
             or identity.configured(self.provider) is not self.directory
             or identity.epoch(self.provider)!=self.epoch or self.deadline<=timezone.now()):
             _fail()
+        self.configuration_pins()
 
     def _grant(self,action,resource):
         try:
@@ -114,9 +126,20 @@ class Scope:
         self.pins()
 
 
+def _scanner_configuration_pins(selected):
+    # Scanner.spec is callback-bearing. Ensure the admitted scanner, policy
+    # and synthetic allowance are still actually configured afterward.
+    if (getattr(settings, "FATWA_UPLOAD_SECURITY_ENABLED", False) is not True
+        or getattr(settings, "FATWA_UPLOAD_SCAN_POLICY", None) is not selected[1]
+        or getattr(settings, "FATWA_UPLOAD_SCANNER", None) is not selected[3]
+        or (getattr(settings, "FATWA_UPLOAD_SECURITY_ALLOW_SYNTHETIC", False) is True) != selected[5]):
+        _fail()
+
+
 def _scanner_selected():
     selected=scan_services.configuration()
     if selected[4] is None:_fail()
+    _scanner_configuration_pins(selected)
     return selected
 
 
@@ -543,6 +566,14 @@ def workspace(request):
                 if _scanner_selected()!=selected:_fail()
                 receipt.pins()
                 scope.pins()
+                # The route/identity epoch check may have changed the exact
+                # scanner spec even if the configured object is unchanged.
+                if _scanner_selected()!=selected:_fail()
+                # Every callback above has finished. Recheck actual route
+                # and scanner configuration and receipt deadline without
+                # callbacks before the preview can leave middleware.
+                scope.configuration_pins()
+                _scanner_configuration_pins(selected)
                 require_current_deadlines(receipt)
             except ArchiveError as exc:raise cases.CaseConflict("written_archive_scan_changed") from exc
         final()

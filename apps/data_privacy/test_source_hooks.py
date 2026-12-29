@@ -91,6 +91,44 @@ class PublicSourcePrivacyTests(ExactGrants, PreviewFixture, TransactionTestCase)
         self.admit("SOURCE_VERSION", self.source_id, "PUBLISH", actor="publisher")
         self.assertEqual(self.client.get(self.detail_url).status_code, 200)
 
+    def test_public_detail_read_does_not_inherit_highlight_search_permission(self):
+        from apps.library_preview import views
+
+        self.admit("PUBLICATION", self.edition["id"], "READ", actor=None, level="PUBLIC")
+        self.admit("ANSWER", self.edition_row.answer_id, "PUBLISH", actor="publisher")
+        self.admit("SOURCE_VERSION", self.source_id, "PUBLISH", actor="publisher")
+        query = self.edition_row.body.split()[0]
+        # The direct read remains permitted, but no search-derived placement
+        # or match marker may be produced without the separate SEARCH grant.
+        page = self.client.get(self.detail_url, {"q": query})
+        self.assertNotContains(page, 'id="answer-match"')
+        self.assertContains(page, self.edition_row.body)
+        with patch.object(views, "first_literal_phrase", side_effect=AssertionError("search without grant")):
+            self.assertContains(self.client.get(self.detail_url, {"q": query}), self.edition_row.body)
+        key = self.admit("PUBLICATION", self.edition["id"], "SEARCH", actor=None, level="PUBLIC")[0]
+        self.assertContains(self.client.get(self.detail_url, {"q": query}), 'id="answer-match"')
+        del self.privacy.grants[key]
+        self.assertNotContains(self.client.get(self.detail_url, {"q": query}), 'id="answer-match"')
+
+    def test_public_detail_highlight_revoked_during_html_render_is_withheld(self):
+        from apps.library_preview import views
+
+        self.public_copy()
+        query = self.edition_row.body.split()[0]
+        key = self.admit("PUBLICATION", self.edition["id"], "SEARCH", actor=None, level="PUBLIC")[0]
+        original = views.render
+
+        def render_then_revoke(*args, **kwargs):
+            response = original(*args, **kwargs)
+            del self.privacy.grants[key]
+            return response
+
+        with patch.object(views, "render", side_effect=render_then_revoke):
+            denied = self.client.get(self.detail_url, {"q": query})
+        self.assertEqual(denied.status_code, 404)
+        self.assertNotIn(self.edition_row.body.encode(), denied.content)
+        self.assertNotContains(self.client.get(self.detail_url, {"q": query}), 'id="answer-match"')
+
     def test_private_reference_search_and_open_have_separate_current_source_grants(self):
         self.admit("CASE", self.receipt["case_id"], "READ", "SEARCH")
         target = self.label("SOURCE_VERSION", self.source_id)

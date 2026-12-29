@@ -9,10 +9,11 @@ from django.conf import settings
 from django.db import connection
 
 from apps.casework import services as cases
+from apps.casework.models import CaseEvidence
 from apps.data_privacy import integration as privacy
 from apps.data_privacy import services as privacy_policy
 from apps.delivery_queue.services import synthetic_queue_atomic
-from apps.platform_recovery.integration import mutation_service
+from apps.platform_recovery.integration import mutation_context, mutation_service
 from apps.precise_citations.boundary import scope
 from apps.research_library import services as library
 
@@ -109,6 +110,51 @@ def reject_linked_original(evidence):
             and apps.get_model(label).objects.filter(evidence_id=evidence.pk).exists()
         ):
             raise cases.CaseConflict("ai_tag_linked_source_unsupported")
+
+
+def retain_response_pins(config, base, snapshot, *guard_pairs):
+    """Keep exact domain pins through the outer session authority's last callbacks.
+
+    The authority and identity epochs are specified as pure, current revisions;
+    never re-run provider generation or processing callbacks here.
+    """
+    def final():
+        check_config(config)
+        for guard, privacy_guard in guard_pairs:
+            guard.final_pins(verify_files=False)
+            privacy_guard.final_pins()
+        pin, text = snapshot[8], snapshot[9]
+        evidence_id, version, source_digest, start, end = pin
+        evidence = CaseEvidence.objects.filter(
+            pk=evidence_id, case_id=base["case_id"], kind="ORIGINAL", version=version,
+        ).first()
+        if (
+            evidence is None
+            or evidence.text_sha256 != source_digest
+            or cases._digest(evidence.text) != source_digest
+            or evidence.text[start:end] != text
+        ):
+            raise cases.CaseConflict("ai_tag_response_source_changed")
+        reject_linked_original(evidence)
+        # Other final pins may observe callbacks that change live settings.
+        killed = getattr(settings, "FATWA_AI_DISABLED_PROVIDERS", frozenset())
+        require_enabled()
+        if (
+            getattr(settings, "FATWA_AI_TAG_HTTP_ENABLED", False) is not True
+            or getattr(settings, "FATWA_AI_TAG_AUTHORITY", None) is not config[0]
+            or getattr(settings, "FATWA_AI_TAG_PROVIDER", None) is not config[2]
+            or getattr(settings, "FATWA_AI_TAG_REVIEWED_CATALOGUE", None) is not config[4]
+            or type(killed) not in (set, frozenset)
+            or frozenset(killed) != config[6]
+        ):
+            raise cases.CaseConflict("ai_tag_response_configuration_changed")
+
+    final()
+    from apps.private_media.links import retain_projection
+    from apps.staff_sessions.integration import retain_final_guard
+
+    retain_projection(final)
+    retain_final_guard(final, failure=cases.CaseConflict, code="ai_tag_response_unavailable")
 
 
 @privacy.contextual
@@ -208,8 +254,9 @@ def selected(
     check_config(config)
 
 
-@mutation_service
-def suggest(
+@mutation_context
+@contextmanager
+def suggestion_projection(
     *,
     case_id,
     subject_id,
@@ -222,8 +269,9 @@ def suggest(
     end,
     expected_catalogue_digest,
     synthetic_fixtures_only=False,
+    retain_http_response=False,
 ):
-    """No writes; candidates are explicitly unreviewed and require separate human action."""
+    """Hold current source and authority pins through the caller's response rendering."""
     if connection.in_atomic_block or synthetic_fixtures_only is not True:
         raise cases.CaseConflict("ai_tag_outer_synthetic_boundary_required")
     if (
@@ -262,6 +310,10 @@ def suggest(
         with selected(*arguments) as initial:
             snapshot, initial_guard, initial_privacy, text = initial
         check_config(config)
+    # HTTP can be disabled by the initial authority callbacks even while the
+    # independent service task remains enabled. Do not start its provider then.
+    if retain_http_response and getattr(settings, "FATWA_AI_TAG_HTTP_ENABLED", False) is not True:
+        raise cases.CaseConflict("ai_tag_http_disabled")
     deadline = monotonic() + DEADLINE_SECONDS
     request = TagRequest(
         TASK,
@@ -287,17 +339,7 @@ def suggest(
                 status = "OUTPUT_REJECTED"
     except Exception:
         status = "PROVIDER_FAILED"
-    with synthetic_queue_atomic():
-        with selected(*arguments) as current:
-            if current[0] != snapshot:
-                raise cases.CaseConflict("ai_tag_current_source_changed")
-        # Recheck the original admission, not merely freshly issued grants.
-        initial_guard.final_pins()
-        initial_privacy.final_pins()
-        current[1].final_pins()
-        current[2].final_pins()
-        check_config(config)
-    return {
+    result = {
         "status": status,
         "review_state": "UNREVIEWED",
         "catalogue_id": config[4].catalogue_id,
@@ -316,3 +358,90 @@ def suggest(
             {"tag_id": v.tag_id, "start": v.start, "end": v.end} for v in candidates
         ),
     }
+    with synthetic_queue_atomic():
+        with selected(*arguments) as current:
+            if current[0] != snapshot:
+                raise cases.CaseConflict("ai_tag_current_source_changed")
+            labels = {tag.tag_id: tag.label for tag in config[4].entries}
+            rows = tuple(
+                {
+                    **entry,
+                    "label": labels[entry["tag_id"]],
+                    "text": current[3][entry["start"] - start : entry["end"] - start],
+                }
+                for entry in result["candidates"]
+            )
+            yield result, rows
+        # Recheck the original admission, not merely freshly issued grants.
+        initial_guard.final_pins()
+        initial_privacy.final_pins()
+        current[1].final_pins()
+        current[2].final_pins()
+        check_config(config)
+        if retain_http_response:
+            retain_response_pins(
+                config, base, snapshot, (initial_guard, initial_privacy),
+                (current[1], current[2]),
+            )
+
+
+@mutation_service
+def suggest(**kwargs):
+    """Service-only API retains its original ephemeral candidate schema."""
+    with suggestion_projection(**kwargs) as (result, _):
+        return result
+
+
+@mutation_context
+@contextmanager
+def preparation_projection(*, case_id, subject_id, provider, expected_revision,
+                           expected_evidence_version, start, end,
+                           synthetic_fixtures_only=False,
+                           retain_http_response=False):
+    """Resolve only one native ORIGINAL locator; no provider call and no write."""
+    if (
+        connection.in_atomic_block
+        or synthetic_fixtures_only is not True
+        or type(start) is not int
+        or type(end) is not int
+        or not 0 <= start < end
+        or end - start > MAX_WINDOW
+        or type(expected_revision) is not int
+        or type(expected_evidence_version) is not int
+    ):
+        raise cases.CaseConflict("ai_tag_invalid_input")
+    base = dict(case_id=cases._uuid(case_id), subject_id=subject_id,
+                provider=provider, synthetic_fixtures_only=True)
+    config = configuration()
+    # Only metadata before the retained native scope; original bytes and all
+    # rendering are inside selected(), where exact authority is checked.
+    rows = list(CaseEvidence.objects.filter(case_id=base["case_id"], kind="ORIGINAL", version=1)
+                .values_list("pk", "text_sha256")[:2])
+    if len(rows) != 1:
+        raise cases.CaseConflict("ai_tag_exact_original_required")
+    evidence_id, source_digest = rows[0]
+    arguments = (
+        base, config, expected_revision, expected_evidence_version, evidence_id,
+        source_digest, start, end, config[5],
+    )
+    with synthetic_queue_atomic():
+        with selected(*arguments) as current:
+            yield {
+                "source": {
+                    "evidence_id": str(evidence_id),
+                    "digest": source_digest,
+                    "revision": expected_revision,
+                    "evidence_version": expected_evidence_version,
+                    "start": start,
+                    "end": end,
+                },
+                "catalogue_id": config[4].catalogue_id,
+                "catalogue_version": config[4].version,
+                "catalogue_digest": config[5],
+                "text": current[3],
+            }
+        current[1].final_pins()
+        current[2].final_pins()
+        check_config(config)
+        if retain_http_response:
+            retain_response_pins(config, base, current[0], (current[1], current[2]))

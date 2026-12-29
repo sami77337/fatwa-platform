@@ -611,6 +611,14 @@ class AnswerMatchNavigationTests(SimpleTestCase):
         )
         policy.enable()
         self.addCleanup(policy.disable)
+        # This template-only suite supplies fabricated, already-admitted DTOs.
+        # The real privacy/source admission can access DB ledgers even when
+        # privacy is disabled; its native HTTP tests run separately on PG.
+        from . import views
+
+        admission = patch.object(views.privacy, "public", return_value=None)
+        admission.start()
+        self.addCleanup(admission.stop)
         self.client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
         self.publication_id = str(uuid.uuid4())
         self.detail_url = reverse("library_preview:detail", args=[self.publication_id])

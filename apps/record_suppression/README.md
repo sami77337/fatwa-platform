@@ -123,7 +123,7 @@ checks. No fresh permission callback runs in those final pins.
 | Idempotent intake replay | `_public` independently checks the saved case before returning a reference |
 | Organizer queue/details/notes/editors | Existing actual-actor operational privacy gates before rows/counts |
 | Case lifecycle desk/inbox | CASE veto plus retained pure checks after its final callbacks; no state conversion |
-| Attachments, answer parts, transcript links, source receipts | Existing original/source privacy calls before DTOs, labels and bytes |
+| Attachments, answer parts, transcript links, source receipts | Existing original/source privacy calls before DTOs, labels and bytes; legacy unbound source-review queue independently checks current SEARCH and READ before projecting each receipt |
 | Precise/timed/PDF citations and scholarly links | Existing pinned source boundaries, including nested source consumption |
 | Canonical FTS and research/library search | Current source veto before hits, snippets, facets and counts; stored index is not authority |
 | Selected exports / offline readers | Current source checks before returning an already built managed artifact |
