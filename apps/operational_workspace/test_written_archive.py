@@ -701,6 +701,110 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertNotIn(event.digest.encode(),response.content)
         self.assertEqual(ArchiveReviewEvent.objects.count(),1)
 
+    def selected_review_post(self, client, page, action="read_selected_history", **changes):
+        fields={"csrfmiddlewaretoken":hidden(page,"csrfmiddlewaretoken"),"action":action,
+                "synthetic":"yes",**{key:self.review_exact[key]
+                    for key in ("namespace","source_row_id","record_sha256")}}
+        if action=="append_selected_review":
+            fields.update(previous_digest="",kind="TECHNICAL",finding="ISSUE_NOTED",confirm="yes")
+        return client.post(PATH,urlencode({**fields,**changes}),
+                           content_type="application/x-www-form-urlencoded")
+
+    def test_native_record_only_review_history_and_append_no_parent_disclosure(self):
+        _,_,reviewer,page=self.enable_review()
+        batch=ArchiveBatch.objects.get()
+        row=ArchiveRecord.objects.get(source_row_id="000001")
+        self.store_authority.denied.add("READ_ARCHIVE")
+        before=self.counts()
+        single=self.exact_read(reviewer,page,"read_record",source_row_id=row.source_row_id)
+        self.assertContains(single,'value="read_selected_history"')
+        self.assertNotContains(single,batch.digest)
+        self.assertGreaterEqual(self.exact_read(reviewer,page).status_code,400)
+        self.store_authority.calls.clear()
+        self.assertContains(self.selected_review_post(reviewer,single),"REVIEW_REQUIRED")
+        first=self.selected_review_post(reviewer,single,"append_selected_review")
+        event=ArchiveReviewEvent.objects.get()
+        self.assertContains(first,event.digest)
+        self.assertContains(first,'value="append_selected_review"')
+        self.assertEqual(event.subject_id,"other")
+        self.assertEqual(event.record_id,row.pk)
+        self.assertGreaterEqual(self.selected_review_post(reviewer,single,"append_selected_review").status_code,400)
+        second=self.selected_review_post(reviewer,first,"append_selected_review",
+                    previous_digest=event.digest,kind="EDITORIAL",finding="NO_ISSUE_NOTED")
+        self.assertContains(second,"NO_ISSUE_NOTED")
+        history=self.selected_review_post(reviewer,second)
+        self.assertContains(history,event.digest)
+        self.assertContains(history,ArchiveReviewEvent.objects.get(sequence=2).digest)
+        for response in (first,second,history):
+            for value in (batch.producer_batch_id,batch.raw_sha256,batch.manifest_sha256,batch.digest,
+                          str(batch.pk),str(row.pk),'data-fatwa-id="000002"',"PRIVATE_TEST_ONLY",
+                          "synthetic-mfa-directory","epoch-1","<bdi>other</bdi>"):
+                self.assertNotContains(response,value)
+            self.assertIn("no-store",response["Cache-Control"])
+        self.assertNotIn("READ_ARCHIVE",{call["action"] for call in self.store_authority.calls})
+        grants=[call["resource"] for call in self.review_authority.calls
+                    if call["action"] in {"APPEND_REVIEW","READ_REVIEW_HISTORY"}]
+        self.assertTrue(grants)
+        for grant in grants:
+            self.assertEqual(grant["receipt_digest"],batch.digest)
+            self.assertEqual(grant["record_sha256"],row.record_sha256)
+            self.assertEqual(grant["record_id"],str(row.pk))
+        self.assertEqual(self.counts(),before)
+
+    def test_native_record_only_review_independent_grants_stale_and_final_checks(self):
+        admin,admin_page,reviewer,page=self.enable_review()
+        before=self.counts()
+        for changes in ({"record_sha256":"f"*64},{"source_row_id":"000002"},
+                        {"namespace":"wrong"},{"receipt_digest":"f"*64},
+                        {"csrfmiddlewaretoken":"bad"},{"synthetic":"no"},
+                        {"kind":"SCHOLARLY"},{"finding":"APPROVED"},{"confirm":"no"}):
+            with self.subTest(changes=changes):
+                response=self.selected_review_post(reviewer,page,"append_selected_review",**changes)
+                self.assertGreaterEqual(response.status_code,400)
+                self.assertNotIn(b"ISSUE_NOTED",response.content)
+        self.review_authority.allow_uploader=True
+        self.assertGreaterEqual(self.selected_review_post(admin,admin_page,"append_selected_review").status_code,400)
+        for grant in ("READ_INDEX","SCAN_READ","READ_RECORD"):
+            self.store_authority.denied={grant}
+            self.assertGreaterEqual(self.selected_review_post(reviewer,page).status_code,400)
+            self.assertGreaterEqual(self.selected_review_post(reviewer,page,"append_selected_review").status_code,400)
+        self.store_authority.denied={"READ_ARCHIVE"}
+        self.review_authority.denied={"APPEND_REVIEW"}
+        self.assertEqual(self.selected_review_post(reviewer,page).status_code,200)
+        self.assertGreaterEqual(self.selected_review_post(reviewer,page,"append_selected_review").status_code,400)
+        self.assertEqual(ArchiveReviewEvent.objects.count(),0)
+        self.review_authority.denied.clear()
+        original=ArchiveReviewEvent.save
+        def revoke(event,*args,**kwargs):
+            original(event,*args,**kwargs)
+            self.review_authority.denied.add("APPEND_REVIEW")
+        with patch.object(ArchiveReviewEvent,"save",revoke):
+            self.assertGreaterEqual(self.selected_review_post(reviewer,page,"append_selected_review").status_code,400)
+        self.assertEqual(ArchiveReviewEvent.objects.count(),0)
+        self.review_authority.denied.clear()
+        self.assertEqual(self.selected_review_post(reviewer,page,"append_selected_review").status_code,200)
+        event=ArchiveReviewEvent.objects.get()
+        self.review_authority.denied={"READ_REVIEW_HISTORY"}
+        self.assertGreaterEqual(self.selected_review_post(reviewer,page).status_code,400)
+        self.review_authority.denied.clear()
+        real=archive.render
+        def render_revoke(*args,**kwargs):
+            result=real(*args,**kwargs)
+            self.review_authority.denied.add("READ_REVIEW_HISTORY")
+            return result
+        with patch.object(archive,"render",side_effect=render_revoke):
+            response=self.selected_review_post(reviewer,page)
+        self.assertGreaterEqual(response.status_code,400)
+        self.assertNotIn(event.digest.encode(),response.content)
+        self.review_authority.denied.clear()
+        self.late_use_revocation(
+            lambda:self.selected_review_post(reviewer,page),
+            lambda:self.review_authority.denied.add("READ_REVIEW_HISTORY"),
+            event.digest.encode(),"text/html",expected_subject="other",
+        )
+        self.assertEqual(self.counts(),before)
+        self.assertEqual(ArchiveReviewEvent.objects.count(),1)
+
     def enable_images(self):
         self.enable_store()
         self.image_authority=NativeImageAuthority()
@@ -849,7 +953,7 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertNotEqual(response["Content-Type"],"image/png")
         self.assertNotIn(b"\x89PNG",response.content)
 
-    def late_use_revocation(self, post, revoke, expected_marker, expected_type):
+    def late_use_revocation(self, post, revoke, expected_marker, expected_type, *, expected_subject="admin"):
         """Exercise actual middleware: revoke a domain grant inside its final USE callback."""
         original=session_middleware._check
         observed=[]
@@ -871,7 +975,7 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
                 self.session_authority.hook=old_hook
         with patch.object(session_middleware,"_check",side_effect=final_boundary):
             denied=post()
-        self.assertIn("admin",observed)
+        self.assertIn(expected_subject,observed)
         self.assertEqual(denied.status_code,404,denied.content)
         self.assertJSONEqual(denied.content,{"error":"written_archive_response_unavailable"})
         self.assertNotIn(expected_marker,denied.content)

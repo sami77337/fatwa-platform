@@ -1,0 +1,23 @@
+{% extends "casework/base.html" %}
+{% block title %}تجميع حرفي للمقاطع المختارة{% endblock %}
+{% block content %}
+<section id="research-selection-result"><h1>التجميع الحرفي للمقاطع المختارة</h1>
+<p><bdi>{{ result.status }}</bdi> · نموذج تطوير ببيانات اصطناعية. لا جواب مولّد ولا مقارنة علمية ولا اعتماد.</p>
+<p>عدم التطابق الحرفي داخل النطاق المختار لا يعني نفي المعنى أو عدم وجود العبارة خارج النطاق. أرقام العبارات والمقاطع تبدأ من الصفر.</p>
+<form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="cs_open"><input type="hidden" name="case_ref" value="{{ case_ref }}"><button>العودة إلى البحث</button></form>
+<h2>العبارات المختارة</h2>
+<ul>{% for phrase in result.phrases %}<li>{{ forloop.counter0 }}: {{ phrase }}</li>{% endfor %}</ul>
+{% for entry in material_rows %}<article data-selection-start="{{ entry.material.locator.start }}" data-selection-end="{{ entry.material.locator.end }}">
+<h2>المقطع {{ forloop.counter0 }}: {{ entry.material.label }}</h2>
+<p>القضية <bdi>{{ entry.material.case_ref }}</bdi>، النطاق {{ entry.material.locator.start }}–{{ entry.material.locator.end }}، بصمة المحدد <bdi>{{ entry.material.locator.pin_digest }}</bdi></p>
+<pre class="original">{{ entry.material.text }}</pre>
+<details><summary>بصمات المصدر ونسخته الدقيقة</summary><pre dir="ltr">{{ entry.pin_json }}</pre></details>
+<ul>{% for observation in entry.material.observations %}<li>عبارة {{ observation.phrase_index }}: <bdi>{{ observation.state }}</bdi>{% if observation.limited %} · توجد مطابقات إضافية لم تُعرض{% endif %}
+{% if observation.occurrences %}<ul>{% for occurrence in observation.occurrences %}<li>{{ occurrence.start }}–{{ occurrence.end }}: {{ occurrence.text }}</li>{% endfor %}</ul>{% endif %}</li>{% endfor %}</ul>
+<form method="post" action="/casework/staff/#canonical-source">{% csrf_token %}<input type="hidden" name="action" value="{{ entry.source.action }}"><input type="hidden" name="case_ref" value="{{ entry.source.case_ref }}"><input type="hidden" name="state" value="{{ entry.source.state }}"><button>فتح المصدر الأصلي المصرح به</button></form>
+{% if entry.material.segment_url %}<p><a href="{{ entry.material.segment_url }}">فتح المقطع المراجع من التسجيل</a></p>{% endif %}
+</article>{% endfor %}
+<h2>مجموعات نمط التطابق الحرفي وحده</h2>
+<ul>{% for cluster in result.clusters %}<li>العبارات: {% if cluster.phrase_indices %}{{ cluster.phrase_indices|join:", " }}{% else %}لا تطابق في المقاطع المحددة{% endif %}؛ المقاطع: {{ cluster.material_indices|join:", " }}</li>{% endfor %}</ul>
+</section>
+{% endblock %}

@@ -24,7 +24,7 @@ from apps.experimental_publication.models import PublicationEdition
 from apps.intake_workflow.guards import require_owned_database
 from apps.knowledge_links import services as knowledge
 from apps.knowledge_links.models import KnowledgeRevision
-from apps.platform_recovery.integration import mutation_service
+from apps.platform_recovery.integration import mutation_context, mutation_service
 
 from .policy import PreviewPolicy
 
@@ -355,7 +355,7 @@ def _media_boundary():
         # This collection owns filtered, emitted-only deadline tracking below.
         # Do not retain deadlines for candidates subsequently removed by browse.
         with synthetic_queue_atomic(), answer_use_boundary(), media_projection_boundary(retain_deadlines=False):
-            yield
+            yield bounds
         # The atomic media epoch read can itself span a deadline. No authority
         # callbacks follow this final clock. Browse retains only emitted grants,
         # preserving its established removal of already-expired earlier rows.
@@ -389,85 +389,164 @@ def _listing_item(row, needle):
     return {**item, "match_reasons": reasons}
 
 
+def _lock_catalog_cases(selected):
+    # Hold every declared case (and any existing dependencies) in deterministic
+    # order. The projection never scans unlisted publication candidates.
+    case_ids = PublicationEdition.objects.filter(
+        pk__in=[g.publication_id for g in selected.publications]
+    ).values_list("case_id", flat=True)
+    from apps.precise_citations.integration import prelock_cases
+
+    case_ids = prelock_cases(case_ids)
+    list(Case.objects.filter(pk__in=case_ids).order_by("pk").select_for_update())
+    return case_ids
+
+
+def _browse_locked(selected, chosen):
+    query, category, material, page = (
+        chosen["query"], chosen["category"], chosen["material"], chosen["page"]
+    )
+    available = []
+    for grant in selected.publications:
+        try:
+            with _current(selected, grant.publication_id) as edition:
+                _privacy_edition(edition, action="SEARCH")
+                projected = _projection(selected, edition)
+            # Publish to the response collection only after the context's
+            # return-boundary checks succeeded. Failed exits cannot leave a
+            # stale item, category or count in the response.
+            available.append((edition, projected))
+        except PreviewUnavailable:
+            continue
+    # Revalidate the whole collected batch after the last projection. A
+    # per-item context exit cannot protect an earlier item while later ones
+    # are assembled. Do this before deriving any facet, count or page.
+    checked = []
+    for edition, projected in available:
+        try:
+            deadline = publication._require_publication_sources(edition.case, edition.citations)
+        except cases.CaseConflict:
+            continue
+        checked.append((projected, deadline))
+    _recheck(selected)
+    now = timezone.now()
+    checked = [(row, end) for row, end in checked if end is None or end > now]
+    available = [row for row, _ in checked]
+    available.sort(key=lambda row: (normalize_editorial_search(row["title"]), row["id"]))
+    categories = sorted({row["category"] for row in available}, key=normalize_editorial_search)
+    needle = normalize_editorial_search(query)
+    category_key = normalize_editorial_search(category)
+    matched = []
+    for row in available:
+        source_text = " ".join(
+            str(source[key]) for source in row["references"] for key in SOURCE_FIELDS
+        )
+        haystack = normalize_editorial_search(
+            " ".join((row["title"], row["category"], row["body"], source_text))
+        )
+        if (
+            (not needle or needle in haystack)
+            and (not category_key or normalize_editorial_search(row["category"]) == category_key)
+            and (material != "reference" or row["references"])
+        ):
+            # Listing does not duplicate the publication body.
+            matched.append(_listing_item(row, needle))
+    start = (page - 1) * PAGE_SIZE
+    result = {
+        "items": matched[start : start + PAGE_SIZE],
+        "categories": categories,
+        "total": len(matched),
+        "has_previous": page > 1,
+        "has_next": start + PAGE_SIZE < len(matched),
+        "filters": chosen,
+    }
+    _recheck(selected)
+    # A single final clock covers grants checked earlier in the pass too.
+    # Expiry during sorting/filtering fails closed instead of exposing any
+    # stale result or rebuilding an unbounded, repeatedly expiring response.
+    now = timezone.now()
+    if any(end is not None and end <= now for _, end in checked):
+        raise PreviewUnavailable()
+    _retain_deadlines((selected.valid_until, *(end for _, end in checked)), replace=True)
+    return result
+
+
 @mutation_service
 @_media_boundary()
 def browse(*, query: str = "", category: str = "", material: str = "", page: int = 1) -> dict:
     chosen = filters(query=query, category=category, material=material, page=page)
     selected = _start()
-    available = []
-    # Hold every selected case in a deterministic order until the catalog snapshot
-    # is collected, so a concurrent withdrawal cannot leave an earlier row visible
-    # while a later grant is being processed. No global/private-case scan.
     with transaction.atomic():
-        case_ids = PublicationEdition.objects.filter(
-            pk__in=[g.publication_id for g in selected.publications]
-        ).values_list("case_id", flat=True)
-        from apps.precise_citations.integration import prelock_cases
+        _lock_catalog_cases(selected)
+        return _browse_locked(selected, chosen)
 
-        case_ids = prelock_cases(case_ids)
-        list(Case.objects.filter(pk__in=case_ids).order_by("pk").select_for_update())
-        for grant in selected.publications:
-            try:
-                with _current(selected, grant.publication_id) as edition:
-                    _privacy_edition(edition, action="SEARCH")
-                    projected = _projection(selected, edition)
-                # Publish to the response collection only after the context's
-                # return-boundary checks succeeded. Failed exits cannot leave a
-                # stale item, category or count in the response.
-                available.append((edition, projected))
-            except PreviewUnavailable:
-                continue
-        # Revalidate the whole collected batch after the last projection. A
-        # per-item context exit cannot protect an earlier item while later ones
-        # are assembled. Do this before deriving any facet, count or page.
-        checked = []
-        for edition, projected in available:
-            try:
-                deadline = publication._require_publication_sources(edition.case, edition.citations)
-            except cases.CaseConflict:
-                continue
-            checked.append((projected, deadline))
-        _recheck(selected)
-        now = timezone.now()
-        checked = [(row, end) for row, end in checked if end is None or end > now]
-        available = [row for row, _ in checked]
-        available.sort(key=lambda row: (normalize_editorial_search(row["title"]), row["id"]))
-        categories = sorted({row["category"] for row in available}, key=normalize_editorial_search)
-        needle = normalize_editorial_search(query)
-        category_key = normalize_editorial_search(category)
-        matched = []
-        for row in available:
-            source_text = " ".join(
-                str(source[key]) for source in row["references"] for key in SOURCE_FIELDS
-            )
-            haystack = normalize_editorial_search(
-                " ".join((row["title"], row["category"], row["body"], source_text))
-            )
+
+def _catalog_state(case_ids):
+    """Pin exactly the declared batch's canonical and relationship histories."""
+    from apps.knowledge_links.models import KnowledgeAction
+    from apps.public_knowledge.services import _canonical
+
+    return (
+        _canonical(case_ids),
+        list(
+            KnowledgeRevision.objects.filter(publication__case_id__in=case_ids)
+            .order_by("pk")
+            .values()
+        ),
+        list(
+            KnowledgeAction.objects.filter(revision__publication__case_id__in=case_ids)
+            .order_by("pk")
+            .values()
+        ),
+    )
+
+
+@mutation_context
+@privacy.public_contextual
+@contextmanager
+def browse_response_projection(
+    *, query: str = "", category: str = "", material: str = "", page: int = 1
+):
+    """Keep the complete bounded catalog authority through actual HTML rendering.
+
+    Off-page and nonmatching authorized rows still contribute facets/counts, so
+    retain the whole collection, not merely the page rows. Re-derive the exact
+    result after render. The view only mutates a copy. After the citation/media
+    coordinator's own exit checks, compare pure canonical/configuration pins
+    and every consumed deadline before leaving the owning transaction.
+    """
+    from apps.delivery_queue.services import synthetic_queue_atomic
+    from apps.public_knowledge.services import _source_configuration
+
+    chosen = filters(query=query, category=category, material=material, page=page)
+    selected = _start()
+    try:
+        with synthetic_queue_atomic():
+            case_ids = _lock_catalog_cases(selected)
+            before = _catalog_state(case_ids)
+            configuration = _source_configuration()
+            provider = getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None)
+            with _media_boundary() as bounds:
+                result = _browse_locked(selected, chosen)
+                first_deadlines = tuple(bounds)
+                yield deepcopy(result)
+                _recheck(selected)
+                if _browse_locked(selected, chosen) != result:
+                    raise PreviewUnavailable()
+                bounds.extend(first_deadlines)
+            # Do not call an authority after these pure state and clock checks.
             if (
-                (not needle or needle in haystack)
-                and (not category_key or normalize_editorial_search(row["category"]) == category_key)
-                and (material != "reference" or row["references"])
+                _catalog_state(case_ids) != before
+                or _source_configuration() != configuration
+                or getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None) is not provider
             ):
-                # Listing does not duplicate the publication body.
-                matched.append(_listing_item(row, needle))
-        start = (page - 1) * PAGE_SIZE
-        result = {
-            "items": matched[start : start + PAGE_SIZE],
-            "categories": categories,
-            "total": len(matched),
-            "has_previous": page > 1,
-            "has_next": start + PAGE_SIZE < len(matched),
-            "filters": chosen,
-        }
-        _recheck(selected)
-        # A single final clock covers grants checked earlier in the pass too.
-        # Expiry during sorting/filtering fails closed instead of exposing any
-        # stale result or rebuilding an unbounded, repeatedly expiring response.
-        now = timezone.now()
-        if any(end is not None and end <= now for _, end in checked):
-            raise PreviewUnavailable()
-        _retain_deadlines((selected.valid_until, *(end for _, end in checked)), replace=True)
-        return result
+                raise PreviewUnavailable()
+            _recheck(selected)
+            now = timezone.now()
+            if any(deadline <= now for deadline in bounds):
+                raise PreviewUnavailable()
+    except cases.CaseConflict:
+        raise PreviewUnavailable() from None
 
 
 @mutation_service

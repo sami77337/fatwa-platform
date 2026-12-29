@@ -178,6 +178,42 @@ class CatalogExpiryTests(RightsFixture, TransactionTestCase):
                 [item["id"] for item in result], [] if chosen else [str(self.second.pk)]
             )
 
+    def test_http_catalog_denies_expired_filtered_facet_during_render(self):
+        from apps.library_preview import views
+
+        # The first publication is not itself on the page: its authorization
+        # still controls the emitted category facet. The later source-free row
+        # cannot make that earlier category survive the render boundary.
+        client = Client(REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        chosen = {"q": self.second.title, "page": 1}
+        baseline = client.get("/library-preview/", chosen)
+        self.assertEqual(baseline.context["total"], 1)
+        self.assertEqual([row["id"] for row in baseline.context["items"]], [str(self.second.pk)])
+        self.assertIn(self.first.category, baseline.context["categories"])
+        original_render = views.render
+
+        for method in (client.get, client.head):
+            clock = [timezone.now()]
+            future = clock[0] + timedelta(minutes=2)
+
+            def expire_after_render(*args, **kwargs):
+                response = original_render(*args, **kwargs)
+                clock[0] = future
+                return response
+
+            with (
+                self.subTest(method=method),
+                patch.object(rights.timezone, "now", side_effect=lambda: clock[0]),
+                patch.object(views, "render", side_effect=expire_after_render),
+            ):
+                denied = method("/library-preview/", chosen)
+            self.assertEqual(denied.status_code, 404)
+            self.assertNotIn(self.first.category, denied.content.decode())
+            self.assertIn("no-store", denied["Cache-Control"])
+        recovered = client.get("/library-preview/", chosen)
+        self.assertEqual(recovered.status_code, 200)
+        self.assertIn(self.first.category, recovered.context["categories"])
+
     def test_http_get_and_head_do_not_disclose_expired_row_or_category(self):
         options = {
             **WEB_SETTINGS,

@@ -398,29 +398,38 @@ def _partition_action(request, scope):
 def _review_action(request,scope):
     from apps.written_archive import review
     action=request.POST.get("action")
-    keys={"namespace","producer_batch_id","source_row_id","receipt_digest","record_sha256"}
+    selected=action in {"append_selected_review","read_selected_history"}
+    append=action in {"append_review","append_selected_review"}
+    keys={"namespace","source_row_id","record_sha256"}
+    if not selected:
+        keys|={"producer_batch_id","receipt_digest"}
     fields=keys|{"csrfmiddlewaretoken","action","synthetic"}
-    if action=="append_review":
+    if append:
         fields|={"previous_digest","kind","finding","confirm"}
-    elif action!="read_history":
+    elif action not in {"read_history","read_selected_history"}:
         raise ArchiveError("wrong_form")
     if (request.content_type!="application/x-www-form-urlencoded" or request.FILES
         or set(request.POST)!=fields or any(len(request.POST.getlist(k))!=1 for k in request.POST)
         or request.POST["synthetic"]!="yes"
-        or action=="append_review" and request.POST["confirm"]!="yes"):
+        or append and request.POST["confirm"]!="yes"):
         raise ArchiveError("wrong_form")
     exact={key:request.POST[key] for key in keys}
     common=dict(**exact,provider=scope.provider,subject_id=scope.actor.subject_id,
                 synthetic_fixtures_only=True,request_pins=scope.pins)
     scope.recheck()
-    context={"storage_enabled":True,"review_enabled":True,"review_exact":exact}
-    if action=="append_review":
-        event=review.append_review(previous_digest=request.POST["previous_digest"],
-                                   kind=request.POST["kind"],finding=request.POST["finding"],**common)
-        context.update(review_event=event,review_predecessor=event["digest"])
+    context={"storage_enabled":True,"review_enabled":True}
+    context["selected_review_exact" if selected else "review_exact"]=exact
+    if append:
+        project=review.append_selected_review if selected else review.append_review
+        event=project(previous_digest=request.POST["previous_digest"],
+                      kind=request.POST["kind"],finding=request.POST["finding"],**common)
+        context["selected_review_event" if selected else "review_event"]=event
+        context["review_predecessor"]=event["digest"]
     else:
-        history=review.read_history(**common)
-        context.update(review_history=history,review_predecessor=history["current_digest"])
+        project=review.read_selected_history if selected else review.read_history
+        history=project(**common)
+        context["selected_review_history" if selected else "review_history"]=history
+        context["review_predecessor"]=history["current_digest"]
     response=private(render(request,"operational_workspace/written_archive.html",context))
     scope.recheck()
     sessions.retain_final_guard(scope.pins,failure=cases.CaseConflict,
@@ -434,7 +443,7 @@ def _storage_action(request,scope):
     action=request.POST.get("action")
     if action == "store_partition":
         return _partition_action(request, scope)
-    if action in {"append_review","read_history"}:
+    if action in {"append_review","read_history","append_selected_review","read_selected_history"}:
         return _review_action(request,scope)
     if action in {"view_image","view_record_image"}:
         return _image_action(request,scope)
@@ -469,6 +478,8 @@ def _storage_action(request,scope):
         context["stored_record"]=result
         context["records"]=[result["record"]]
         context["record_plan_form"]={key:result[key] for key in ("namespace","source_row_id","record_sha256")}
+        if context["review_enabled"]:
+            context["selected_review_exact"]=context["record_plan_form"]
         if _image_enabled():
             context["record_image_forms"],context["record_image_forms_truncated"]=_record_image_forms(result)
     response=private(render(request,"operational_workspace/written_archive.html",context))

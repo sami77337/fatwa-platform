@@ -8,15 +8,17 @@ scholarly decision, or public edition.
 
 The app is installed only in the campaign development composition, with the
 explicit `FATWA_WRITTEN_ARCHIVE_STORE_ENABLED=False` and independent
-`FATWA_WRITTEN_ARCHIVE_STORE_AUTHORITY=None` defaults. It exposes **no HTTP route**.
+`FATWA_WRITTEN_ARCHIVE_STORE_AUTHORITY=None` defaults. The service itself exposes no HTTP route; the independent synthetic
+MFA/CSRF-bound operational adapter is documented in
+[WRITTEN_ARCHIVE.md](../operational_workspace/WRITTEN_ARCHIVE.md).
 The earlier ephemeral preview (OPEN/SCAN/PREVIEW) neither enables this store nor
 grants archive access. The internal synthetic service requires a current
 configured operational identity, a separate ArchiveStoreAuthority, the
 owned PostgreSQL guard and existing recovery admission. When sessions are
 enabled, only a current operations RequestDirectory may be passed. No browser
-inputs supply provider, subject, epoch, or role. A future HTTP integration must
-bind MFA, CSRF, current route grants and final response/middleware checks; this
-slice does not implement that integration.
+inputs supply provider, subject, epoch, or role. The operational adapter
+binds MFA, CSRF, current route grants and final response/middleware checks;
+that does not activate the production service.
 
 Independently authorized actions:
 
@@ -111,7 +113,23 @@ The only observations are TECHNICAL or EDITORIAL, ISSUE_NOTED or NO_ISSUE_NOTED.
 No free-form ruling or edited text is accepted. A recorded observation does not
 change REVIEW_REQUIRED, verify source rights, approve scholarship, publish
 anything, or create a live Case. Restored events are historical evidence, not
-current access or review grants. No route or production activation is included.
+current access or review grants. The separately default-off operational route is available for the synthetic
+review workflow; no production activation is included.
+
+A reader with only the exact selected-record projection (namespace, stable row
+ID, immutable record digest) may also use `review.read_selected_history` and
+`review.append_selected_review`. The exact parent is resolved only after the
+current READ_INDEX grant; SCAN_READ, READ_RECORD and the same independent full
+READ_REVIEW_HISTORY or APPEND_REVIEW mandate bind the actual existing parent,
+record and uploader internally. No READ_ARCHIVE right is needed or created.
+The selected projection exposes only finding, kind, sequence, predecessor
+and observation digest, plus the REVIEW_REQUIRED/false approval markers; it
+does not disclose actor identities, parent pins or internal row/event IDs.
+Stale predecessor, self-review, scanner denial, revocation, and immutable
+history checks are identical to the full-pin path. The native operational
+MFA/CSRF route provides selected-record history and append forms under the
+existing default-off review gate, and retains authority through final response
+middleware. This is not historical authorship or scholarly approval.
 
 ### Atomic supplied-part intake (synthetic, default off)
 
