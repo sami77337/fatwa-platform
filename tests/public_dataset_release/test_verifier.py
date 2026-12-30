@@ -123,6 +123,35 @@ class VerificationTests(unittest.TestCase):
             with self.subTest(manifest=self.manifest), self.assertRaises(v.ReleaseError):
                 self.verify()
 
+    def test_one_source_version_cannot_claim_conflicting_digests(self):
+        first, second = self.manifest["items"]
+        second.update(source_id=first["source_id"], source_version=first["source_version"])
+        self.assertNotEqual(first["source_sha256"], second["source_sha256"])
+        # Matching per-item grant snapshots cannot make contradictory source
+        # provenance internally consistent, even on synthetic manifests.
+        self.refresh()
+        with self.assertRaisesRegex(v.ReleaseError, "source_version_digest_conflict"):
+            self.verify()
+
+    def test_same_source_version_may_supply_disjoint_files_under_exact_pin(self):
+        first, second = self.manifest["items"]
+        second.update(source_id=first["source_id"], source_version=first["source_version"],
+                      source_sha256=first["source_sha256"])
+        self.refresh()
+        result = self.verify()
+        self.assertEqual(result.item_count, 2)
+        self.assertEqual(result.file_count, 2)
+        self.assertFalse(result.published)
+
+    def test_distinct_versions_of_one_source_keep_separate_grant_pins(self):
+        first, second = self.manifest["items"]
+        second.update(source_id=first["source_id"])
+        self.assertNotEqual(first["source_version"], second["source_version"])
+        self.refresh()
+        result = self.verify()
+        self.assertEqual(result.item_count, 2)
+        self.assertFalse(result.published)
+
     def test_manifest_bytes_strict_canonical_duplicate_and_unknown_fields(self):
         for raw in (self.raw + b"\n",
                     self.raw.replace(b'"schema":', b'"schema":"other","schema":', 1)):

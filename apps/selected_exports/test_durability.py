@@ -10,6 +10,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.management import call_command
+from django.db import DatabaseError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 
@@ -33,8 +35,13 @@ from .models import ExportArtifact, ExportEvent, ExportJob
 @override_settings(**fixtures.FEATURES)
 class DurabilityTests(fixtures.ExportFixture, TransactionTestCase):
     def test_repeated_downloads_reserve_cancellation_and_expiry_capacity(self):
-        with override_settings(FATWA_SELECTED_EXPORTS_TTL_SECONDS=20):
+        # Real SQL guards use statement_timestamp(); give 90+ real writes
+        # a realistic test-only window even under parallel native campaigns.
+        with override_settings(FATWA_SELECTED_EXPORTS_TTL_SECONDS=120):
             job = self.prepare_export(selected=[self.source(2)])
+        persisted = ExportJob.objects.get(pk=job["id"])
+        self.assertGreater(persisted.expires_at, persisted.created_at)
+        self.assertLessEqual(persisted.expires_at, persisted.created_at + timedelta(seconds=120))
         ready = self.build(job)
         while ready["revision"] < services.EVENT_LIMITS["DOWNLOAD"]:
             self.download_export(job)
@@ -52,13 +59,16 @@ class DurabilityTests(fixtures.ExportFixture, TransactionTestCase):
             expected_revision=ready["revision"],
         )
         self.assertEqual((cancelled["state"], cancelled["revision"]), ("CANCELLED", 95))
-        remaining = (
-            ExportJob.objects.get(pk=job["id"]).expires_at - timezone.now()
-        ).total_seconds()
-        time.sleep(max(0, remaining) + 0.05)
+        self.assertEqual(services.status(**self.common, job_id=job["id"]), cancelled)
+        remaining = (persisted.expires_at - timezone.now()).total_seconds()
+        self.assertGreater(remaining, 0)
+        self.assertLessEqual(remaining, 120)
+        time.sleep(remaining + 0.05)
         expired = services.status(**self.common, job_id=job["id"])
         self.assertEqual((expired["state"], expired["revision"]), ("EXPIRED", 96))
         self.assertEqual(services.status(**self.common, job_id=job["id"]), expired)
+        with self.assertRaisesMessage(cases.CaseConflict, "export_download_unavailable"):
+            self.download_export(job)
         self.assertEqual(ExportEvent.objects.filter(job_id=job["id"]).count(), 96)
 
     def test_actual_deleted_private_file_yields_partial_then_exact_retry(self):
@@ -107,7 +117,9 @@ class DurabilityTests(fixtures.ExportFixture, TransactionTestCase):
             expected_revision=job["revision"],
         )
         with (
-            override_settings(FATWA_SELECTED_EXPORTS_LEASE_SECONDS=1),
+            # A genuine DB lease still has to be live when tested, even when
+            # concurrent campaigns delay the next query.
+            override_settings(FATWA_SELECTED_EXPORTS_LEASE_SECONDS=10),
             patch.object(
                 services, "archive", side_effect=RuntimeError("synthetic process interruption")
             ),
@@ -116,8 +128,12 @@ class DurabilityTests(fixtures.ExportFixture, TransactionTestCase):
             services.run_job(**self.common, job_id=job["id"], request_key=uuid.uuid4())
         running = services.status(**self.common, job_id=job["id"])
         self.assertEqual((running["state"], running["completed"]), ("RUNNING", 0))
-        old_lease = ExportEvent.objects.get(job_id=job["id"], action="START").lease_id
-        with self.assertRaises(cases.CaseConflict):
+        claim = ExportEvent.objects.get(job_id=job["id"], action="START")
+        self.assertGreater(claim.lease_until, timezone.now())
+        self.assertLessEqual(claim.lease_until, claim.created_at + timedelta(seconds=10))
+        old_lease = claim.lease_id
+        before = ExportEvent.objects.count()
+        with self.assertRaisesMessage(cases.CaseConflict, "export_retry_unavailable"):
             services.command(
                 **self.common,
                 job_id=job["id"],
@@ -125,7 +141,10 @@ class DurabilityTests(fixtures.ExportFixture, TransactionTestCase):
                 request_key=uuid.uuid4(),
                 expected_revision=running["revision"],
             )
-        time.sleep(1.1)
+        self.assertEqual(ExportEvent.objects.count(), before)
+        remaining = (claim.lease_until - timezone.now()).total_seconds()
+        self.assertLessEqual(remaining, 10)
+        time.sleep(max(0, remaining) + 0.05)
         ready = self.build(running)
         self.assertEqual((ready["state"], ready["attempt"]), ("READY", 2))
         # Old worker completion cannot turn a later successful attempt into FAIL.
@@ -178,6 +197,35 @@ class DurabilityTests(fixtures.ExportFixture, TransactionTestCase):
         with self.assertRaises(cases.CaseConflict):
             self.download_export(job)
 
+    def test_parquet_migration_preserves_legacy_job_bytes_and_refuses_lossy_reverse(self):
+        old = ("selected_exports", "0003_xlsx_format")
+        new = ("selected_exports", "0004_parquet_format")
+        executor = MigrationExecutor(connection)
+        executor.migrate([old])
+        try:
+            existing = {}
+            for format in ("JSONL", "XLSX"):
+                job = self.prepare_export(format=format)
+                self.assertEqual(self.build(job)["state"], "READY")
+                existing[job["id"]] = self.download_export(job)["raw"]
+            before = {str(row.job_id): bytes(row.raw) for row in ExportArtifact.objects.all()}
+            self.assertEqual(existing, before)
+            MigrationExecutor(connection).migrate([new])
+            self.assertEqual(existing, {str(row.job_id): bytes(row.raw) for row in ExportArtifact.objects.all()})
+            for job_id, raw in existing.items():
+                self.assertEqual(self.download_export({"id": job_id})["raw"], raw)
+            job = self.prepare_export(format="PARQUET")
+            self.assertEqual(self.build(job)["state"], "READY")
+            before = {str(row.job_id): bytes(row.raw) for row in ExportArtifact.objects.all()}
+            with self.assertRaises(DatabaseError):
+                MigrationExecutor(connection).migrate([old])
+            self.assertEqual(before, {str(row.job_id): bytes(row.raw) for row in ExportArtifact.objects.all()})
+            self.assertEqual(self.download_export(job)["raw"], before[job["id"]])
+            with self.assertRaises(DatabaseError), transaction.atomic():
+                ExportArtifact.objects.filter(job_id=job["id"]).update(raw=b"tampered")
+        finally:
+            MigrationExecutor(connection).migrate(executor.loader.graph.leaf_nodes())
+
     def test_nonempty_recovery_helper_uses_distinct_case_and_requires_current_grants(self):
         pins = recovery_support.populate()
         self.assertNotEqual(pins["case_id"], str(self.receipt["case_id"]))
@@ -186,9 +234,12 @@ class DurabilityTests(fixtures.ExportFixture, TransactionTestCase):
         self.assertTrue(ExportArtifact.objects.filter(job_id=pins["job_id"]).exists())
         self.assertTrue(ExportJob.objects.filter(pk=pins["xlsx"]["job_id"], format="XLSX").exists())
         self.assertTrue(ExportArtifact.objects.filter(job_id=pins["xlsx"]["job_id"]).exists())
+        self.assertTrue(ExportJob.objects.filter(pk=pins["parquet"]["job_id"], format="PARQUET").exists())
+        self.assertTrue(ExportArtifact.objects.filter(job_id=pins["parquet"]["job_id"]).exists())
         result = recovery_support.verify_restored(pins)
         self.assertEqual(result["artifact_sha256"], pins["sha256"])
         self.assertEqual(result["xlsx_artifact_sha256"], pins["xlsx"]["sha256"])
+        self.assertEqual(result["parquet_artifact_sha256"], pins["parquet"]["sha256"])
         # This verifies the helper locally; the integration owner's encrypted
         # fresh-database/fresh-process drill supplies actual recovery evidence.
 

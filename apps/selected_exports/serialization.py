@@ -142,6 +142,56 @@ def _xlsx(records):
     return buffer.getvalue()
 
 
+# Parquet v1 is a bounded projection, not a generic analytics store. A fixed
+# writer version and explicit encoding options protect byte replay of durable
+# artifacts; a different/missing runtime fails closed instead of silently
+# producing different bytes under the same manifest format.
+_PARQUET_VERSION = "25.0.1"
+_PARQUET_JSON = ("metadata", "content", "relationships", "files")
+
+
+def _parquet(records):
+    if len(records) > 20:
+        raise CaseConflict("export_parquet_rows_bound")
+    size = 0
+    rows = []
+    for row in records:
+        size += len(canonical(row))
+        if size > MAX_FILE_BYTES:
+            raise CaseConflict("export_serialization_bound")
+        if type(row["ordinal"]) is not int or any(
+            type(row[key]) is not str for key in ("kind", "identifier", "version_sha256")
+        ):
+            raise CaseConflict("export_parquet_scalar_type")
+        rows.append({key: (encode_json(row[key]).decode("utf-8")[:-1]
+                           if key in _PARQUET_JSON else row[key]) for key in COLUMNS})
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except (ImportError, OSError) as exc:
+        raise CaseConflict("export_parquet_runtime") from exc
+    if pa.__version__ != _PARQUET_VERSION:
+        raise CaseConflict("export_parquet_runtime")
+    schema = pa.schema(
+        [pa.field(key, pa.int64() if key == "ordinal" else pa.string(), nullable=False)
+         for key in COLUMNS],
+        metadata={b"selected-export-contract": b"selected-export-parquet.v1",
+                  b"json-columns": b"metadata,content,relationships,files"},
+    )
+    try:
+        table = pa.Table.from_pylist(rows, schema=schema)
+        buffer = pa.BufferOutputStream()
+        pq.write_table(table, buffer, version="2.6", data_page_version="1.0",
+                       compression="NONE", use_dictionary=False, write_statistics=False,
+                       store_schema=True, row_group_size=20)
+        raw = buffer.getvalue().to_pybytes()
+    except (pa.ArrowException, OSError) as exc:
+        raise CaseConflict("export_parquet_runtime") from exc
+    if len(raw) > MAX_FILE_BYTES:
+        raise CaseConflict("export_serialization_bound")
+    return raw
+
+
 def data_file(format, records):
     if any(set(row) != set(COLUMNS) for row in records):
         raise CaseConflict("export_record_schema")
@@ -157,6 +207,8 @@ def data_file(format, records):
             return "records.csv", encode_csv(COLUMNS, records)
         if format == "XLSX":
             return "records.xlsx", _xlsx(records)
+        if format == "PARQUET":
+            return "records.parquet", _parquet(records)
     except ExportError as exc:
         raise CaseConflict("export_serialization_bound") from exc
     raise CaseConflict("export_format_invalid")
@@ -224,7 +276,7 @@ def archive(*, job, records, files, outcomes):
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as bundle:
         for path, raw in sorted(members.items()):
             if not re.fullmatch(
-                r"(?:records\.(?:json|jsonl|csv|xlsx)|manifest\.json|media/[0-9]{4}\.[a-z0-9]{2,4})",
+                r"(?:records\.(?:json|jsonl|csv|xlsx|parquet)|manifest\.json|media/[0-9]{4}\.[a-z0-9]{2,4})",
                 path,
             ):
                 raise CaseConflict("export_path_invalid")

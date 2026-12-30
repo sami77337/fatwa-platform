@@ -244,168 +244,174 @@ def projection(*, search=False):
         configured_languages = services.languages()
         source_configuration = services._source_configuration()
         actors, deadlines = [], [selected.valid_until]
-        with (
-            synthetic_queue_atomic(),
-            transaction.atomic(),
-            preview._media_boundary(),
-            _projection_expiry_guard(),
-            ExitStack() as stack,
-        ):
-            case_ids = list(
-                PublicationEdition.objects.filter(
-                    pk__in=[g.publication_id for g in selected.publications]
+        with synthetic_queue_atomic(), transaction.atomic():
+            with (preview._media_boundary(), _projection_expiry_guard(), ExitStack() as stack):
+                case_ids = list(
+                    PublicationEdition.objects.filter(
+                        pk__in=[g.publication_id for g in selected.publications]
+                    )
+                    .order_by("case_id")
+                    .values_list("case_id", flat=True)
+                    .distinct()
                 )
-                .order_by("case_id")
-                .values_list("case_id", flat=True)
-                .distinct()
-            )
-            scholarly_boundary = stack.enter_context(scholarly.scope(case_ids=case_ids))
-            if scholarly_boundary:
-                case_ids = list(scholarly_boundary.locked)
-            from apps.precise_citations.integration import prelock_cases
+                scholarly_boundary = stack.enter_context(scholarly.scope(case_ids=case_ids))
+                if scholarly_boundary:
+                    case_ids = list(scholarly_boundary.locked)
+                from apps.precise_citations.integration import prelock_cases
 
-            case_ids = prelock_cases(case_ids)
-            list(Case.objects.filter(pk__in=case_ids).order_by("pk").select_for_update())
-            source_state = services._canonical(case_ids)
-            history_state = _history_state(case_ids)
-            sources = {}
-            for grant in selected.publications:
-                try:
-                    with preview._current(selected, grant.publication_id) as edition:
-                        if search:
-                            privacy.public("PUBLICATION", edition.pk, action="SEARCH")
-                        values = preview._projection(selected, edition)
-                    sources[str(edition.pk)] = edition, values
-                except preview.PreviewUnavailable:
-                    continue
-            exact_source_views = {
-                identifier: deepcopy(values) for identifier, (_, values) in sources.items()
-            }
-            available = {}
-            candidates = (
-                PublicRevision.objects.filter(publication_id__in=sources)
-                .select_related("series__case", "publication__decision")
-                .order_by("series_id", "-number")
-            )
-            seen = set()
-            for record in candidates:
-                if record.series_id in seen:
-                    continue
-                seen.add(record.series_id)
-                if record.series.revisions.order_by("-number").first().pk != record.pk:
-                    continue
-                _, stage, approval, lease = services._verify(record)
-                if (
-                    stage != "APPROVED"
-                    or lease is None
-                    or (
-                        record.series.kind == "PRESENTATION"
-                        and record.series.language not in configured_languages
-                    )
-                ):
-                    continue
-                try:
-                    privacy.public("PUBLIC_KNOWLEDGE", record.pk)
-                    if search:
-                        privacy.public("PUBLIC_KNOWLEDGE", record.pk, action="SEARCH")
-                    releaser = _grant_actor(lease, record, directory)
-                    _privacy_sources(record, releaser, directory)
-                except PrivacyDenied:
-                    continue
-                for event in (approval, lease):
-                    identity = _grant_actor(event, record, directory)
-                    actors.append((identity, event, record))
-                    deadlines.append(identity.valid_until)
-                deadlines.append(lease.expires_at)
-                available[str(record.pk)] = record
-            # Missing/withdrawn profiles, topic ancestors and exact associations
-            # cannot survive through another released card or its count.
-            for _ in range(65):
-                removed = {
-                    key
-                    for key, row in available.items()
-                    if any(dependency not in available for dependency in _dependencies(row))
+                case_ids = prelock_cases(case_ids)
+                list(Case.objects.filter(pk__in=case_ids).order_by("pk").select_for_update())
+                source_state = services._canonical(case_ids)
+                history_state = _history_state(case_ids)
+                sources = {}
+                for grant in selected.publications:
+                    try:
+                        with preview._current(selected, grant.publication_id) as edition:
+                            if search:
+                                privacy.public("PUBLICATION", edition.pk, action="SEARCH")
+                            values = preview._projection(selected, edition)
+                        sources[str(edition.pk)] = edition, values
+                    except preview.PreviewUnavailable:
+                        continue
+                exact_source_views = {
+                    identifier: deepcopy(values) for identifier, (_, values) in sources.items()
                 }
-                if not removed:
-                    break
-                for key in removed:
-                    del available[key]
-            related = {}
-            for record in available.values():
-                # A normal superseded dependency is omitted above; a current
-                # dependency still needs its exact source/teacher permissions.
-                lease = services._verify(record)[3]
-                actor = _grant_actor(lease, record, directory)
-                # This dependency validation consumes the publication's pinned
-                # originals again, after its own public reader has closed. Keep
-                # that use bound to this derivative's current release actor;
-                # reading a public source never grants private READ implicitly.
-                principal = (
-                    classification.staff_principal(directory, actor)
-                    if classification.enabled()
-                    else None
+                available = {}
+                candidates = (
+                    PublicRevision.objects.filter(publication_id__in=sources)
+                    .select_related("series__case", "publication__decision")
+                    .order_by("series_id", "-number")
                 )
-                with privacy.published_sources(principal):
-                    services._dependencies(
-                        record, actor=actor, provider=directory, case=record.series.case
+                seen = set()
+                for record in candidates:
+                    if record.series_id in seen:
+                        continue
+                    seen.add(record.series_id)
+                    if record.series.revisions.order_by("-number").first().pk != record.pk:
+                        continue
+                    _, stage, approval, lease = services._verify(record)
+                    if (
+                        stage != "APPROVED"
+                        or lease is None
+                        or (
+                            record.series.kind == "PRESENTATION"
+                            and record.series.language not in configured_languages
+                        )
+                    ):
+                        continue
+                    try:
+                        privacy.public("PUBLIC_KNOWLEDGE", record.pk)
+                        if search:
+                            privacy.public("PUBLIC_KNOWLEDGE", record.pk, action="SEARCH")
+                        releaser = _grant_actor(lease, record, directory)
+                        _privacy_sources(record, releaser, directory)
+                    except PrivacyDenied:
+                        continue
+                    for event in (approval, lease):
+                        identity = _grant_actor(event, record, directory)
+                        actors.append((identity, event, record))
+                        deadlines.append(identity.valid_until)
+                    deadlines.append(lease.expires_at)
+                    available[str(record.pk)] = record
+                # Missing/withdrawn profiles, topic ancestors and exact associations
+                # cannot survive through another released card or its count.
+                for _ in range(65):
+                    removed = {
+                        key
+                        for key, row in available.items()
+                        if any(dependency not in available for dependency in _dependencies(row))
+                    }
+                    if not removed:
+                        break
+                    for key in removed:
+                        del available[key]
+                related = {}
+                for record in available.values():
+                    # A normal superseded dependency is omitted above; a current
+                    # dependency still needs its exact source/teacher permissions.
+                    lease = services._verify(record)[3]
+                    actor = _grant_actor(lease, record, directory)
+                    # This dependency validation consumes the publication's pinned
+                    # originals again, after its own public reader has closed. Keep
+                    # that use bound to this derivative's current release actor;
+                    # reading a public source never grants private READ implicitly.
+                    principal = (
+                        classification.staff_principal(directory, actor)
+                        if classification.enabled()
+                        else None
                     )
-                if record.series.kind == "PRESENTATION":
-                    candidates = scholarly.related_publications(
-                        record, sources, actor=actor, provider=directory
-                    )
-                    related[str(record.pk)] = []
-                    for candidate in candidates:
-                        try:
-                            privacy.staff(
-                                "PUBLICATION",
-                                candidate["publication_id"],
-                                provider=directory,
-                                actor=actor,
-                                action="PUBLISH",
-                            )
-                        except PrivacyDenied:
-                            continue
-                        related[str(record.pk)].append(candidate)
-            snapshot = Snapshot(sources, available, related)
-            yield snapshot
-            # All permission callbacks precede the final source/history snapshot.
-            for identity, event, record in actors:
-                current = _grant_actor(event, record, directory)
-                if services._identity_tuple(current) != services._identity_tuple(identity):
-                    raise preview.PreviewUnavailable()
-            if scholarly_boundary:
-                scholarly_boundary.permission_callbacks()
-            # Re-resolve exact citation/annotation material after every permission
-            # callback. Compare pre-render values, not template-mutated DTOs.
-            for identifier, expected in exact_source_views.items():
-                with preview._current(selected, identifier) as current_source:
-                    if preview._projection(selected, current_source) != expected:
+                    with privacy.published_sources(principal):
+                        services._dependencies(
+                            record, actor=actor, provider=directory, case=record.series.case
+                        )
+                    if record.series.kind == "PRESENTATION":
+                        candidates = scholarly.related_publications(
+                            record, sources, actor=actor, provider=directory
+                        )
+                        related[str(record.pk)] = []
+                        for candidate in candidates:
+                            try:
+                                privacy.staff(
+                                    "PUBLICATION",
+                                    candidate["publication_id"],
+                                    provider=directory,
+                                    actor=actor,
+                                    action="PUBLISH",
+                                )
+                            except PrivacyDenied:
+                                continue
+                            related[str(record.pk)].append(candidate)
+                snapshot = Snapshot(sources, available, related)
+                yield snapshot
+                # All permission callbacks precede the final source/history snapshot.
+                for identity, event, record in actors:
+                    current = _grant_actor(event, record, directory)
+                    if services._identity_tuple(current) != services._identity_tuple(identity):
                         raise preview.PreviewUnavailable()
-            if scholarly_boundary:
-                scholarly_boundary.identity_callbacks()
-            # Resolve public release identities after all scholarly callbacks.
-            for identity, event, record in actors:
-                fresh = cases._identity(directory, event.subject_id, record.series.case)
-                if services._identity_tuple(fresh) != services._identity_tuple(identity):
-                    raise preview.PreviewUnavailable()
-            if scholarly_boundary:
-                scholarly_boundary.final_pins()
-            if (
-                getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None) is not directory
-                or not services._same_epoch(authority)
-                or services._source_configuration() != source_configuration
-            ):
-                raise preview.PreviewUnavailable()
-            services.enabled()
-            if services.languages() != configured_languages:
-                raise preview.PreviewUnavailable()
-            preview._recheck(selected)
-            if (
-                services._canonical(case_ids) != source_state
-                or _history_state(case_ids) != history_state
-            ):
-                raise preview.PreviewUnavailable()
-            if any(value <= timezone.now() for value in deadlines):
-                raise preview.PreviewUnavailable()
+                if scholarly_boundary:
+                    scholarly_boundary.permission_callbacks()
+                # Re-resolve exact citation/annotation material after every permission
+                # callback. Compare pre-render values, not template-mutated DTOs.
+                for identifier, expected in exact_source_views.items():
+                    with preview._current(selected, identifier) as current_source:
+                        if preview._projection(selected, current_source) != expected:
+                            raise preview.PreviewUnavailable()
+                if scholarly_boundary:
+                    scholarly_boundary.identity_callbacks()
+                # Resolve public release identities after all scholarly callbacks.
+                for identity, event, record in actors:
+                    fresh = cases._identity(directory, event.subject_id, record.series.case)
+                    if services._identity_tuple(fresh) != services._identity_tuple(identity):
+                        raise preview.PreviewUnavailable()
+                def check_final_pins():
+                    if scholarly_boundary:
+                        scholarly_boundary.final_pins()
+                    if (
+                        not services._same_epoch(authority)
+                        or getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None) is not directory
+                        or services._source_configuration() != source_configuration
+                    ):
+                        raise preview.PreviewUnavailable()
+                    services.enabled()
+                    if services.languages() != configured_languages:
+                        raise preview.PreviewUnavailable()
+                    preview._recheck(selected)
+                    if (
+                        services._canonical(case_ids) != source_state
+                        or _history_state(case_ids) != history_state
+                    ):
+                        raise preview.PreviewUnavailable()
+                    if any(value <= timezone.now() for value in deadlines):
+                        raise preview.PreviewUnavailable()
+
+                check_final_pins()
+            # The retained citation/media coordinator can issue real source
+            # callbacks after the inner projection returns. Its success does
+            # not pin this derivative's preview authority, release history or
+            # canonical publication actions. Keep the owning transaction open
+            # and compare those domain pins again before returning HTML/XML.
+            # Epoch reads are the existing side-effect-free contracts; do not
+            # reopen a permission or identity resolver here.
+            check_final_pins()
     except cases.CaseConflict as exc:
         raise preview.PreviewUnavailable() from exc

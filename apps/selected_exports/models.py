@@ -16,7 +16,7 @@ class ExportJob(models.Model):
     evidence_version = models.PositiveIntegerField()
     selection = models.JSONField()
     selection_sha256 = models.CharField(max_length=64)
-    format = models.CharField(max_length=5)
+    format = models.CharField(max_length=7)
     include_files = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
@@ -28,7 +28,7 @@ class ExportJob(models.Model):
                 name="selected_export_prepare_once",
             ),
             models.CheckConstraint(
-                condition=Q(format__in=["JSON", "CSV", "JSONL", "XLSX"]), name="selected_export_format"
+                condition=Q(format__in=["JSON", "CSV", "JSONL", "XLSX", "PARQUET"]), name="selected_export_format"
             ),
         ]
 

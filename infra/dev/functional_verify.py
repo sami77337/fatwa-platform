@@ -42,6 +42,7 @@ LABELS = [
     "apps.scholarly_links.tests",
     "apps.public_knowledge.tests",
     "apps.public_knowledge.test_scholarly",
+    "apps.public_knowledge.test_late_catalog",
     "apps.library_preview.tests",
     "apps.library_preview.test_collection_navigation",
     "tests.casework.test_v12_catalog_expiry",
@@ -367,6 +368,72 @@ def verify_semantic_browser(log, *, started, proof_path=SEMANTIC_BROWSER_PROOF):
             "test_id": SEMANTIC_BROWSER_TEST}
 
 
+RESEARCH_SELECTION_BROWSER_TEST = (
+    "apps.canonical_search.browser_research_selection.ResearchSelectionBrowserTests."
+    "test_native_range_controls_cross_case_exact_unicode_and_independent_denials"
+)
+RESEARCH_SELECTION_BROWSER_PROOF = Path(
+    ".local/qa/functional-continuation/research-selection-browser/result.json"
+)
+
+
+def verify_research_selection_browser(log, *, started, proof_path=RESEARCH_SELECTION_BROWSER_PROOF):
+    """Require the separate native range journey without claiming a historic owner point."""
+    method = RESEARCH_SELECTION_BROWSER_TEST.rsplit(".", 1)[-1]
+    if os.environ.get("FATWA_BROWSER_SANDBOX") != "1" or (
+        re.findall(r"^Ran (\d+) tests? in [^\n]+$", log, re.MULTILINE) != ["1"]
+        or f"{method} ({RESEARCH_SELECTION_BROWSER_TEST}) ... ok" not in log
+        or "\nOK\n" not in log
+        or re.search(r"\.\.\. skipped|OK \(skipped=", log)
+    ):
+        raise RuntimeError("Separate protected research range browser journey failed or changed")
+    if not proof_path.is_file() or proof_path.stat().st_mtime < started:
+        raise RuntimeError("Separate research range proof is missing or stale")
+    raw = proof_path.read_bytes()
+    proof = json.loads(raw)
+    image_names = {
+        f"{name}-{width}.png"
+        for name in ("source-native-form", "range-exact-result")
+        for width in (320, 1280)
+    }
+    if (
+        type(proof) is not dict
+        or proof.get("test_id") != RESEARCH_SELECTION_BROWSER_TEST
+        or proof.get("status") != "PASS"
+        or proof.get("sandbox") is not True
+        or proof.get("protected_browser") is not True
+        or proof.get("widths") != [320, 1280]
+        or any(type(width) is not int for width in proof["widths"])
+        or type(proof.get("browser_version")) is not str
+        or not proof["browser_version"]
+        or any(proof.get(field) is not True for field in (
+            "cross_case_scoped", "native_controls", "exact_unicode_ranges",
+            "original_reopen", "reversed_range_denied", "forged_locator_denied",
+            "independent_read_and_search_denials", "stale_denied", "no_implicit_case_events",
+        ))
+        or any(type(proof.get(field)) is not int or proof[field] != 0 for field in (
+            "page_errors", "external_requests",
+        ))
+        or any(proof.get(field) != {"320": 320, "1280": 1280}
+               or any(type(value) is not int for value in proof[field].values())
+               for field in (
+            "form_scroll_width", "result_scroll_width",
+        ))
+        or type(proof.get("screenshots_sha256")) is not dict
+        or set(proof["screenshots_sha256"]) != image_names
+    ):
+        raise RuntimeError("Separate research range browser proof is invalid")
+    for name, expected in proof["screenshots_sha256"].items():
+        image = proof_path.parent / name
+        if (
+            not image.is_file()
+            or image.stat().st_mtime < started
+            or hashlib.sha256(image.read_bytes()).hexdigest() != expected
+        ):
+            raise RuntimeError("Separate research range browser screenshot is missing, stale or changed")
+    return {"path": str(proof_path), "sha256": hashlib.sha256(raw).hexdigest(),
+            "test_id": RESEARCH_SELECTION_BROWSER_TEST}
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", action="store_true")
@@ -456,6 +523,13 @@ def main():
                 "--noinput", "--verbosity", "2",
             ]),
         )
+        stages.insert(
+            next(index for index, (name, _) in enumerate(stages) if name == "semantic_browser") + 1,
+            ("research_selection_browser", [
+                sys.executable, "manage.py", "test", RESEARCH_SELECTION_BROWSER_TEST,
+                "--noinput", "--verbosity", "2",
+            ]),
+        )
     for name, command in stages:
         path = output / (name + ".log")
         with path.open("w") as log:
@@ -479,6 +553,10 @@ def main():
     if args.browser:
         receipt["semantic_browser_proof"] = verify_semantic_browser(
             (output / "semantic_browser.log").read_text(),
+            started=receipt["started_at_epoch"],
+        )
+        receipt["research_selection_browser_proof"] = verify_research_selection_browser(
+            (output / "research_selection_browser.log").read_text(),
             started=receipt["started_at_epoch"],
         )
         proof = json.loads(Path(".local/qa/functional-completion/browser/result.json").read_text())

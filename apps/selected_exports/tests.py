@@ -74,6 +74,22 @@ def decode_xlsx(raw):
     assert tuple(rows[0]) == serialization.COLUMNS
     return [dict(zip(rows[0], [json.loads(value) for value in row])) for row in rows[1:]]
 
+def decode_parquet(raw):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    assert raw[:4] == raw[-4:] == b"PAR1"
+    table = pq.read_table(pa.BufferReader(raw))
+    assert table.column_names == list(serialization.COLUMNS)
+    assert table.schema.field("ordinal").type == pa.int64()
+    assert all(field.type == pa.string() for field in list(table.schema)[1:])
+    assert all(not field.nullable for field in table.schema)
+    assert table.schema.metadata[b"selected-export-contract"] == b"selected-export-parquet.v1"
+    assert table.schema.metadata[b"json-columns"] == b"metadata,content,relationships,files"
+    return [{**row, **{key: json.loads(row[key]) for key in ("metadata", "content", "relationships", "files")}}
+            for row in table.to_pylist()]
+
+
 class FixtureExportAuthority(ExportAuthority):
     def __init__(self, ref):
         self.ref = ref
@@ -186,7 +202,7 @@ class ExportTests(ExportFixture, TransactionTestCase):
             list(AnswerRevision.objects.values()),
             list(CaseSource.objects.values()),
         )
-        for format in ("JSON", "CSV", "JSONL", "XLSX"):
+        for format in ("JSON", "CSV", "JSONL", "XLSX", "PARQUET"):
             with self.subTest(format=format):
                 job = self.prepare_export(format=format)
                 preview = services.preview(**self.common, job_id=job["id"])
@@ -204,6 +220,8 @@ class ExportTests(ExportFixture, TransactionTestCase):
                     records = [json.loads(line) for line in files["records.jsonl"].splitlines()]
                 elif format == "XLSX":
                     records = decode_xlsx(files["records.xlsx"])
+                elif format == "PARQUET":
+                    records = decode_parquet(files["records.parquet"])
                 else:
                     records = [
                         {k: json.loads(v) for k, v in row.items()}
@@ -638,6 +656,9 @@ class ExportTests(ExportFixture, TransactionTestCase):
     def test_native_http_xlsx_with_exact_permission_and_replay(self):
         self._native_http_export("XLSX")
 
+    def test_native_http_parquet_with_exact_permission_and_replay(self):
+        self._native_http_export("PARQUET")
+
     def _native_http_export(self, format):
         client = self.login()
         entry = client.get("/casework/staff/")
@@ -758,15 +779,16 @@ class ExportTests(ExportFixture, TransactionTestCase):
         self.assertEqual(downloaded["X-Export-Result"], "complete")
         files, _ = self.unpack(downloaded.content)
         self.assertIn("records." + format.lower(), files)
-        if format == "XLSX":
-            decoded = decode_xlsx(files["records.xlsx"])
+        if format in ("XLSX", "PARQUET"):
+            decoded = (decode_xlsx(files["records.xlsx"]) if format == "XLSX"
+                       else decode_parquet(files["records.parquet"]))
             self.assertEqual(len(decoded), 1)
             self.assertEqual(decoded[0]["metadata"]["heading_title"], self.heading.title_original)
             self.assertEqual(self.download_export({"id": str(job.pk)})["raw"], downloaded.content)
             self.export_authority.denied.add(("EXPORT_RECORD", "REFERENCE"))
             with self.assertRaises(cases.CaseConflict):
                 self.download_export({"id": str(job.pk)})
-        self.assertEqual(ExportEvent.objects.filter(action="DOWNLOAD").count(), 2 if format == "XLSX" else 1)
+        self.assertEqual(ExportEvent.objects.filter(action="DOWNLOAD").count(), 2 if format in ("XLSX", "PARQUET") else 1)
 
     def test_native_render_late_revocation_never_returns_earlier_source(self):
         client = self.login()
@@ -945,7 +967,7 @@ class ExportControlContextTests(SimpleTestCase):
         self.assertEqual(len(labels), 2)
 
     def test_selected_job_displays_its_own_format_and_requested_files_mode(self):
-        for format_name in ("JSON", "CSV", "JSONL", "XLSX"):
+        for format_name in ("JSON", "CSV", "JSONL", "XLSX", "PARQUET"):
             for requested_files in (True, False):
                 with self.subTest(format_name=format_name, requested_files=requested_files):
                     job = {
@@ -1047,7 +1069,7 @@ class ExportControlContextTests(SimpleTestCase):
         ])
         (formats,) = form.find("select", id="export-format")
         (files,) = form.find("select", id="export-files")
-        self.assertEqual([node.attrs["value"] for node in formats.find("option")], ["JSON", "CSV", "JSONL", "XLSX"])
+        self.assertEqual([node.attrs["value"] for node in formats.find("option")], ["JSON", "CSV", "JSONL", "XLSX", "PARQUET"])
         self.assertEqual([node.attrs["value"] for node in files.find("option")], ["no", "yes"])
         self.assertTrue(all("selected" not in node.attrs for node in formats.find("option") + files.find("option")))
         self.assertEqual(len(page.find("button", type="reset")), 1)
@@ -1086,7 +1108,7 @@ class ExportFormatRoundtripTests(SimpleTestCase):
         def strict_json(value):
             return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
-        for format_name in ("JSON", "JSONL", "CSV", "XLSX"):
+        for format_name in ("JSON", "JSONL", "CSV", "XLSX", "PARQUET"):
             with self.subTest(format=format_name):
                 name, raw = data_file(format_name, rows)
                 self.assertEqual((name, raw), data_file(format_name, rows))
@@ -1102,6 +1124,9 @@ class ExportFormatRoundtripTests(SimpleTestCase):
                 elif format_name == "XLSX":
                     self.assertEqual(name, "records.xlsx")
                     decoded = decode_xlsx(raw)
+                elif format_name == "PARQUET":
+                    self.assertEqual(name, "records.parquet")
+                    decoded = decode_parquet(raw)
                 else:
                     previous_limit = csv.field_size_limit(2 * 1024 * 1024)
                     try:
@@ -1162,3 +1187,37 @@ class ExportFormatRoundtripTests(SimpleTestCase):
                 for n in range(20)]
         with self.assertRaises(cases.CaseConflict):
             serialization.data_file("XLSX", rows)
+
+    def test_parquet_empty_artifact_retains_schema_and_is_deterministic(self):
+        name, raw = serialization.data_file("PARQUET", [])
+        self.assertEqual(name, "records.parquet")
+        self.assertEqual(decode_parquet(raw), [])
+        self.assertEqual(serialization.data_file("PARQUET", []), (name, raw))
+
+    def test_parquet_fails_closed_on_scalar_type_coercion_and_secret_marker(self):
+        record = dict(ordinal=1, kind="REFERENCE", identifier="synthetic",
+                      version_sha256="a" * 64, metadata={}, content=None,
+                      relationships=[], files=[])
+        serialization.data_file("PARQUET", [record])
+        for change in ({"ordinal": True}, {"kind": 12}, {"identifier": None},
+                       {"metadata": {"secret": "password=SYNTHETIC_TOKEN"}}):
+            with self.subTest(change=change), self.assertRaises(cases.CaseConflict):
+                serialization.data_file("PARQUET", [{**record, **change}])
+
+    def test_parquet_rejects_oversized_arabic_payload_without_truncation(self):
+        rows = [dict(ordinal=i, kind="TRANSCRIPT", identifier=f"synthetic-{i}",
+                     version_sha256="a" * 64, metadata={},
+                     content={"answer": {"text": "ع" * 65536}}, relationships=[], files=[])
+                for i in range(17)]
+        self.assertEqual(decode_parquet(serialization.data_file("PARQUET", rows[:15])[1]), rows[:15])
+        with self.assertRaisesRegex(cases.CaseConflict, "export_serialization_bound"):
+            serialization.validate_new_data_scope("PARQUET", rows)
+        with self.assertRaises(cases.CaseConflict):
+            serialization.data_file("PARQUET", rows[:1] * 21)
+
+    def test_parquet_runtime_version_mismatch_is_fail_closed(self):
+        import pyarrow as pa
+
+        with patch.object(pa, "__version__", "different-writer"):
+            with self.assertRaisesRegex(cases.CaseConflict, "export_parquet_runtime"):
+                serialization.data_file("PARQUET", [])

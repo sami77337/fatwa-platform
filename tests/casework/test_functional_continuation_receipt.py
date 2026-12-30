@@ -542,3 +542,74 @@ class SemanticBrowserProofTests(unittest.TestCase):
             (path.parent / "semantic-native-opt-in-320.png").write_bytes(b"changed")
             with self.assertRaises(RuntimeError):
                 verify_semantic_browser(log, started=started, proof_path=path)
+
+class ResearchSelectionBrowserProofTests(unittest.TestCase):
+    def test_separate_native_range_stage_rejects_wrong_method_and_stale_or_incomplete_proofs(self):
+        import hashlib
+        from infra.dev.functional_verify import (
+            RESEARCH_SELECTION_BROWSER_TEST, verify_research_selection_browser,
+        )
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+            os.environ, {"FATWA_BROWSER_SANDBOX": "1"}
+        ):
+            started = time.time() - 1
+            path = Path(folder) / "result.json"
+            hashes = {}
+            for name in ("source-native-form", "range-exact-result"):
+                for width in (320, 1280):
+                    image = path.parent / f"{name}-{width}.png"
+                    image.write_bytes(f"synthetic proof {name}-{width}".encode())
+                    hashes[image.name] = hashlib.sha256(image.read_bytes()).hexdigest()
+            claims = (
+                "cross_case_scoped", "native_controls", "exact_unicode_ranges",
+                "original_reopen", "reversed_range_denied", "forged_locator_denied",
+                "independent_read_and_search_denials", "stale_denied", "no_implicit_case_events",
+            )
+            proof = {
+                "test_id": RESEARCH_SELECTION_BROWSER_TEST, "status": "PASS",
+                "sandbox": True, "protected_browser": True, "widths": [320, 1280],
+                "browser_version": "synthetic test value",
+                "form_scroll_width": {"320": 320, "1280": 1280},
+                "result_scroll_width": {"320": 320, "1280": 1280},
+                "page_errors": 0, "external_requests": 0, "screenshots_sha256": hashes,
+                **dict.fromkeys(claims, True),
+            }
+            path.write_text(json.dumps(proof))
+            method = RESEARCH_SELECTION_BROWSER_TEST.rsplit(".", 1)[-1]
+            log = (
+                f"{method} ({RESEARCH_SELECTION_BROWSER_TEST}) ... ok\n\n"
+                "Ran 1 test in 1s\n\nOK\n"
+            )
+            verify = lambda **kwargs: verify_research_selection_browser(
+                kwargs.pop("log", log), started=kwargs.pop("started", started),
+                proof_path=path,
+            )
+            self.assertEqual(verify()["test_id"], RESEARCH_SELECTION_BROWSER_TEST)
+            for changed in (
+                log.replace("Ran 1 test", "Ran 2 tests"),
+                log.replace(RESEARCH_SELECTION_BROWSER_TEST, "unrelated.test"),
+                log.replace("... ok", "... skipped"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    verify(log=changed)
+            with patch.dict(os.environ, {"FATWA_BROWSER_SANDBOX": "0"}):
+                with self.assertRaises(RuntimeError):
+                    verify()
+            for field, value in (
+                ("sandbox", 1), ("protected_browser", False), ("page_errors", False),
+                ("external_requests", 1), ("widths", [1280]),
+                ("form_scroll_width", {"320": 550, "1280": 1280}),
+                ("screenshots_sha256", {k: v for k, v in hashes.items() if k != "source-native-form-320.png"}),
+                *((claim, False) for claim in claims),
+            ):
+                with self.subTest(field=field):
+                    path.write_text(json.dumps({**proof, field: value}))
+                    with self.assertRaises(RuntimeError):
+                        verify()
+            path.write_text(json.dumps(proof))
+            with self.assertRaises(RuntimeError):
+                verify(started=time.time() + 10)
+            (path.parent / "range-exact-result-1280.png").write_bytes(b"changed")
+            with self.assertRaises(RuntimeError):
+                verify()
