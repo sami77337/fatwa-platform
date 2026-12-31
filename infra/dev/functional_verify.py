@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -380,11 +382,16 @@ RESEARCH_SELECTION_BROWSER_PROOF = Path(
 def verify_research_selection_browser(log, *, started, proof_path=RESEARCH_SELECTION_BROWSER_PROOF):
     """Require the separate native range journey without claiming a historic owner point."""
     method = RESEARCH_SELECTION_BROWSER_TEST.rsplit(".", 1)[-1]
+    results = list(re.finditer(r"^(\S+) \(([^()\n]+)\) \.\.\. ([^\n]*)$", log, re.MULTILINE))
+    counts = list(re.finditer(r"^Ran (\d+) tests? in [^\n]+$", log, re.MULTILINE))
+    summaries = list(re.finditer(r"^OK\n", log, re.MULTILINE))
     if os.environ.get("FATWA_BROWSER_SANDBOX") != "1" or (
-        re.findall(r"^Ran (\d+) tests? in [^\n]+$", log, re.MULTILINE) != ["1"]
-        or f"{method} ({RESEARCH_SELECTION_BROWSER_TEST}) ... ok" not in log
-        or "\nOK\n" not in log
-        or re.search(r"\.\.\. skipped|OK \(skipped=", log)
+        len(results) != 1
+        or results[0].groups() != (method, RESEARCH_SELECTION_BROWSER_TEST, "ok")
+        or len(counts) != 1 or counts[0].group(1) != "1"
+        or len(summaries) != 1
+        or not results[0].end() < counts[0].start() < summaries[0].start()
+        or re.search(r"\.\.\. skipped|OK \(skipped=|^FAILED(?: |$)", log, re.MULTILINE)
     ):
         raise RuntimeError("Separate protected research range browser journey failed or changed")
     if not proof_path.is_file() or proof_path.stat().st_mtime < started:
@@ -433,6 +440,46 @@ def verify_research_selection_browser(log, *, started, proof_path=RESEARCH_SELEC
             raise RuntimeError("Separate research range browser screenshot is missing, stale or changed")
     return {"path": str(proof_path), "sha256": hashlib.sha256(raw).hexdigest(),
             "test_id": RESEARCH_SELECTION_BROWSER_TEST}
+
+
+def run_stage(command, env, path, *, protect_runner=False):
+    """Retain all bytes, but keep the isolated unittest stderr stream intact."""
+    if not protect_runner:
+        with path.open("w") as log:
+            return subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT), None
+    # Django's verbose unittest runner uses stderr and writes the test prefix
+    # and result separately. System checks/proof output goes to stdout. Merging
+    # the live streams can split the result line, as seen on PG17 and PG18.
+    # Capture each stream independently, then concatenate them without losing
+    # bytes. Pin the boundary in the stage receipt; only the runner stream can
+    # certify the exact test result, never arbitrary stdout.
+    with path.open("wb") as log, tempfile.TemporaryFile(mode="w+b") as stdout:
+        result = subprocess.run(command, env=env, stdout=stdout, stderr=log)
+        runner_bytes = log.tell()
+        stdout.seek(0)
+        shutil.copyfileobj(stdout, log)
+    return result, runner_bytes
+
+
+def verify_research_selection_stage(path, stage, *, started, proof_path=RESEARCH_SELECTION_BROWSER_PROOF):
+    """Check the pinned successful runner stream and independent browser proof."""
+    if not path.is_file() or path.stat().st_mtime < started:
+        raise RuntimeError("Separate research range stage log is missing or stale")
+    raw = path.read_bytes()
+    runner_bytes = stage.get("runner_log_bytes")
+    if (
+        stage.get("name") != "research_selection_browser"
+        or type(stage.get("exit_code")) is not int or stage["exit_code"] != 0
+        or hashlib.sha256(raw).hexdigest() != stage.get("log_sha256")
+        or type(runner_bytes) is not int or not 0 < runner_bytes <= len(raw)
+    ):
+        raise RuntimeError("Separate research range stage receipt is invalid")
+    return verify_research_selection_browser(
+        raw[:runner_bytes].decode("utf8").replace("\r\n", "\n"),
+        started=started,
+        proof_path=proof_path,
+    )
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -532,8 +579,9 @@ def main():
         )
     for name, command in stages:
         path = output / (name + ".log")
-        with path.open("w") as log:
-            result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT)
+        result, runner_bytes = run_stage(
+            command, env, path, protect_runner=name == "research_selection_browser"
+        )
         raw = path.read_bytes()
         clean_source()
         print(name.upper() + " EXIT=" + str(result.returncode), flush=True)
@@ -544,6 +592,7 @@ def main():
                 "command": command,
                 "exit_code": result.returncode,
                 "log_sha256": hashlib.sha256(raw).hexdigest(),
+                **({"runner_log_bytes": runner_bytes} if runner_bytes is not None else {}),
             }
         )
         receipt["status"] = "FAILED" if result.returncode else "RUNNING"
@@ -555,8 +604,9 @@ def main():
             (output / "semantic_browser.log").read_text(),
             started=receipt["started_at_epoch"],
         )
-        receipt["research_selection_browser_proof"] = verify_research_selection_browser(
-            (output / "research_selection_browser.log").read_text(),
+        receipt["research_selection_browser_proof"] = verify_research_selection_stage(
+            output / "research_selection_browser.log",
+            next(stage for stage in receipt["stages"] if stage["name"] == "research_selection_browser"),
             started=receipt["started_at_epoch"],
         )
         proof = json.loads(Path(".local/qa/functional-completion/browser/result.json").read_text())
