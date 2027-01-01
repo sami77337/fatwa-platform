@@ -56,6 +56,7 @@ SHAPES = {
     "lesson_move": BASE | PINS | {"series_id", "series_version", "lesson_id", "direction"},
     "lesson_view": BASE | {"lesson_version_id"},
     "lesson_media": BASE | {"lesson_version_id"},
+    "lesson_research": BASE | {"lesson_version_id", "lesson_sha256"},
     "relation_propose": BASE | PINS | {"target", "kind", "reason"},
     "lesson_link_propose": BASE | PINS | {"lesson_target", "start_ms", "end_ms", "reason"},
     "scholarly_review": BASE
@@ -90,6 +91,7 @@ def _selection(raw, count):
 
 def _render(request, template, result, **context):
     guard = result.pop("_guard")
+    from . import lesson_research
     response = render(
         request,
         template,
@@ -102,6 +104,13 @@ def _render(request, template, result, **context):
                 and apps.is_installed("apps.research_workspace")
                 and getattr(settings, "FATWA_RESEARCH_WORKSPACE_ENABLED", False) is True
                 and getattr(settings, "FATWA_RESEARCH_COLLECTIONS_ENABLED", False) is True
+                and result.get("owner_case_ref") == context.get("case_ref")
+            ),
+            "lesson_research_enabled": (
+                template == "scholarly_links/lesson.html"
+                and result.get("can_read_media")
+                and result.get("source", {}).get("duration_ms")
+                and lesson_research.available()
                 and result.get("owner_case_ref") == context.get("case_ref")
             ),
             **context,
@@ -194,6 +203,16 @@ def workspace(request):
             return _render(
                 request, "scholarly_links/lesson.html", result, case_ref=fields["case_ref"]
             )
+        if action == "lesson_research":
+            from . import lesson_research
+
+            with lesson_research.projection(
+                **common, lesson_version_id=fields["lesson_version_id"],
+                lesson_sha256=fields["lesson_sha256"],
+            ) as result:
+                return private(render(request, "scholarly_links/lesson_research.html", {
+                    "research": result, "case_ref": fields["case_ref"],
+                }))
         if action == "lesson_media":
             result = services.open_lesson_media(
                 **common, lesson_version_id=fields["lesson_version_id"]

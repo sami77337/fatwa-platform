@@ -1,0 +1,17 @@
+{% extends "casework/base.html" %}
+{% block title %}مواضع التفريغ المراجع للتسجيل{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="/research-workspace.css">{% endblock %}
+{% block content %}
+<h1 class="original">{{ research.title }}</h1>
+<p>نسخة الدرس {{ research.lesson_number }} — نسخة التفريغ {{ research.transcript_number }}</p>
+<p>مواضع مثبتة من التفريغ المراجع لنفس التسجيل. هذا ليس نصًا معتمدًا للدرس نفسه، ولا حكمًا أو إسنادًا جديدًا إلى الشيخ.</p>
+<form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="lesson_view"><input type="hidden" name="case_ref" value="{{ case_ref }}"><input type="hidden" name="lesson_version_id" value="{{ research.lesson_version_id }}"><button>العودة إلى نسخة الدرس</button></form>
+{% for row in research.rows %}
+<section>
+<h2>الموضع {{ forloop.counter }}</h2>
+<p>النطاق النصي {{ row.start }}–{{ row.end }}؛ التسجيل {{ row.pin.start_ms }}–{{ row.pin.end_ms }} مللي ثانية</p>
+<p class="original">{{ row.text }}</p>
+<a href="{{ row.segment_url }}">فتح موضع التسجيل المراجع</a>
+</section>
+{% endfor %}
+{% endblock %}
