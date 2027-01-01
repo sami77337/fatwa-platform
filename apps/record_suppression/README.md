@@ -176,7 +176,16 @@ The report groups visible catalog targets by kind, never enumerates outside the
 finite mandate, and returns no target IDs, digest values, sensitive text, zero
 counts for hidden kinds, or total withheld count. It includes only registered
 same-case associations, not a database FK graph or a complete deletion-impact
-inventory. Absence in this report proves nothing about the existence of hidden,
+inventory. For the independently admitted ATTACHMENT and ANSWER_PART rows only,
+a separate nonzero aggregate identifies distinct existing private-filesystem-v1
+storage pointers referenced by two or more displayed rows and the number of
+those references. It compares the actual backend/key binding, not equal bytes
+or an inline content digest. Source and storage pointer pins (including inline
+bindings) are rechecked through native rendering and the final staff-session
+guard. It reads no original bytes and presents no keys, hashes, identifiers,
+zero counts, hidden rows, library blob inventory or other-case counts. This
+is not proof of file availability, an exhaustive shared-store census, or a
+permission to remove the file. Absence in this report proves nothing about the existence of hidden,
 unregistered, cross-case or external dependencies. The unresolved review includes
 shared physical files, human-reviewed content, citations, derived data/AI/cache,
 managed export archives, backups and already external copies. No grant, policy

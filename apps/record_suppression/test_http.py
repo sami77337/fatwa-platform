@@ -108,7 +108,8 @@ class SuppressionHTTPTests(HTTPFixture, TransactionTestCase):
         # Revocation of the exact child audit permission must not leak a hidden
         # resource count or identify the resource; case audit alone is insufficient.
         self.suppression_authority.grants = {
-            entry for entry in self.suppression_authority.grants
+            entry
+            for entry in self.suppression_authority.grants
             if not (entry[0:4] == ("admin", "READ_AUDIT", "ANSWER", self.answer_id))
         }
         hidden = self.impact(report)
@@ -117,6 +118,247 @@ class SuppressionHTTPTests(HTTPFixture, TransactionTestCase):
         self.assertNotContains(hidden, 'data-visible-count="0"')
         self.assertNotContains(hidden, self.answer_id)
         self.assertEqual(self.read(), before)
+        self.assertEqual(SuppressionEvent.objects.count(), 0)
+        self.assertEqual(self.journal.snapshot(), [])
+
+    def _shared_attachments(self):
+        import tempfile
+        import uuid
+        from dataclasses import replace
+
+        from apps.case_attachments import services as attachments
+        from apps.case_attachments.models import CaseAttachment
+        from apps.casework import services as cases
+        from apps.casework.models import Case
+        from apps.private_media.filesystem import FileSystemStorage
+
+        root = tempfile.TemporaryDirectory(prefix="fatwa-impact-shared-")
+        self.addCleanup(root.cleanup)
+        storage = FileSystemStorage(root.name, synthetic_fixtures_only=True)
+        configured = override_settings(
+            FATWA_CASE_ATTACHMENTS_ENABLED=True,
+            FATWA_MEDIA_STORAGE_MIGRATION_ENABLED=True,
+            FATWA_PRIVATE_MEDIA_STORAGE=storage,
+        )
+        configured.enable()
+        self.addCleanup(configured.disable)
+        raw = b"synthetic-only shared private attachment bytes"
+
+        def upload(receipt, filename, data=raw):
+            result = attachments.upload(
+                token=receipt["token"],
+                raw=data,
+                filename=filename,
+                media_type="text/plain",
+                expected_revision=Case.objects.get(pk=receipt["case_id"]).revision,
+                synthetic_fixtures_only=True,
+            )
+            row = CaseAttachment.objects.get(pk=result["id"])
+            identifier = str(row.pk)
+            self.suppression_authority.choices += (("ATTACHMENT", identifier),)
+            self.suppression_authority.grants.add(
+                (
+                    "admin",
+                    "READ_AUDIT",
+                    "ATTACHMENT",
+                    identifier,
+                    catalog.target("ATTACHMENT", identifier).source_digest,
+                )
+            )
+            return row
+
+        first = upload(self.receipt, "synthetic-first.txt")
+        second = upload(self.receipt, "synthetic-second.txt")
+        distinct = upload(self.receipt, "synthetic-distinct.txt", b"distinct fixture bytes")
+        with override_settings(FATWA_PRIVATE_MEDIA_STORAGE=None):
+            inline = upload(self.receipt, "synthetic-inline.txt")
+
+        suffix = uuid.uuid4().hex
+        other = cases.intake_case(
+            **{
+                **self.intake,
+                "requester_id": "suppression-requester-" + suffix,
+                "source_event_id": "suppression-source-" + suffix,
+                "idempotency_key": "suppression-intake-" + suffix,
+            }
+        )
+        for subject, actor in self.directory.identities.items():
+            self.directory.identities[subject] = replace(
+                actor, case_keys=actor.case_keys | {other["public_ref"]}
+            )
+        outside = upload(other, "synthetic-other-case.txt")
+
+        self.assertEqual(first.storage_backend, "private-filesystem-v1")
+        self.assertEqual(first.storage_key, second.storage_key)
+        self.assertEqual(first.storage_key, outside.storage_key)
+        self.assertNotEqual(first.storage_key, distinct.storage_key)
+        self.assertEqual(first.sha256, inline.sha256)
+        self.assertEqual(inline.storage_backend, "inline-database-v1")
+        self.assertEqual(len(list((storage.root / "objects").iterdir())), 2)
+        return storage, (first, second, distinct, inline, outside), raw
+
+    def test_case_impact_shared_storage_counts_only_independently_admitted_same_case_rows(self):
+        from apps.case_attachments.models import CaseAttachment
+        from apps.casework.models import CaseMediaStorageTransition
+
+        storage, rows, raw = self._shared_attachments()
+        captured = list(CaseAttachment.objects.order_by("pk").values())
+        before = self.read()
+        page = self.item(self.login())
+        report = self.impact(page)
+        self.assertContains(report, 'data-impact-complete="false"')
+        self.assertContains(report, 'data-kind="ATTACHMENT"')
+        self.assertContains(report, 'data-visible-count="4"')
+        self.assertContains(report, 'data-shared-objects="1"')
+        self.assertContains(report, 'data-shared-references="2"')
+        for row in rows:
+            self.assertNotContains(report, str(row.pk))
+            self.assertNotContains(report, row.filename)
+            self.assertNotContains(report, row.storage_key)
+            self.assertNotContains(report, row.sha256)
+        self.assertNotContains(report, raw.decode())
+        self.assertNotContains(report, "rs_apply")
+        self.assertIn("no-store", report["Cache-Control"])
+
+        # Same bytes stored inline and independently authorized external rows in
+        # another case do not increase this same-case shared-object count.
+        self.suppression_authority.grants = {
+            entry
+            for entry in self.suppression_authority.grants
+            if entry[:4] != ("admin", "READ_AUDIT", "ATTACHMENT", str(rows[1].pk))
+        }
+        hidden = self.impact(report)
+        self.assertContains(hidden, 'data-visible-count="3"')
+        self.assertNotContains(hidden, "data-shared-objects")
+        self.assertNotContains(hidden, "data-shared-references")
+        self.assertEqual(list(CaseAttachment.objects.order_by("pk").values()), captured)
+        self.assertEqual(CaseMediaStorageTransition.objects.count(), 0)
+        self.assertEqual(SuppressionEvent.objects.count(), 0)
+        self.assertEqual(self.journal.snapshot(), [])
+        self.assertEqual(self.read(), before)
+        self.assertEqual(len(list((storage.root / "objects").iterdir())), 2)
+
+    def test_case_impact_shared_storage_matches_attachment_and_answer_part_binding(self):
+        from apps.answer_media import services as answers
+        from apps.answer_media.models import AnswerPart
+        from apps.casework.models import Case
+
+        _, rows, raw = self._shared_attachments()
+        case = Case.objects.get(pk=self.receipt["case_id"])
+        with override_settings(FATWA_ANSWER_MEDIA_ENABLED=True):
+            answers.save_multipart_answer(
+                case_id=case.pk,
+                provider=self.directory,
+                subject_id="mufti",
+                text=raw.decode(),
+                files=[
+                    {"raw": raw, "filename": "synthetic-answer.txt", "media_type": "text/plain"}
+                ],
+                expected_revision=case.revision,
+                expected_evidence_version=case.evidence_version,
+                synthetic_fixtures_only=True,
+            )
+        parts = AnswerPart.objects.filter(manifest__answer__case=case).order_by("ordinal")
+        text_part, file_part = list(parts)
+        self.assertEqual(text_part.sha256, file_part.sha256)
+        self.assertEqual(text_part.storage_backend, "inline-database-v1")
+        self.assertEqual(file_part.storage_backend, "private-filesystem-v1")
+        self.assertEqual(file_part.storage_key, rows[0].storage_key)
+        for part in parts:
+            key = ("ANSWER_PART", str(part.pk))
+            self.suppression_authority.choices += (key,)
+            self.suppression_authority.grants.add(
+                ("admin", "READ_AUDIT", *key, catalog.target(*key).source_digest)
+            )
+        self.suppression_authority.grants = {
+            entry
+            for entry in self.suppression_authority.grants
+            if entry[:4] != ("admin", "READ_AUDIT", "ATTACHMENT", str(rows[1].pk))
+        }
+        page = self.item(self.login())
+        report = self.impact(page)
+        self.assertContains(report, 'data-kind="ANSWER_PART" data-visible-count="2"')
+        self.assertContains(report, 'data-shared-objects="1"')
+        self.assertContains(report, 'data-shared-references="2"')
+        self.assertNotContains(report, str(file_part.pk))
+        self.assertNotContains(report, file_part.storage_key)
+        self.assertNotContains(report, file_part.filename)
+        self.suppression_authority.grants = {
+            entry
+            for entry in self.suppression_authority.grants
+            if entry[:4] != ("admin", "READ_AUDIT", "ANSWER_PART", str(file_part.pk))
+        }
+        hidden = self.impact(report)
+        self.assertContains(hidden, 'data-kind="ANSWER_PART" data-visible-count="1"')
+        self.assertNotContains(hidden, "data-shared-objects")
+        self.assertEqual(SuppressionEvent.objects.count(), 0)
+        self.assertEqual(self.journal.snapshot(), [])
+
+    def test_case_impact_shared_storage_denies_late_exact_audit_revocation(self):
+        _, rows, _ = self._shared_attachments()
+        page = self.item(self.login())
+        original = views.render
+
+        def render(*args, **kwargs):
+            response = original(*args, **kwargs)
+            if args[1] == "record_suppression/impact.html":
+                self.suppression_authority.grants = {
+                    entry
+                    for entry in self.suppression_authority.grants
+                    if entry[:4] != ("admin", "READ_AUDIT", "ATTACHMENT", str(rows[1].pk))
+                }
+            return response
+
+        with patch.object(views, "render", side_effect=render):
+            failed = self.impact(page)
+        self.assertEqual(failed.status_code, 409)
+        self.assertNotIn(b"data-shared-objects", failed.content)
+        self.assertNotIn(b"data-visible-count", failed.content)
+        self.assertEqual(SuppressionEvent.objects.count(), 0)
+        self.assertEqual(self.journal.snapshot(), [])
+
+    def test_case_impact_shared_storage_denies_late_audited_pointer_conversion(self):
+        from apps.case_attachments.storage_bindings import binding_locks, migrate_original
+        from apps.casework.models import CaseMediaStorageTransition
+        from apps.private_media.storage import InlineDatabaseStorage
+
+        storage, rows, raw = self._shared_attachments()
+        row = rows[1]
+        page = self.item(self.login())
+        original = views.render
+        converted = []
+
+        def render(*args, **kwargs):
+            response = original(*args, **kwargs)
+            if args[1] == "record_suppression/impact.html":
+                result = migrate_original(
+                    owner_kind="ATTACHMENT",
+                    owner_id=row.pk,
+                    case_id=row.case_id,
+                    target_storage=InlineDatabaseStorage(),
+                    subject_id="mufti",
+                    provider=self.directory,
+                    confirmed=True,
+                    expected_sha256=row.sha256,
+                    synthetic_fixtures_only=True,
+                )
+                converted.append(result["storage_backend"])
+                row.refresh_from_db()
+                self.assertEqual(bytes(row.original), raw)
+            return response
+
+        # The conversion's existing binding lock is held at its required outer
+        # boundary, so the callback can perform a valid audited SQL transition.
+        with binding_locks(storage, [row.sha256]):
+            with patch.object(views, "render", side_effect=render):
+                failed = self.impact(page)
+        self.assertEqual(converted, ["inline-database-v1"])
+        self.assertEqual(failed.status_code, 409)
+        self.assertNotIn(b"data-shared-objects", failed.content)
+        self.assertNotIn(b"data-visible-count", failed.content)
+        row.refresh_from_db()
+        self.assertEqual(row.storage_backend, "private-filesystem-v1")
+        self.assertEqual(CaseMediaStorageTransition.objects.count(), 0)
         self.assertEqual(SuppressionEvent.objects.count(), 0)
         self.assertEqual(self.journal.snapshot(), [])
 
@@ -133,7 +375,8 @@ class SuppressionHTTPTests(HTTPFixture, TransactionTestCase):
         self.assertNotIn(missing_id.encode(), denied.content)
 
         self.suppression_authority.grants = {
-            entry for entry in self.suppression_authority.grants
+            entry
+            for entry in self.suppression_authority.grants
             if not (entry[:4] == ("admin", "READ_AUDIT", "CASE", self.receipt["case_id"]))
         }
         denied = self.impact(page)

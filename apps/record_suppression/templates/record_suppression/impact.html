@@ -3,6 +3,9 @@
 <h2 id="impact-title">جرد أولي لآثار تغيير دورة حياة القضية</h2>
 <p>ليست معاينة إتلاف كاملة ولا قرارًا بشأن إخفاء الهوية. يعرض هذا الجرد عدد الموارد المرتبطة بالقضية ضمن نطاق تدقيقك الحالي فقط. لا يشمل الموارد الأخرى، ولا يثبت أن إزالة أي سجل آمنة.</p>
 <ul>{% for row in result.visible %}<li data-kind="{{ row.kind }}" data-visible-count="{{ row.count }}">نوع المورد {{ row.kind }}: {{ row.count }}</li>{% empty %}<li>لا تظهر موارد إضافية في نطاق التدقيق الحالي؛ لا يعني ذلك عدم وجودها.</li>{% endfor %}</ul>
+{% if result.shared_external %}
+<p data-shared-objects="{{ result.shared_external.objects }}" data-shared-references="{{ result.shared_external.references }}">ملفات مشتركة في مخزن الملفات الخاص بين المرفقات وأجزاء الأجوبة المصرّح بتدقيقها في هذه القضية فقط: {{ result.shared_external.objects }} ملف، تتصل بها {{ result.shared_external.references }} مراجع تخزين. لا يشمل هذا العدد بقية المراجع أو القضايا الأخرى.</p>
+{% endif %}
 <h3>ما يلزم قبل دراسة قرار نهائي</h3>
 <ul>
 <li>تحديد البيانات المقصودة والحق في معالجتها ومراجعة الإحالات والملفات الفيزيائية المشتركة مع قضايا أخرى.</li>

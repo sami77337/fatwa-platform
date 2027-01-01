@@ -127,6 +127,36 @@ def read_case_delivery_followup(
         return result
 
 
+
+def response_report(*, case_id, subject_id, provider, verifier=None,
+                    synthetic_fixtures_only=False):
+    """Recheck a native report after rendering, holding its current case pin.
+
+    Historical signatures retain their recording-time validation. Run domain
+    identity/source callbacks first, then current provider trust; finally recheck
+    retained pure pins without another authority callback.
+    """
+    from apps.answer_media.editor_boundary import identity_snapshot
+    from apps.casework import services as cases
+    from apps.data_privacy.services import projection
+
+    with queue.synthetic_queue_atomic():
+        live_key_reader = isinstance(verifier, Ed25519ProviderEventVerifier) and verifier._key_status is not None
+        identity_pin = identity_snapshot(provider) if live_key_reader else None
+        with projection(atomic=False) as privacy_pin, cases._answer_use_boundary() as answer_pin:
+            with delivery._staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (case, identity):
+                decision, binding, _ = delivery._bound(case)
+                delivery._approver(decision, identity, provider)
+                delivery._evidence_reader(case, decision, provider, subject_id)(case.public_ref)
+        result = _report(case, binding, verifier)
+        answer_pin.verify_bytes()
+        answer_pin.final_pins()
+        privacy_pin.final_pins()
+        if identity_pin is not None and identity_snapshot(provider) != identity_pin:
+            raise CaseConflict("case_approver_identity_changed")
+        return result
+
+
 def quarantine_case_delivery(
     *,
     case_id,

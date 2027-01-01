@@ -80,6 +80,52 @@ class DeliveryDeskHTTPTests(DeskFixture, TransactionTestCase):
         for secret in (self.a["token"], self.foreign["public_ref"], lease.token, lease.intent_key):
             self.assertNotContains(page, secret)
 
+    def test_native_report_revoked_provider_key_during_render_discards_verified_claim(self):
+        from apps.case_delivery_desk import views
+        from apps.delivery_queue.models import ProviderReceipt, ProviderSignatureEvidence
+
+        self.directory.projection_epoch = lambda: repr((
+            self.directory.provider_id, self.directory.refs, self.directory.role, self.directory.epoch,
+        ))
+        revoked = set()
+        self.channel_verifier._key_status = lambda key: key in revoked
+        self.stage()
+        self.deliver()
+        page = self.login()
+        verified = self.action(page, "open")
+        success_label = "\u062a\u062d\u0642\u0642\u062a \u062c\u0645\u064a\u0639 \u0625\u062b\u0628\u0627\u062a\u0627\u062a \u0627\u0644\u062a\u0633\u0644\u064a\u0645 \u0627\u0644\u0645\u0648\u0642\u0639\u0629 \u0645\u0646 \u0627\u0644\u0645\u0632\u0648\u062f."
+        self.assertContains(verified, success_label)
+        before = (
+            list(DeliveryIntent.objects.order_by("pk").values()),
+            list(DeliveryAuditEvent.objects.order_by("sequence").values()),
+            list(ProviderReceipt.objects.order_by("pk").values()),
+            list(ProviderSignatureEvidence.objects.order_by("pk").values()),
+        )
+        original = views.render
+        rendered = []
+
+        def revoke_after_verified_render(request, template, context, **kwargs):
+            response = original(request, template, context, **kwargs)
+            if context.get("report", {}).get("delivery_verified"):
+                rendered.append(True)
+                revoked.add("channel-key")
+            return response
+
+        with patch.object(views, "render", side_effect=revoke_after_verified_render):
+            rejected = self.action(verified, "open")
+        self.assertEqual(rendered, [True])
+        self.assertNotContains(rejected, success_label, status_code=409)
+        self.assertIn("no-store", rejected["Cache-Control"])
+        self.assertEqual(before, (
+            list(DeliveryIntent.objects.order_by("pk").values()),
+            list(DeliveryAuditEvent.objects.order_by("sequence").values()),
+            list(ProviderReceipt.objects.order_by("pk").values()),
+            list(ProviderSignatureEvidence.objects.order_by("pk").values()),
+        ))
+        current = self.action(verified, "open")
+        self.assertNotContains(current, success_label)
+        self.assertContains(current, "\u0644\u0645 \u064a\u062b\u0628\u062a \u0627\u0644\u062a\u0633\u0644\u064a\u0645 \u0627\u0644\u0645\u0648\u0642\u0651\u0639 \u0644\u062c\u0645\u064a\u0639 \u0627\u0644\u0623\u062c\u0632\u0627\u0621.")
+
     def test_disabled_loopback_host_query_and_method_boundaries(self):
         with override_settings(FATWA_CASEWORK_WEB_ENABLED=False):
             self.assertEqual(self.client.get(STAFF).status_code, 503)

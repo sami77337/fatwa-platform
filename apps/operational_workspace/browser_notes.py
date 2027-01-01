@@ -72,6 +72,17 @@ class OperationalNotesBrowserTests(NoteFixture, LiveServerTestCase):
                 self.submit(page, page.locator("#ops-note-add button"))
                 self.assertEqual(page.locator("#ops-note-saved").count(), 1)
                 self.assertEqual(page.locator("#ops-note-history > article").count(), 2)
+                # Navigation only waits for DOMContentLoaded. The real external
+                # stylesheet can still be pending, collapsing a preserved
+                # newline in innerText until its original-text rule is applied.
+                note = page.locator('#ops-note-history > article[data-note-version="2"] p.original')
+                self.assertEqual(note.text_content(), text)
+                page.wait_for_function("""() => [...document.styleSheets].some(sheet =>
+                    sheet.href && new URL(sheet.href).origin === location.origin
+                    && new URL(sheet.href).pathname === '/casework/casework.css'
+                    && sheet.cssRules.length > 0)""", timeout=10_000)
+                self.assertEqual(note.evaluate("el => getComputedStyle(el).whiteSpace"), "pre-wrap")
+                self.assertEqual(note.inner_text(), text)
                 self.assertIn(text, page.locator("#ops-note-history").inner_text())
                 self.assertEqual(page.locator('script, [name="tags"], [name="answer"]').count(), 0)
                 self.screenshots(page, "saved-native-organizer-note")

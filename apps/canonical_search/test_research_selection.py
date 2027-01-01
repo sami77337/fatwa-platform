@@ -1,8 +1,8 @@
 """Native source selection, literal observations and immutable origin ranges."""
 
 from copy import deepcopy
-from uuid import uuid4
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.conf import settings
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
@@ -13,10 +13,10 @@ from apps.data_privacy.test_material_hooks import ExactGrants
 from apps.source_rights import services as rights
 from apps.source_rights.tests import Authority as RightsAuthority
 
-from . import research_selection as selection, services
+from . import research_selection as selection
+from . import services
 from .test_support import FEATURES, SearchFixture
 from .text import digest
-
 
 CONFIG = {**FEATURES, "FATWA_RESEARCH_SELECTION_ENABLED": True}
 
@@ -377,6 +377,7 @@ class ResearchSelectionHTTPTests(SearchFixture, TransactionTestCase):
 
     def login(self):
         from django.test import Client
+
         from tests.casework.test_http import post
 
         client = Client(enforce_csrf_checks=True, REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
@@ -555,8 +556,109 @@ class ResearchSelectionHTTPTests(SearchFixture, TransactionTestCase):
         self.assertEqual(response.status_code, 409)
         self.assertNotIn(b"other permitted synthetic source", response.content)
 
+    def test_outer_staff_session_callback_cannot_return_revoked_research_projection(self):
+        from apps.staff_sessions import middleware as session_middleware
+        from apps.staff_sessions.authority import ReauthenticationRule, SessionAuthority
+
+        from . import research_selection_views
+
+        class CurrentAuthority(SessionAuthority):
+            hook = None
+
+            def projection_epoch(self):
+                return "synthetic-research-selection-session-v1"
+
+            def permits(self, **values):
+                if self.hook:
+                    self.hook(values)
+                return (
+                    values["subject_id"] == "editor"
+                    and values["action"] in {"ISSUE", "USE"}
+                    and values["resource"]["subject_id"] == "editor"
+                    and values["resource"]["surface"] == "CASEWORK"
+                )
+
+            def reauthentication(self, **values):
+                return ReauthenticationRule(True, 90)
+
+        session = CurrentAuthority()
+        original_render = research_selection_views.render
+        original_final = session_middleware._check
+        middleware = [
+            "apps.staff_sessions.middleware.SessionContext",
+            "apps.data_privacy.integration.PrivacyResponses",
+            *CONFIG["MIDDLEWARE"],
+        ]
+        with override_settings(
+            FATWA_STAFF_SESSIONS_ENABLED=True,
+            FATWA_STAFF_SESSION_RUNTIME_EPOCH="synthetic-research-selection-session-v1",
+            FATWA_STAFF_SESSION_AUTHORITY=session,
+            MIDDLEWARE=middleware,
+        ):
+            self.client, self.staff_page = self.login()
+            tickets = self.tickets()
+            self.assertContains(self.report(tickets), "LITERAL_SELECTION_ONLY")
+            for operation in ("SEARCH", "FEATURE", "AUTHORITY", "IDENTITY"):
+                armed = final_stage = fired = False
+
+                def compose(*args, **kwargs):
+                    nonlocal armed
+                    response = original_render(*args, **kwargs)
+                    armed = True
+                    return response
+
+                def final_check(*args, **kwargs):
+                    nonlocal final_stage
+                    final_stage = True
+                    return original_final(*args, **kwargs)
+
+                def revoke(values):
+                    nonlocal fired
+                    if armed and final_stage and not fired and values["action"] == "USE":
+                        fired = True
+                        if operation == "FEATURE":
+                            settings.FATWA_RESEARCH_SELECTION_ENABLED = False
+                        elif operation == "AUTHORITY":
+                            replacement = deepcopy(self.authority)
+                            self.assertEqual(
+                                replacement.projection_epoch(), self.authority.projection_epoch()
+                            )
+                            settings.FATWA_CANONICAL_SEARCH_AUTHORITY = replacement
+                        elif operation == "IDENTITY":
+                            settings.FATWA_CASEWORK_IDENTITY_PROVIDER = deepcopy(self.directory)
+                        else:
+                            self.authority.denied.add(operation)
+
+                with self.subTest(operation=operation):
+                    session.hook = revoke
+                    try:
+                        with (
+                            patch.object(research_selection_views, "render", side_effect=compose),
+                            patch.object(session_middleware, "_check", side_effect=final_check),
+                        ):
+                            response = self.report(tickets)
+                        self.assertTrue(fired)
+                        if operation == "IDENTITY":
+                            self.assertIn(response.status_code, (403, 404))
+                        else:
+                            self.assertEqual(response.status_code, 404)
+                        self.assertNotContains(
+                            response, "other permitted synthetic source", status_code=response.status_code
+                        )
+                        self.assertNotContains(
+                            response, "LITERAL_SELECTION_ONLY", status_code=response.status_code
+                        )
+                    finally:
+                        session.hook = None
+                        self.authority.denied.clear()
+                        settings.FATWA_RESEARCH_SELECTION_ENABLED = True
+                        settings.FATWA_CANONICAL_SEARCH_AUTHORITY = self.authority
+                        settings.FATWA_CASEWORK_IDENTITY_PROVIDER = self.directory
+            self.assertContains(self.report(tickets), "LITERAL_SELECTION_ONLY")
+
     def test_native_late_render_revocation_discards_entire_response(self):
         from django.shortcuts import render
+
         from . import research_selection_views
 
         tickets = self.tickets()

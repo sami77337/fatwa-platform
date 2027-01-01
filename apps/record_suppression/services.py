@@ -93,7 +93,7 @@ def impact_preview(*, identifier, **base):
     with boundary.scope(**base) as guard:
         case = guard.target("CASE", identifier)
         guard.require("READ_AUDIT", guard.resource(case))
-        counts = {}
+        counts, external = {}, {}
         for kind, resource_id in sorted(guard.resources()):
             if kind == "CASE":
                 continue
@@ -107,12 +107,23 @@ def impact_preview(*, identifier, **base):
                 # result (including any count of withheld resources).
                 continue
             counts[kind] = counts.get(kind, 0) + 1
+            if kind in catalog.STORAGE_POINTER_KINDS:
+                pointer = guard.pin_storage_pointer(target)
+                backend, key, _, size = pointer
+                if backend == catalog.FILESYSTEM:
+                    # Every row has its own grant; count repeated actual private
+                    # store keys only within the authorized same-case subset.
+                    old_size, number = external.get(key, (size, 0))
+                    if old_size != size:
+                        raise SuppressionDenied("suppression_storage_pointer_conflict")
+                    external[key] = (size, number + 1)
+        shared = [number for _, number in external.values() if number > 1]
         yield {
+            "shared_external": {"objects": len(shared), "references": sum(shared)}
+            if shared
+            else None,
             "complete": False,
-            "visible": [
-                {"kind": kind, "count": count}
-                for kind, count in sorted(counts.items())
-            ],
+            "visible": [{"kind": kind, "count": count} for kind, count in sorted(counts.items())],
         }
 
 

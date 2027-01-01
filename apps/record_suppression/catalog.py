@@ -6,6 +6,8 @@ import uuid
 from datetime import datetime, timezone
 from hashlib import sha256
 
+from django.apps import apps
+
 from apps.data_privacy.catalog import TARGETS, locate
 from apps.data_privacy.services import PrivacyDenied
 
@@ -150,3 +152,35 @@ def target(kind, identifier):
         return locate(kind, identifier)
     except Exception as exc:
         raise SuppressionDenied("suppression_target_unavailable") from exc
+
+
+# Exact SQL storage bindings, not a content-hash guess or a global owner scan.
+# These are the two current directly case-owned storage pointer kinds.
+STORAGE_POINTER_KINDS = frozenset({"ATTACHMENT", "ANSWER_PART"})
+FILESYSTEM = "private-filesystem-v1"
+INLINE = "inline-database-v1"
+
+
+def storage_pointer(target):
+    if target.kind not in STORAGE_POINTER_KINDS:
+        raise SuppressionDenied("suppression_storage_pointer_kind_invalid")
+    model = apps.get_model(TARGETS[target.kind][0])
+    row = (
+        model.objects.filter(pk=target.identifier)
+        .values_list("storage_backend", "storage_key", "sha256", "size")
+        .first()
+    )
+    if row is None:
+        raise SuppressionDenied("suppression_storage_pointer_unavailable")
+    backend, key, checksum, size = row
+    sha(checksum)
+    if (
+        backend not in {FILESYSTEM, INLINE}
+        or key != (checksum + ".blob" if backend == FILESYSTEM else checksum)
+        or type(size) is not int
+        or size < 1
+        or target.source_digest
+        != digest([target.kind, target.identifier, checksum, target.case_id])
+    ):
+        raise SuppressionDenied("suppression_storage_pointer_invalid")
+    return row
