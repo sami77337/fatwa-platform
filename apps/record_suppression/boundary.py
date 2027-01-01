@@ -48,6 +48,7 @@ class Guard:
             self.deadline = min(self.deadline, session_deadline)
         self.saved = store.snapshot(allow_pending=allow_pending)
         self.calls, self.sources = [], {}
+        self.storage_pointers = {}
         self.allow_pending = allow_pending
         self.choices = None
 
@@ -110,6 +111,13 @@ class Guard:
         self.sources[(kind, identifier)] = target
         return target
 
+    def pin_storage_pointer(self, target):
+        # Callers must already hold exact READ_AUDIT for this catalog target.
+        # Storage conversion does not change the immutable source digest.
+        pointer = catalog.storage_pointer(target)
+        self.storage_pointers[target] = pointer
+        return pointer
+
     def resource(self, target):
         head = self.saved.heads.get((target.kind, target.identifier))
         return {
@@ -145,6 +153,12 @@ class Guard:
         for target in self.sources.values():
             if catalog.target(target.kind, target.identifier) != target:
                 raise SuppressionDenied("suppression_source_changed")
+        # Retain physical binding identities through final rendering and the
+        # outermost staff-session guard. This includes inline rows, since a
+        # late conversion to external storage can also change the count.
+        for target, pointer in self.storage_pointers.items():
+            if catalog.storage_pointer(target) != pointer:
+                raise SuppressionDenied("suppression_storage_pointer_changed")
         if self.deadline <= timezone.now():
             raise SuppressionDenied("suppression_management_expired")
 
