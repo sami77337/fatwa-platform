@@ -150,6 +150,7 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertContains(response,'data-asset-id="A"',count=2)
         self.assertContains(response,sha256(self.raw).hexdigest())
         self.assertNotContains(response,'<img')
+        self.assertNotContains(response,'href="https://')
         self.assertIn("no-store",response["Cache-Control"])
         self.assertIn("default-src 'none'",response["Content-Security-Policy"])
         self.assertEqual(self.counts(),before)
@@ -483,11 +484,13 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.enable_store()
         record = self.m["fatwas"][0]
         record["recording"]["source"] = {"source_id":"W","locator":"original Word paragraph"}
+        record["citations"][0]["url"] = None  # Missing supplied URL must not become a link.
+        citation_url = 'https://example.org/selected-reference?probe="x"&page=1'
         parent = package(self.m, self.files)
         original_recording = read_bundle(parent)["records"][0]["recording"]
         scientific = json.dumps({"schema":"written-fatwa-scientific-companion.v1","fatwas":[
             {"fatwa_id":record["id"],"references":[{"id":"C-full","quote":record["answer"][0]["text"],
-             "source_name":"Neutral source","source_locator":"p. 1","url":"https://example.org/selected-reference",
+             "source_name":"Neutral source","source_locator":"p. 1","url":citation_url,
              "source_excerpt":"Neutral full reference","verification_status":"verified"}]}]},ensure_ascii=False).encode()
         index = json.dumps({"schema":"written-fatwa-youtube-index.v1","recordings":[
             {"fatwa_id":record["id"],"video_id":original_recording["video_id"],
@@ -539,9 +542,27 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertContains(selected, found["citations"][-1]["source"]["source_id"])
         self.assertContains(selected, "Neutral source")
         self.assertContains(selected, "p. 1")
-        self.assertContains(selected, "https://example.org/selected-reference")
         from django.utils.html import escape
+        self.assertContains(selected, escape(citation_url))
         self.assertContains(selected, escape(original_recording["url"]))
+        # Parse actual attributes as a browser would, not merely URL text.
+        from html.parser import HTMLParser
+        class Anchors(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.external = []
+            def handle_starttag(self, tag, attrs):
+                if tag == "a" and not dict(attrs).get("href", "").startswith(("/", "#")):
+                    self.external.append(dict(attrs))
+        links = Anchors(); links.feed(selected.content.decode("utf-8"))
+        self.assertEqual([link["href"] for link in links.external],
+                         [original_recording["url"], citation_url])
+        for link in links.external:
+            self.assertEqual(set(link), {"href", "rel", "referrerpolicy"})
+            self.assertEqual(set(link["rel"].split()), {"noreferrer", "noopener", "nofollow"})
+            self.assertEqual(link["referrerpolicy"], "no-referrer")
+            self.assertContains(selected, 'href="'+escape(link["href"])+'"')
+        self.assertNotContains(selected, 'href="None"')
         self.assertNotContains(selected, "Neutral full reference")
         self.assertNotContains(selected, 'data-fatwa-id="000002"')
         self.assertNotContains(selected, "data-recording-end-seconds")
@@ -552,7 +573,7 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.store_authority.denied.add("READ_RECORD")
         denied = self.exact_read(client, page, "read_record", source_row_id=record["id"])
         self.assertGreaterEqual(denied.status_code,400)
-        for value in (original_recording["url"], "https://example.org/selected-reference",
+        for value in (original_recording["url"], citation_url,
                       "Neutral source", found["recording"]["source"]["locator"],
                       found["citations"][-1]["source"]["locator"], batch.digest):
             self.assertNotIn(value.encode(), denied.content)
@@ -566,7 +587,7 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         with patch.object(archive, "render", side_effect=revoke_after_render):
             late = self.exact_read(client, page, "read_record", source_row_id=record["id"])
         self.assertGreaterEqual(late.status_code, 400)
-        for value in (original_recording["url"], "https://example.org/selected-reference",
+        for value in (original_recording["url"], citation_url,
                       "Neutral source", found["recording"]["source"]["locator"],
                       found["citations"][-1]["source"]["locator"], batch.digest):
             self.assertNotIn(value.encode(), late.content)
@@ -676,6 +697,7 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertContains(result,"&lt;script&gt;PRIVATE_TEST_ONLY&lt;/script&gt;")
         self.assertContains(result,'data-fatwa-id="000002"')
         self.assertNotContains(result,"<img")
+        self.assertNotContains(result,'href="https://')
         self.assertIn("no-store",result["Cache-Control"])
         record=self.exact_read(client,page,"read_record")
         self.assertEqual(record.status_code,200,record.content)
