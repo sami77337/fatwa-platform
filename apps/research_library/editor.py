@@ -25,7 +25,16 @@ from apps.private_media.links import protect
 from . import services
 from .models import LibraryVersion
 
-ACTIONS = {"rl_open", "rl_search", "rl_item", "rl_edit", "rl_save", "rl_decide"}
+ACTIONS = {
+    "rl_open",
+    "rl_search",
+    "rl_item",
+    "rl_edit",
+    "rl_save",
+    "rl_decide",
+    "rl_book_range",
+    "rl_book_compare",
+}
 LABELS = {
     "BOOK": "كتاب ونسخة",
     "DOCUMENT": "وثيقة",
@@ -67,14 +76,28 @@ def _zero(value):
     return 0 if value == "0" else _integer(value)
 
 
+def _book_research_available():
+    # Keep the existing library/editor importable in profiles without
+    # canonical search. Optional native actions alone load the adapter.
+    return getattr(
+        settings, "FATWA_BOOK_RESEARCH_SELECTION_ENABLED", False
+    ) is True and apps.is_installed("apps.canonical_search")
+
+
 def _fields(request, action):
+    if action in {"rl_book_range", "rl_book_compare"} and not _book_research_available():
+        raise cases.CaseConflict("book_research_disabled")
     required = {"action", "case_ref"}
     repeated = set()
     optional = set()
     if action == "rl_search":
         required |= {"query", "kind", "page"}
-    if action in {"rl_item", "rl_edit"}:
+    if action in {"rl_item", "rl_edit", "rl_book_range"}:
         required.add("version_id")
+    if action == "rl_book_compare":
+        from . import book_selection_views
+
+        required |= book_selection_views.FIELDS
     if action == "rl_save":
         # Browsers submit an untouched file input with filename="". Django
         # represents that part as one empty POST value instead of a file.
@@ -239,10 +262,12 @@ def _page(request, common, *, selected_id=None, edit=False, message="", query=""
                     {
                         "result": result,
                         "selected": selected,
+                        "book_research_enabled": _book_research_available(),
                         "book_collections_enabled": (
                             apps.is_installed("apps.research_workspace")
                             and getattr(settings, "FATWA_RESEARCH_WORKSPACE_ENABLED", False) is True
-                            and getattr(settings, "FATWA_RESEARCH_COLLECTIONS_ENABLED", False) is True
+                            and getattr(settings, "FATWA_RESEARCH_COLLECTIONS_ENABLED", False)
+                            is True
                         ),
                         "editing": edit,
                         "fields": fields,
@@ -268,6 +293,15 @@ def workspace(request):
         action = request.POST.get("action", "")
         fields = _fields(request, action)
         common = _common(request, fields["case_ref"])
+        if action in {"rl_book_range", "rl_book_compare"}:
+            from . import book_selection_views
+
+            handler = (
+                book_selection_views.source
+                if action == "rl_book_range"
+                else book_selection_views.compare
+            )
+            return handler(request, common, fields)
         file = request.FILES.get("source_file") if action == "rl_save" else None
         raw = file.read(192001) if file else b""
         if raw:

@@ -598,6 +598,7 @@ class LibraryMediaPresentationTests(SimpleTestCase):
 
     def test_recorded_source_preserves_line_breaks_and_escaping(self):
         from types import ModuleType
+
         from django.urls import include, path
 
         isolated = ModuleType("library_recorded_text_urls")
@@ -679,3 +680,315 @@ class LibraryStaffAudioPresentationTests(SimpleTestCase):
                 with self.subTest(kind=kind, args=args):
                     html, _ = self.desk_page(kind=kind, **args)
                     self.assertNotIn(f"<{tag} ", html)
+
+
+@override_settings(**{**FEATURES, "FATWA_BOOK_RESEARCH_SELECTION_ENABLED": True})
+class BookTextResearchHTTPTests(LibraryFixture, TransactionTestCase):
+    login = LibraryHTTPTests.login
+    action = LibraryHTTPTests.action
+
+    def setUp(self):
+        super().setUp()
+        from .test_support import FixtureAuthority
+
+        class ExplicitSearchAuthority(FixtureAuthority):
+            def __init__(self, *refs):
+                super().__init__(*refs)
+                self.searches = set()
+
+            def projection_epoch(self):
+                return repr((super().projection_epoch(), sorted(self.searches)))
+
+            def permits(self, **values):
+                if values["action"] != "SEARCH":
+                    return super().permits(**values)
+                if self.hook:
+                    self.hook(values)
+                return (
+                    values["provider_id"] == self.provider_id
+                    and values["subject_id"] == "editor"
+                    and values["auth_epoch"] == "epoch-1"
+                    and values["case_ref"] in self.refs
+                    and values["version_digest"] in self.searches
+                )
+
+        self.authority = ExplicitSearchAuthority(self.receipt["public_ref"])
+        configured = override_settings(FATWA_RESEARCH_LIBRARY_AUTHORITY=self.authority)
+        configured.enable()
+        self.addCleanup(configured.disable)
+        self.phrase = "\u0637\u064e\u0647\u064e\u0627\u0631\u064e\u0629"
+        self.originals = [
+            f"prefix\r\n{self.phrase} and {self.phrase}\nprivate-tail-one",
+            f"second\r\n{self.phrase}\nprivate-tail-two",
+        ]
+        self.books = [
+            self.approve(
+                self.write(
+                    payload=payload(recorded_text="different recorded text"),
+                    filename=f"synthetic-{i}.txt",
+                    file_bytes=text.encode("utf-8"),
+                    media_type="text/plain",
+                ),
+                uses=["READ"],
+            )
+            for i, text in enumerate(self.originals)
+        ]
+        self.authority.searches = {row["digest"] for row in self.books}
+        self.client, self.home = self.login()
+
+    def open_book(self, book, *, client=None, page=None):
+        client = client or self.client
+        page = page or self.home
+        return self.action(client, page, "rl_book_range", version_id=book["version_id"])
+
+    def ticket(self, book):
+        page = self.open_book(book)
+        self.assertEqual(page.status_code, 200, page.content)
+        return hidden(page, "book_research_locator")
+
+    def report(self, tickets, *, client=None, page=None, starts=None, ends=None):
+        client = client or self.client
+        page = page or self.home
+        starts = starts or [self.originals[i].index(self.phrase) for i in range(2)]
+        ends = ends or [
+            self.originals[0].rindex(self.phrase) + len(self.phrase),
+            self.originals[1].index(self.phrase) + len(self.phrase),
+        ]
+        fields = {"phrase_lines": self.phrase}
+        for i in range(1, 9):
+            fields.update(
+                {
+                    f"locator_{i}": tickets[i - 1] if i <= len(tickets) else "",
+                    f"start_{i}": str(starts[i - 1]) if i <= len(starts) else "",
+                    f"end_{i}": str(ends[i - 1]) if i <= len(ends) else "",
+                }
+            )
+        return self.action(client, page, "rl_book_compare", **fields)
+
+    def test_native_book_research_exact_unicode_ranges_and_no_mutation(self):
+        from apps.casework.models import CaseEvent
+
+        selected = self.action(
+            self.client, self.home, "rl_item", version_id=self.books[0]["version_id"]
+        )
+        self.assertContains(selected, 'value="rl_book_range"')
+        before = (
+            CaseEvent.objects.count(),
+            LibraryVersion.objects.count(),
+            LibraryDecision.objects.count(),
+        )
+        tickets = [self.ticket(book) for book in self.books]
+        page = self.report(tickets)
+        self.assertContains(page, "LITERAL_SELECTION_ONLY")
+        self.assertContains(page, "LITERAL_MATCH", count=2)
+        start = self.originals[0].index(self.phrase)
+        self.assertContains(page, f'data-selection-start="{start}"')
+        self.assertContains(page, self.phrase)
+        self.assertNotContains(page, "private-tail-one")
+        self.assertNotContains(page, "private-tail-two")
+        self.assertNotContains(page, "different recorded text")
+        self.assertNotContains(page, "CITE_SOURCE")
+        self.assertIn("no-store", page["Cache-Control"])
+        self.assertEqual(
+            (
+                CaseEvent.objects.count(),
+                LibraryVersion.objects.count(),
+                LibraryDecision.objects.count(),
+            ),
+            before,
+        )
+
+    def test_native_book_research_independent_rights_forgery_and_stale_version_denied(self):
+        first, second = self.books
+        tickets = [self.ticket(book) for book in self.books]
+        self.authority.searches.remove(first["digest"])
+        denied = self.open_book(first)
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotContains(denied, self.phrase, status_code=409)
+        self.assertEqual(self.report(tickets).status_code, 409)
+        self.authority.searches.add(first["digest"])
+
+        self.authority.denied.add(("READ", first["digest"]))
+        self.assertEqual(self.open_book(first).status_code, 409)
+        self.assertEqual(self.report(tickets).status_code, 409)
+        self.authority.denied.clear()
+
+        self.assertEqual(self.report([tickets[0], tickets[0]]).status_code, 409)
+        self.assertEqual(self.report([tickets[0] + "x", tickets[1]]).status_code, 400)
+        self.assertEqual(self.report(tickets, starts=[1, 1], ends=[0, 0]).status_code, 409)
+        other_client, other_page = self.login()
+        self.assertEqual(
+            self.report(tickets, client=other_client, page=other_page).status_code, 400
+        )
+        with override_settings(FATWA_BOOK_RESEARCH_SELECTION_ENABLED=False):
+            self.assertEqual(self.report(tickets).status_code, 409)
+
+        newer = self.write(
+            namespace=first["namespace"],
+            external_id=first["external_id"],
+            expected_version=1,
+            payload=payload(title="newer synthetic edition"),
+        )
+        self.assertEqual(newer["number"], 2)
+        self.assertEqual(self.report(tickets).status_code, 409)
+        self.assertEqual(self.open_book(first).status_code, 409)
+        self.assertEqual(self.open_book(second).status_code, 200)
+
+    def test_native_book_research_late_search_revocation_discards_whole_result(self):
+        from . import book_selection_views
+
+        tickets = [self.ticket(book) for book in self.books]
+        original = book_selection_views.render
+
+        def late(*args, **kwargs):
+            response = original(*args, **kwargs)
+            self.authority.searches.remove(self.books[0]["digest"])
+            return response
+
+        with patch.object(book_selection_views, "render", side_effect=late):
+            denied = self.report(tickets)
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotIn(b"LITERAL_SELECTION_ONLY", denied.content)
+        self.assertNotIn(self.phrase.encode(), denied.content)
+
+    def test_native_book_research_requires_case_and_exact_version_privacy_search(self):
+        from apps.data_privacy.test_material_hooks import ExactGrants
+
+        class PrivacyHelper(ExactGrants):
+            pass
+
+        helper = PrivacyHelper()
+        helper.directory = self.directory
+        helper.addCleanup = self.addCleanup
+        helper.privacy_on()
+        _, case_search = helper.admit("CASE", self.receipt["case_id"], "READ", "SEARCH")
+        _, book_search = helper.admit(
+            "LIBRARY_VERSION", self.books[0]["version_id"], "READ", "SEARCH"
+        )
+        helper.admit("LIBRARY_VERSION", self.books[1]["version_id"], "READ", "SEARCH")
+        tickets = [self.ticket(book) for book in self.books]
+        self.assertContains(self.report(tickets), "LITERAL_SELECTION_ONLY")
+        search_grant = helper.privacy.grants.pop(book_search)
+        self.assertEqual(
+            services.file_content(**self.common, version_id=self.books[0]["version_id"])["raw"],
+            self.originals[0].encode(),
+        )
+        self.assertEqual(self.open_book(self.books[0]).status_code, 409)
+        self.assertEqual(self.report(tickets).status_code, 409)
+        helper.privacy.grants[book_search] = search_grant
+        helper.privacy.grants.pop(case_search)
+        self.assertEqual(self.report(tickets).status_code, 409)
+
+    def test_native_book_research_withdrawn_descriptive_and_non_book_denied(self):
+        tickets = [self.ticket(book) for book in self.books]
+        self.decide(self.books[0], "WITHDRAW")
+        self.assertEqual(self.report(tickets).status_code, 409)
+        self.assertEqual(self.open_book(self.books[0]).status_code, 409)
+        descriptive = self.write(payload=payload(title="synthetic description only"))
+        document = self.approve(
+            self.write(
+                payload=payload(kind="DOCUMENT"),
+                filename="synthetic-document.txt",
+                file_bytes=b"synthetic document",
+                media_type="text/plain",
+            ),
+            uses=["READ"],
+        )
+        self.authority.searches |= {descriptive["digest"], document["digest"]}
+        self.assertEqual(self.open_book(descriptive).status_code, 409)
+        self.assertEqual(self.open_book(document).status_code, 409)
+
+    def test_native_book_research_outer_staff_session_late_revocation_and_configuration_swap(self):
+        from copy import deepcopy
+
+        from django.conf import settings
+
+        from apps.staff_sessions import middleware as session_middleware
+        from apps.staff_sessions.authority import ReauthenticationRule, SessionAuthority
+
+        from . import book_selection_views
+
+        class CurrentAuthority(SessionAuthority):
+            hook = None
+
+            def projection_epoch(self):
+                return "synthetic-book-selection-session-v1"
+
+            def permits(self, **values):
+                if self.hook:
+                    self.hook(values)
+                return (
+                    values["subject_id"] == "editor"
+                    and values["action"] in {"ISSUE", "USE"}
+                    and values["resource"]["subject_id"] == "editor"
+                    and values["resource"]["surface"] == "CASEWORK"
+                )
+
+            def reauthentication(self, **values):
+                return ReauthenticationRule(True, 90)
+
+        session = CurrentAuthority()
+        original_render = book_selection_views.render
+        original_final = session_middleware._check
+        with override_settings(
+            FATWA_STAFF_SESSIONS_ENABLED=True,
+            FATWA_STAFF_SESSION_RUNTIME_EPOCH="synthetic-book-selection-session-v1",
+            FATWA_STAFF_SESSION_AUTHORITY=session,
+            MIDDLEWARE=[
+                "apps.staff_sessions.middleware.SessionContext",
+                "apps.data_privacy.integration.PrivacyResponses",
+                *FEATURES["MIDDLEWARE"],
+            ],
+        ):
+            self.client, self.home = self.login()
+            tickets = [self.ticket(book) for book in self.books]
+            self.assertContains(self.report(tickets), "LITERAL_SELECTION_ONLY")
+            for operation in ("SEARCH", "FEATURE", "AUTHORITY", "IDENTITY"):
+                armed = final_stage = fired = False
+
+                def compose(*args, **kwargs):
+                    nonlocal armed
+                    response = original_render(*args, **kwargs)
+                    armed = True
+                    return response
+
+                def final_check(*args, **kwargs):
+                    nonlocal final_stage
+                    final_stage = True
+                    return original_final(*args, **kwargs)
+
+                def revoke(values):
+                    nonlocal fired
+                    if armed and final_stage and not fired and values["action"] == "USE":
+                        fired = True
+                        if operation == "FEATURE":
+                            settings.FATWA_BOOK_RESEARCH_SELECTION_ENABLED = False
+                        elif operation == "AUTHORITY":
+                            replacement = deepcopy(self.authority)
+                            self.assertEqual(
+                                replacement.projection_epoch(), self.authority.projection_epoch()
+                            )
+                            settings.FATWA_RESEARCH_LIBRARY_AUTHORITY = replacement
+                        elif operation == "IDENTITY":
+                            settings.FATWA_CASEWORK_IDENTITY_PROVIDER = deepcopy(self.directory)
+                        else:
+                            self.authority.searches.remove(self.books[0]["digest"])
+
+                with self.subTest(operation=operation):
+                    session.hook = revoke
+                    try:
+                        with (
+                            patch.object(book_selection_views, "render", side_effect=compose),
+                            patch.object(session_middleware, "_check", side_effect=final_check),
+                        ):
+                            response = self.report(tickets)
+                        self.assertTrue(fired)
+                        self.assertIn(response.status_code, (403, 404))
+                        self.assertNotIn(b"LITERAL_SELECTION_ONLY", response.content)
+                        self.assertNotIn(self.phrase.encode(), response.content)
+                    finally:
+                        session.hook = None
+                        settings.FATWA_BOOK_RESEARCH_SELECTION_ENABLED = True
+                        settings.FATWA_RESEARCH_LIBRARY_AUTHORITY = self.authority
+                        settings.FATWA_CASEWORK_IDENTITY_PROVIDER = self.directory
+                        self.authority.searches.add(self.books[0]["digest"])

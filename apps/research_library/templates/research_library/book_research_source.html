@@ -1,0 +1,24 @@
+{% extends "casework/base.html" %}
+{% block title %}تحديد نطاق من نص كتاب{% endblock %}
+{% block content %}
+<section id="book-research-source" aria-labelledby="book-range-title">
+<h2 id="book-range-title">{{ source.label }}</h2>
+<p>النسخة {{ source.pin.number }}. هذا النص الأصلي للملف النصي المحدد. الإزاحات تحسب المحارف Unicode من الصفر، والنهاية غير مشمولة.</p>
+<pre class="original">{{ source.text }}</pre>
+<label for="book-research-locator">معرّف المصدر المؤقت (انسخه دون تعديل)</label>
+<input id="book-research-locator" type="text" readonly name="book_research_locator" value="{{ locator }}">
+<form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="rl_open"><input type="hidden" name="case_ref" value="{{ case_ref }}"><button>عودة لاختيار كتاب آخر</button></form>
+<h3>مقارنة حرفية لنطاقين أو أكثر</h3>
+<p>انسخ معرّفات الكتب المصرّح بها في هذه القضية. أدخل نطاقًا لا يتجاوز 2000 محرف لكل كتاب. لا ينتج العرض حكمًا شرعيًا أو استنتاجًا من النصوص.</p>
+<form method="post" action="/casework/staff/" id="book-research-comparison">{% csrf_token %}
+<input type="hidden" name="action" value="rl_book_compare"><input type="hidden" name="case_ref" value="{{ case_ref }}">
+{% for slot in slots %}<fieldset><legend>الكتاب {{ slot }}</legend>
+<label for="book-locator-{{ slot }}">معرّف المصدر</label><input id="book-locator-{{ slot }}" name="locator_{{ slot }}" maxlength="4096" type="text">
+<label for="book-start-{{ slot }}">البداية</label><input id="book-start-{{ slot }}" name="start_{{ slot }}" type="number" min="0" max="{{ maximum }}">
+<label for="book-end-{{ slot }}">النهاية</label><input id="book-end-{{ slot }}" name="end_{{ slot }}" type="number" min="1" max="{{ maximum }}">
+</fieldset>{% endfor %}
+<label for="book-phrases">عبارة واحدة في كل سطر (حتى 6 عبارات)</label><textarea name="phrase_lines" id="book-phrases" maxlength="4096" required></textarea>
+<button>عرض المقارنة الحرفية</button>
+</form>
+</section>
+{% endblock %}
