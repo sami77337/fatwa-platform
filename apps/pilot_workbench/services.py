@@ -1,6 +1,8 @@
 """Native local fixture actions over canonical case + existing composite queue only."""
 
 import os
+from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import replace
 from hmac import compare_digest
 
@@ -17,7 +19,7 @@ from apps.delivery_queue import approval_adapter
 from apps.delivery_queue import services as queue
 from apps.delivery_queue.models import DeliveryIntent
 from apps.mufti_review.identity import validate_identity
-from apps.platform_recovery.integration import mutation_service
+from apps.platform_recovery.integration import mutation_context, mutation_service
 
 from .fixtures import MAX_LEASES, PilotFixture
 
@@ -90,6 +92,28 @@ def _profile_still_current(fixture):
         raise cases.CaseConflict("pilot_fixture_profile_changed")
 
 
+def _pilot_options(fixture, result):
+    fingerprint = result.get("plan_sha256", "")
+    first = next((p["id"] for p in result["parts"] if p["state"] == "STAGED"), None)
+    for part in result["parts"]:
+        cache = fixture._attempts.get((fingerprint, part["id"]))
+        options = []
+        if result.get("permission_valid") and part["supported"]:
+            if part["state"] == "STAGED" and part["id"] == first:
+                options = ["ACCEPTED", "DELIVERED", "FAILED"]
+            elif cache and part["state"] in {"LEASED", "UNKNOWN_REQUIRES_RECONCILIATION"}:
+                options = ["ACCEPTED", "DELIVERED", "FAILED"]
+            elif cache and part["state"] == "SENT_UNCONFIRMED":
+                options = ["DELIVERED", "FAILED"]
+        part["pilot_outcomes"] = options
+        part["pilot_memory_missing"] = bool(
+            part["attempted"]
+            and not cache
+            and part["state"] not in {"DELIVERED", "FAILED_REQUIRES_REVIEW"}
+        )
+    return result
+
+
 @mutation_service
 def read_workbench(*, case_id, subject_id, provider, synthetic_fixtures_only=False):
     fixture = _fixture(synthetic_fixtures_only)
@@ -101,28 +125,67 @@ def read_workbench(*, case_id, subject_id, provider, synthetic_fixtures_only=Fal
         result = control.read_delivery_desk(
             case_id=case.pk, subject_id=subject_id, provider=provider, synthetic_fixtures_only=True
         )
-        fingerprint = result.get("plan_sha256", "")
-        first = next((p["id"] for p in result["parts"] if p["state"] == "STAGED"), None)
-        for part in result["parts"]:
-            cache = fixture._attempts.get((fingerprint, part["id"]))
-            options = []
-            if result.get("permission_valid") and part["supported"]:
-                if part["state"] == "STAGED" and part["id"] == first:
-                    options = ["ACCEPTED", "DELIVERED", "FAILED"]
-                elif cache and part["state"] in {"LEASED", "UNKNOWN_REQUIRES_RECONCILIATION"}:
-                    options = ["ACCEPTED", "DELIVERED", "FAILED"]
-                elif cache and part["state"] == "SENT_UNCONFIRMED":
-                    options = ["DELIVERED", "FAILED"]
-            part["pilot_outcomes"] = options
-            part["pilot_memory_missing"] = bool(
-                part["attempted"]
-                and not cache
-                and part["state"] not in {"DELIVERED", "FAILED_REQUIRES_REVIEW"}
-            )
+        _pilot_options(fixture, result)
         if actor != _operator(fixture, case, subject_id, provider, "OPEN"):
             raise cases.CaseConflict("pilot_identity_changed")
         _profile_still_current(fixture)
         return result
+
+
+@mutation_context
+@contextmanager
+def open_workbench_boundary(*, case_id, subject_id, provider, synthetic_fixtures_only=False):
+    """Keep the read-only native pilot report current through HTML rendering.
+
+    The pilot entrypoint still refuses arbitrary caller transactions. This
+    read-only boundary acquires the fixture before its own queue transaction;
+    it does not wrap any action which publishes cache memory after commit.
+    """
+    from apps.answer_media.editor_boundary import head
+    from apps.staff_sessions.integration import retain_final_guard
+
+    fixture = _fixture(synthetic_fixtures_only)
+    common = dict(case_id=case_id, subject_id=subject_id, provider=provider,
+                  synthetic_fixtures_only=synthetic_fixtures_only)
+    with fixture.lock, queue.synthetic_queue_atomic():
+        with legacy._staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (case, _):
+            actor = _operator(fixture, case, subject_id, provider, "OPEN")
+        authority = fixture.operator_authority
+        expires = fixture.expires_at
+        lock = fixture.lock
+        with control.open_report_boundary(**common) as report:
+            # Pilot options are derived local memory, not a change to the exact
+            # composite report or to any persisted plan, receipt or attempt.
+            result = _pilot_options(fixture, deepcopy(report))
+            keys = tuple((report.get("plan_sha256", ""), p["id"]) for p in report["parts"])
+            memory = tuple(fixture._attempts.get(key) for key in keys)
+            case_pin = head(case_id)
+            queue_pin = control._report_queue_pin(report)
+
+            def final():
+                _profile_still_current(fixture)
+                if (
+                    fixture.operator_authority is not authority
+                    or fixture.lock is not lock
+                    or fixture.expires_at != expires
+                    or timezone.now() >= min(expires, actor.valid_until)
+                    or tuple(fixture._attempts.get(key) for key in keys) != memory
+                    or head(case_id) != case_pin
+                    or control._report_queue_pin(report) != queue_pin
+                ):
+                    raise cases.CaseConflict("pilot_open_response_changed")
+
+            yield result
+            if actor != _operator(fixture, case, subject_id, provider, "OPEN"):
+                raise cases.CaseConflict("pilot_identity_changed")
+            final()
+        # The composite boundary has re-read current report, rights and signed
+        # evidence. Check exact pilot OPEN again after its domain callbacks;
+        # retain only pure fixture and row pins across outer session checks.
+        if actor != _operator(fixture, case, subject_id, provider, "OPEN"):
+            raise cases.CaseConflict("pilot_identity_changed")
+        final()
+        retain_final_guard(final, failure=cases.CaseConflict, code="pilot_open_response_unavailable")
 
 
 @mutation_service

@@ -51,6 +51,9 @@ def desk(request):
         if selected is None:
             return _page(request, code=404, error="القضية غير متاحة لهذا المشغّل التجريبي.")
         common["case_id"] = selected["case_id"]
+        if action == "pilot_open":
+            with services.open_workbench_boundary(**common) as report:
+                return _page(request, desk=report, notice="")
         notice = ""
         if action != "pilot_open":
             if values["confirm"] != "yes":
