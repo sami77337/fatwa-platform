@@ -25,11 +25,11 @@ from apps.mufti_review.identity import IdentityUnavailable
 from apps.platform_recovery.integration import mutation_service
 from apps.private_media.links import protect
 
-from . import services, sources
+from . import numbered_verse_http, services, sources
 from .boundary import digest, scope
 from .models import CitationAnchor, CitationSet
 
-ACTIONS = frozenset({"precise_open", "precise_compose", "precise_review", "precise_revision"})
+ACTIONS = frozenset({"precise_open", "precise_compose", "precise_review", "precise_revision"}) | numbered_verse_http.ACTIONS
 FIELDS = {
     "action",
     "case_ref",
@@ -197,18 +197,21 @@ def page(
                     "message": message,
                     "form": form or {},
                     "current_actor": actor.subject_id,
+                    "numbered_preview_available": numbered_verse_http.available(),
                 },
             )
         )
 
 
 @mutation_service
-@sensitive_post_parameters("text", "state", "phrase", "note")
+@sensitive_post_parameters("text", "state", "phrase", "note", "edition_ref", "edition_digest")
 @csrf_protect
 def workspace(request):
     try:
         if request.method != "POST" or request.POST.get("action") not in ACTIONS or request.FILES:
             raise InvalidForm("precise_citation_action_invalid")
+        if request.POST["action"] in numbered_verse_http.ACTIONS:
+            return numbered_verse_http.handle(request)
         if set(request.POST) - FIELDS or any(
             len(values) != 1 for _, values in request.POST.lists()
         ):

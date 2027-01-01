@@ -1,0 +1,30 @@
+{% extends "casework/base.html" %}
+{% block title %}معاينة مصدر مرقّم تجريبي{% endblock %}
+{% block content %}
+<h2>معاينة مصدر مرقّم تجريبي</h2>
+<p>المعاينة خاصة بالسؤال <bdi>{{ case_ref }}</bdi>. لا تمثل اعتمادًا علميًا أو إحالة محفوظة أو إذنًا بالنشر أو التصدير.</p>
+<form method="post" action="/casework/staff/" id="numbered-preview">{% csrf_token %}
+<input type="hidden" name="action" value="precise_numbered_preview">
+<input type="hidden" name="case_ref" value="{{ case_ref }}"><input type="hidden" name="state" value="{{ state }}">
+<label for="numbered-ref">معرّف النسخة المحددة</label><input id="numbered-ref" name="edition_ref" required maxlength="128" value="{{ locator.edition_ref|default:'' }}">
+<label for="numbered-digest">بصمة النسخة (SHA-256)</label><input id="numbered-digest" name="edition_digest" required maxlength="64" value="{{ locator.edition_digest|default:'' }}">
+<label for="numbered-chapter">رقم الفصل</label><input id="numbered-chapter" name="chapter" inputmode="numeric" required maxlength="3" value="{{ locator.chapter|default:'' }}">
+<label for="numbered-start">رقم البداية (شامل)</label><input id="numbered-start" name="start" inputmode="numeric" required maxlength="3" value="{{ locator.start|default:'' }}">
+<label for="numbered-end">رقم النهاية (شامل)</label><input id="numbered-end" name="end" inputmode="numeric" required maxlength="3" value="{{ locator.end|default:'' }}">
+<button name="operation" value="READ">معاينة النص الأصلي المصرّح به</button><button name="operation" value="CITE">معاينة مرجع فقط دون النص</button>
+</form>
+{% if locator %}
+<section id="{% if operation == 'READ' %}numbered-read-result{% else %}numbered-candidate-result{% endif %}">
+<h3>{% if operation == 'READ' %}النص المصرّح به{% else %}مرجع مرشّح غير محفوظ{% endif %}</h3>
+<dl><dt>النسخة</dt><dd><bdi>{{ locator.edition_ref }}</bdi></dd><dt>بصمة النسخة</dt><dd><bdi>{{ locator.edition_digest }}</bdi></dd>
+<dt>المصدر والإصدار</dt><dd><bdi>{{ pin.source_id }} / {{ pin.version }} / {{ pin.variant }}</bdi></dd>
+<dt>نسخة البيانات الوصفية</dt><dd><bdi>{{ pin.metadata_version }}</bdi></dd>
+<dt>بصمة النص الكامل</dt><dd><bdi>{{ pin.text_sha256 }}</bdi></dd>
+<dt>بصمة البيانات الوصفية</dt><dd><bdi>{{ pin.metadata_sha256 }}</bdi></dd>
+<dt>بصمة الإشعار</dt><dd><bdi>{{ pin.notice_sha256 }}</bdi></dd>
+<dt>النطاق الشامل</dt><dd><bdi>{{ locator.chapter }} : {{ locator.start }}–{{ locator.end }}</bdi></dd></dl>
+{% if operation == 'READ' %}{% for verse in verses %}<p><bdi>{{ verse.chapter }} : {{ verse.verse }}</bdi></p><pre class="original">{{ verse.text }}</pre>{% endfor %}
+<h4>الإشعار الأصلي</h4><pre class="original"><span>{{ notice }}</span></pre>{% else %}<p>لا تعرض هذه العملية نص المصدر أو الإشعار، ولا تحفظ إحالة.</p>{% endif %}
+</section>{% endif %}
+<form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="case_ref" value="{{ case_ref }}"><button name="action" value="precise_open">العودة إلى محرّر الإحالات</button></form>
+{% endblock %}
