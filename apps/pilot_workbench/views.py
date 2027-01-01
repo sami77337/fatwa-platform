@@ -13,6 +13,7 @@ from apps.casework_web.views import InvalidForm, _form, _integer, _provider
 from apps.delivery_queue import services as queue
 from apps.intake_workflow.guards import SyntheticWriteDenied
 from apps.mufti_review.identity import IdentityUnavailable
+from apps.platform_recovery.integration import MaintenanceUnavailable
 
 from . import services
 
@@ -23,6 +24,27 @@ def _page(request, *, code=200, **context):
     request._mufti_workspace_error = code >= 400
     get_token(request)
     return private(render(request, "pilot_workbench/desk.html", context, status=code))
+
+
+def _committed_response(request, common, notice):
+    """A separate current OPEN projection, only after apply_action has returned.
+
+    Withholding the read response never undoes the committed fixture operation
+    or its published memory. Do not return its stale notice or identifiers.
+    """
+    try:
+        with services.open_workbench_boundary(**common) as report:
+            return _page(request, desk=report, notice=notice)
+    except (IdentityUnavailable, cases.CaseConflict, queue.QueueConflict, ValueError):
+        code = 409
+    except (DatabaseError, SyntheticWriteDenied, MaintenanceUnavailable):
+        code = 503
+    return _page(
+        request,
+        code=code,
+        error=("تم تسجيل الإجراء التجريبي، ولكن تعذّر عرض التفاصيل الحالية. "
+               "لا تكرر الطلب؛ افتح لوحة المحاكاة مجددًا عند توفر الصلاحية."),
+    )
 
 
 @csrf_protect
@@ -54,22 +76,20 @@ def desk(request):
         if action == "pilot_open":
             with services.open_workbench_boundary(**common) as report:
                 return _page(request, desk=report, notice="")
-        notice = ""
-        if action != "pilot_open":
-            if values["confirm"] != "yes":
-                raise InvalidForm("pilot_confirmation_required")
-            notice = services.apply_action(
-                **common,
-                action=action,
-                revision=_integer(values["revision"]),
-                evidence_version=_integer(values["evidence_version"]),
-                plan_sha256=values["plan_sha256"],
-                confirmed=True,
-                part_id=values.get("part_id", ""),
-                expected_state=values.get("expected_state", ""),
-                outcome=values.get("outcome", ""),
-            )
-        return _page(request, desk=services.read_workbench(**common), notice=notice)
+        if values["confirm"] != "yes":
+            raise InvalidForm("pilot_confirmation_required")
+        notice = services.apply_action(
+            **common,
+            action=action,
+            revision=_integer(values["revision"]),
+            evidence_version=_integer(values["evidence_version"]),
+            plan_sha256=values["plan_sha256"],
+            confirmed=True,
+            part_id=values.get("part_id", ""),
+            expected_state=values.get("expected_state", ""),
+            outcome=values.get("outcome", ""),
+        )
+        return _committed_response(request, common, notice)
     except IdentityUnavailable:
         return _page(request, code=403, error="يلزم دخول المفتي المخوّل ونطاق القضية الحالي.")
     except (InvalidForm, SuspiciousOperation):

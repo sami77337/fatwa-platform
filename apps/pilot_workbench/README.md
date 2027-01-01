@@ -130,10 +130,17 @@ and will not sign an arbitrary supplied payload.
   callbacks expose no pure operator revision, so the last exact OPEN callback
   is the authorization point; pure pins remain checked at final session release.
 - A mutating `pilot_authorize` or `pilot_report` commits its owned transaction
-  before subsequent response rendering. The read-only guard is not wrapped
-  around these actions: their cache is published after actual commit, and a
-  render-time denial cannot retroactively roll back a committed action. A
-  separate reviewed mutation/response contract would be required for that.
+  and publishes fixture memory before returning to the HTTP view. Only then
+  does the view enter a **separate** read-only OPEN response boundary, with no
+  second action, lease or signature. If current access or state prevents the
+  response, the stale private report is discarded; the generic response says
+  the local synthetic action was recorded but details cannot be displayed and
+  explicitly tells the operator not to replay it. The final outer staff-session
+  middleware may still withhold even this response. Neither denial implies
+  rollback: actual database rows and fixture memory remain the source of truth.
+  A service failure before its successful return cannot be labeled committed
+  by this view. A separate reviewed contract would be required to extend the
+  owned mutation transaction through rendering or later session callbacks.
 - Restart, lost worker memory or replaced fixture keys close incomplete actions.
   No lease is reconstructed or reserved again. Use the existing composite desk
   for explicit expired-attempt reconciliation; this pilot cannot fabricate missing
