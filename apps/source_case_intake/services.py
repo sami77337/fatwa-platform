@@ -31,6 +31,7 @@ from .models import (
     SourceReceipt,
     SourceReviewNote,
 )
+from .privacy_binding import SourceBindingAdmission
 
 REVIEW_SCOPE = "source-intake-review"
 
@@ -256,6 +257,7 @@ def resolve_review(
     expected_revision=None,
     expected_evidence_version=None,
     expected_notes_version=None,
+    expected_source_sha256=None,
     synthetic_fixtures_only=False,
 ):
     """A scoped human may resolve correlation only, never a source edit/conflict.
@@ -274,6 +276,8 @@ def resolve_review(
         identity = _reviewer(provider, subject_id)
         if before.auth_epoch != identity.auth_epoch:
             raise IntakeError("review_identity_changed")
+        if expected_source_sha256 is not None and row.sha256 != expected_source_sha256:
+            raise IntakeError("source_receipt_changed")
         if EvidenceBinding.objects.filter(receipt=row).exists():
             raise IntakeError("receipt_already_resolved")
         ticket = ReviewTicket.objects.filter(receipt=row).first()
@@ -291,6 +295,7 @@ def resolve_review(
         )
         if disposition and disposition.kind == "HOLD":
             raise IntakeError("source_review_on_hold")
+        admission = SourceBindingAdmission(row, actor=identity, provider=provider)
         audit = dict(
             subject_id=identity.subject_id,
             provider_id=provider.provider_id,
@@ -314,7 +319,7 @@ def resolve_review(
         after = _reviewer(provider, subject_id)
         if after.auth_epoch != identity.auth_epoch or provider.provider_id != audit["provider_id"]:
             raise IntakeError("review_identity_changed")
-        return result
+        return admission.complete(result, action=action, target_case_id=case_id if action == "FOLLOWUP" else None, review_note=note)
 
 
 @mutation_service
