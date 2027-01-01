@@ -2,6 +2,7 @@
 
 import copy
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -10,7 +11,7 @@ import tempfile
 import time
 import unittest
 import zipfile
-from contextlib import chdir
+from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -95,7 +96,7 @@ class ContinuationReceiptTests(unittest.TestCase):
             "affected",
             "recovery",
         ):
-            self.log(stage, "verifier fixture\nRan 1 test in 0.001s\n\nOK\n")
+            self.log(stage, "verifier fixture\n" + "-" * 70 + "\nRan 1 test in 0.001s\n\nOK\n")
         self.browser_log()
         tables = [*receipts.PRIOR_TABLES]
         tables.extend(name for names in receipts.NEW_WORKFLOWS.values() for name in names)
@@ -238,6 +239,7 @@ class ContinuationReceiptTests(unittest.TestCase):
                 "exit_code": 0,
                 "command": ["verifier-fixture", stage],
                 "log_sha256": receipts.sha(raw),
+                **({"runner_log_bytes": len(raw)} if stage == "affected" else {}),
             }
         )
 
@@ -280,6 +282,42 @@ class ContinuationReceiptTests(unittest.TestCase):
         self.assertEqual(recovery["fresh_process_denied_reads"], 340)
         self.assertEqual(result["completed_additional_original_owner_points"], 107)
         self.assertEqual(result["actual_upload_engine_proof"]["tested_sha"], HEAD)
+
+    def test_affected_receipt_requires_one_real_terminal_summary(self):
+        terminal = "-" * 70 + "\nRan 12 tests in 1.001s\n\nOK\n"
+        self.log("affected", "runner fixture\n" + terminal)
+        self.assertEqual(self.receipt()["affected_tests"], 12)
+        for log in (
+            "Ran 1 test in 1.00s\n\nOK\n\n" + terminal,
+            terminal + terminal,
+            terminal + "trailing fabricated output\n",
+            "FAILED (errors=1)\n" + terminal,
+            "test_fixture ... skipped 'unavailable'\n" + terminal,
+            "Ran 12 tests in 1.001s\n\nOK\n",
+            terminal.replace("Ran 12", "Ran 0"),
+            terminal.replace("\nOK\n", "\nOK (skipped=1)\n"),
+        ):
+            with self.subTest(log=log):
+                self.log("affected", log)
+                with self.assertRaisesRegex(RuntimeError, "Service evidence"):
+                    self.receipt()
+
+    def test_affected_runner_prefix_is_required_and_stdout_remains_hash_pinned(self):
+        runner = "-" * 70 + "\nRan 12 tests in 1.001s\n\nOK\n"
+        stdout = "Found 12 test(s).\nSystem check identified no issues.\n"
+        self.log("affected", runner + stdout)
+        stage = self.execution["stages"][-1]
+        stage["runner_log_bytes"] = len(runner.encode())
+        self.assertEqual(self.receipt()["affected_tests"], 12)
+        for wrong in (None, 0, True, len(runner.encode()) - 1, len(runner + stdout) + 1):
+            with self.subTest(wrong=wrong):
+                stage["runner_log_bytes"] = wrong
+                with self.assertRaisesRegex(RuntimeError, "Service evidence"):
+                    self.receipt()
+        stage["runner_log_bytes"] = len(runner.encode())
+        (self.log_root / "affected.log").write_text(runner + "changed stdout\n")
+        with self.assertRaisesRegex(RuntimeError, "Stage log bytes changed"):
+            self.receipt()
 
     def test_combined_research_stage_log_stays_pinned_in_continuation_receipt(self):
         # Deliberate synthetic stage receipt: downstream accounting still pins
@@ -908,6 +946,13 @@ class LessonResearchBrowserProofTests(unittest.TestCase):
                  "log_sha256": hashlib.sha256(raw).hexdigest()}
         self.assertEqual(self.validate(stage)["test_id"], self.test_id)
 
+    def test_synthetic_stage_diagnostics_do_not_escape_into_aggregate_stdout(self):
+        outer = io.StringIO()
+        with redirect_stdout(outer):
+            self.test_main_cannot_reach_affected_work_without_mandatory_lesson_proof()
+        self.assertNotIn("synthetic stage fixture", outer.getvalue())
+        self.assertNotIn("Ran 1 test", outer.getvalue())
+
     def test_main_cannot_reach_affected_work_without_mandatory_lesson_proof(self):
         from types import SimpleNamespace
 
@@ -934,8 +979,14 @@ class LessonResearchBrowserProofTests(unittest.TestCase):
             patch.object(self.verify.subprocess, "check_output", side_effect=command_output),
             patch.object(self.verify, "run_stage", side_effect=stage_run),
         ):
-            with self.assertRaisesRegex(RuntimeError, "lesson research browser proof"):
-                self.verify.main()
+            # The simulated run deliberately prints a fake inner runner summary.
+            # Keep those diagnostics local, never in the outer test runner log.
+            diagnostics = io.StringIO()
+            with redirect_stdout(diagnostics):
+                with self.assertRaisesRegex(RuntimeError, "lesson research browser proof"):
+                    self.verify.main()
+            self.assertIn("synthetic stage fixture", diagnostics.getvalue())
+            self.assertIn("Ran 1 test", diagnostics.getvalue())
             receipt = json.loads(Path(".local/qa/functional-completion/pg17/execution.json").read_text())
         names = [row[0] for row in observed]
         self.assertEqual(names[-3:], ["semantic_browser", "research_selection_browser", "lesson_research_browser"])

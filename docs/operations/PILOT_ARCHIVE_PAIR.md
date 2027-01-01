@@ -38,6 +38,16 @@ is read-only, with finite archive/member/expanded-size limits. It does not
 validate unreferenced entries as evidence or replace the existing live producer
 validators.
 
+The affected service stage now retains the exact stderr runner prefix and the
+following stdout bytes under one full-log digest. Both producer and consumer
+require one positive, terminal unittest result in that prefix, matching the
+receipt count, with no second summary, skipped test, or failure marker anywhere
+in the log. Self-test diagnostics are captured privately, not emitted as runner
+results. Older archives lacking the runner boundary or containing a mixed
+summary (including a nested synthetic `Ran 1 test`) are incomplete for this
+pair check even if the hosted job itself succeeded. Preserve those archives
+and regenerate a fresh exact-head campaign; do not edit their counts or logs.
+
 Expected exit 0: `SYNTHETIC_QA_PAIR_CONSISTENT` with per-major observed counts.
 Expected exit 1: `INCOMPLETE_OR_INCONSISTENT`. Both results leave gate B
 `NOT_PASSED`, gates C/D/E `HOLD`, Phase 01 `BLOCKED`, deployment
