@@ -3,7 +3,6 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from django.conf import settings
-
 from django.test import TransactionTestCase, override_settings
 
 from apps.casework import services as cases
@@ -13,7 +12,7 @@ from apps.research_library.test_support import LibraryFixture
 from . import numbered_verse_native as native
 from .models import CitationAnchor, CitationReview, CitationSet
 from .numbered_verse_registry import AccessContext, EditionRegistry, VerseLocator
-from .test_numbered_verse_registry import Authority, NOTICE, edition
+from .test_numbered_verse_registry import NOTICE, Authority, edition
 from .test_support import FEATURES, FixtureAuthority
 
 
@@ -184,3 +183,214 @@ class NumberedVerseNativeTests(LibraryFixture, TransactionTestCase):
             for read in (native.read_numbered_verse, native.cite_numbered_verse_candidate):
                 with self.assertRaises(cases.CaseConflict):
                     read(**self.common, locator=self.locator)
+
+
+    def http_login(self):
+        from django.test import Client
+
+        from tests.casework.test_http import post
+
+        client = Client(enforce_csrf_checks=True, REMOTE_ADDR="127.0.0.1", HTTP_HOST="127.0.0.1")
+        login = client.get("/casework/staff/login/")
+        response = post(client, "/casework/staff/login/",
+                        {"credential": "synthetic-editor-credential-32-characters"}, login)
+        self.assertEqual(response.status_code, 303)
+        return client, client.get("/casework/staff/")
+
+    def http_post(self, client, page, action, **fields):
+        from tests.casework.test_http import post
+
+        return post(client, "/casework/staff/", {
+            "case_ref": self.receipt["public_ref"], "action": action, **fields,
+        }, page)
+
+    def http_open(self, client, home):
+        from tests.casework.test_http import hidden
+
+        editor = self.http_post(client, home, "precise_open")
+        self.assertContains(editor, 'value="precise_numbered_open"')
+        return self.http_post(client, editor, "precise_numbered_open", state=hidden(editor, "state"))
+
+    def http_preview(self, client, page, operation, **updates):
+        from tests.casework.test_http import hidden
+
+        return self.http_post(client, page, "precise_numbered_preview", **{
+            "state": hidden(page, "state"), "operation": operation,
+            "edition_ref": self.locator.edition_ref, "edition_digest": self.locator.edition_digest,
+            "chapter": str(self.locator.chapter), "start": str(self.locator.start),
+            "end": str(self.locator.end), **updates,
+        })
+
+    @override_settings(FATWA_PRECISE_NUMBERED_VERSES_HTTP_ENABLED=True)
+    def test_native_numbered_read_and_cite_never_persist_or_inherit_rights(self):
+        client, home = self.http_login()
+        before = Case.objects.get(pk=self.receipt["case_id"]).revision
+        page = self.http_open(client, home)
+        self.assertEqual(page.status_code, 200, page.content)
+        self.assertNotContains(page, "neutral A")
+        self.assertNotContains(page, self.locator.edition_digest)
+        self.authority_verse.allow(self.context, "READ", self.locator)
+        read = self.http_preview(client, page, "READ")
+        self.assertContains(read, 'id="numbered-read-result"')
+        self.assertContains(read, "neutral A  </pre>")
+        self.assertContains(read, "neutral ́B</pre>")
+        self.assertContains(read, "# fabricated notice")
+        self.assertContains(read, self.locator.edition_digest)
+        self.citation_authority.denied.add("READ_SOURCE")
+        refused = self.http_preview(client, page, "READ")
+        self.assertEqual(refused.status_code, 409)
+        self.assertNotContains(refused, "neutral A", status_code=409)
+        self.citation_authority.denied.clear()
+        self.assertEqual(self.http_preview(client, page, "CITE").status_code, 409)
+        self.authority_verse.grants.clear()
+        self.authority_verse.allow(self.context, "CITE", self.locator)
+        cite = self.http_preview(client, page, "CITE")
+        self.assertContains(cite, 'id="numbered-candidate-result"')
+        self.assertContains(cite, self.locator.edition_digest)
+        self.assertNotContains(cite, "neutral A")
+        self.assertNotContains(cite, "# fabricated notice")
+        self.citation_authority.denied.add("CITE_SOURCE")
+        refused = self.http_preview(client, page, "CITE")
+        self.assertEqual(refused.status_code, 409)
+        self.assertNotContains(refused, self.locator.edition_digest, status_code=409)
+        self.citation_authority.denied.clear()
+        self.assertEqual(self.http_preview(client, page, "READ").status_code, 409)
+        self.assertIn("no-store", cite["Cache-Control"])
+        self.assertEqual(Case.objects.get(pk=self.receipt["case_id"]).revision, before)
+        self.assertFalse(CitationSet.objects.exists())
+        self.assertFalse(CitationAnchor.objects.exists())
+        self.assertFalse(CitationReview.objects.exists())
+
+    @override_settings(FATWA_PRECISE_NUMBERED_VERSES_HTTP_ENABLED=True)
+    def test_native_numbered_form_exact_pins_csrf_and_late_revocation(self):
+        from tests.casework.test_http import hidden
+
+        from . import numbered_verse_http
+
+        client, home = self.http_login()
+        page = self.http_open(client, home)
+        self.authority_verse.allow(self.context, "READ", self.locator)
+        self.assertContains(self.http_preview(client, page, "READ"), "neutral A")
+        for updates in ({"edition_digest": "1" * 64}, {"chapter": "2"},
+                        {"start": "0"}, {"end": "3"}, {"end": "2e0"},
+                        {"state": hidden(page, "state") + "x"},
+                        {"case_ref": "forged"}):
+            with self.subTest(updates=updates):
+                response = self.http_preview(client, page, "READ", **updates)
+                self.assertIn(response.status_code, (400, 403, 404, 409))
+                self.assertNotIn(b"neutral A", response.content)
+        other, other_home = self.http_login()
+        response = self.http_preview(other, other_home, "READ", state=hidden(page, "state"))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(client.post("/casework/staff/", {"action": "precise_numbered_preview"}).status_code, 403)
+        original = numbered_verse_http.render
+
+        def revoke(*args, **kwargs):
+            response = original(*args, **kwargs)
+            self.authority_verse.grants.clear()
+            return response
+
+        with patch.object(numbered_verse_http, "render", side_effect=revoke):
+            response = self.http_preview(client, page, "READ")
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(b"neutral A", response.content)
+        self.assertFalse(CitationAnchor.objects.exists())
+        self.authority_verse.allow(self.context, "READ", self.locator)
+        def disable_http(*args, **kwargs):
+            response = original(*args, **kwargs)
+            settings.FATWA_PRECISE_NUMBERED_VERSES_HTTP_ENABLED = False
+            return response
+        try:
+            with patch.object(numbered_verse_http, "render", side_effect=disable_http):
+                response = self.http_preview(client, page, "READ")
+            self.assertEqual(response.status_code, 409)
+            self.assertNotContains(response, "neutral A", status_code=409)
+        finally:
+            settings.FATWA_PRECISE_NUMBERED_VERSES_HTTP_ENABLED = True
+        self.assertContains(self.http_preview(client, page, "READ"), "neutral A")
+        with override_settings(FATWA_PRECISE_NUMBERED_VERSES_HTTP_ENABLED=False):
+            editor = self.http_post(client, home, "precise_open")
+            self.assertNotContains(editor, "precise_numbered_open")
+            self.assertEqual(self.http_preview(client, page, "READ").status_code, 409)
+
+        case = Case.objects.get(pk=self.receipt["case_id"])
+        cases.save_answer(**self.common, text="New synthetic draft", expected_revision=case.revision,
+                          expected_evidence_version=case.evidence_version)
+        refused = self.http_preview(client, page, "READ")
+        self.assertEqual(refused.status_code, 409)
+        self.assertNotContains(refused, "neutral A", status_code=409)
+
+    @override_settings(FATWA_PRECISE_NUMBERED_VERSES_HTTP_ENABLED=True)
+    def test_native_numbered_outer_session_callback_revokes_source_projection(self):
+        from apps.staff_sessions import middleware as session_middleware
+        from apps.staff_sessions.authority import ReauthenticationRule, SessionAuthority
+
+        from . import numbered_verse_http
+
+        class CurrentSession(SessionAuthority):
+            hook = None
+
+            def projection_epoch(self):
+                return "synthetic-numbered-candidate-session-v1"
+
+            def permits(self, **values):
+                if self.hook:
+                    self.hook(values)
+                return (
+                    values["subject_id"] == "editor" and values["action"] in {"ISSUE", "USE"}
+                    and values["resource"]["subject_id"] == "editor"
+                    and values["resource"]["surface"] == "CASEWORK"
+                )
+
+            def reauthentication(self, **values):
+                return ReauthenticationRule(True, 90)
+
+        session = CurrentSession()
+        middleware = [
+            "apps.staff_sessions.middleware.SessionContext",
+            "apps.data_privacy.integration.PrivacyResponses",
+            *FEATURES["MIDDLEWARE"],
+        ]
+        self.authority_verse.allow(self.context, "READ", self.locator)
+        with override_settings(
+            FATWA_STAFF_SESSIONS_ENABLED=True,
+            FATWA_STAFF_SESSION_RUNTIME_EPOCH="synthetic-numbered-candidate-session-v1",
+            FATWA_STAFF_SESSION_AUTHORITY=session,
+            MIDDLEWARE=middleware,
+        ):
+            client, home = self.http_login()
+            page = self.http_open(client, home)
+            self.assertContains(self.http_preview(client, page, "READ"), "neutral A")
+            original_render = numbered_verse_http.render
+            original_check = session_middleware._check
+            armed = final_stage = fired = False
+
+            def compose(*args, **kwargs):
+                nonlocal armed
+                response = original_render(*args, **kwargs)
+                armed = True
+                return response
+
+            def final_check(*args, **kwargs):
+                nonlocal final_stage
+                final_stage = True
+                return original_check(*args, **kwargs)
+
+            def revoke(values):
+                nonlocal fired
+                if armed and final_stage and not fired and values["action"] == "USE":
+                    fired = True
+                    self.authority_verse.grants.clear()
+
+            session.hook = revoke
+            with (patch.object(numbered_verse_http, "render", side_effect=compose),
+                  patch.object(session_middleware, "_check", side_effect=final_check)):
+                refused = self.http_preview(client, page, "READ")
+            self.assertTrue(fired)
+            self.assertEqual(refused.status_code, 404)
+            self.assertNotContains(refused, "neutral A", status_code=404)
+            self.assertNotContains(refused, "# fabricated notice", status_code=404)
+            self.assertFalse(CitationAnchor.objects.exists())
+            session.hook = None
+            self.authority_verse.allow(self.context, "READ", self.locator)
+            self.assertContains(self.http_preview(client, page, "READ"), "neutral A")

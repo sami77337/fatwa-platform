@@ -193,3 +193,151 @@ class TransferTests(unittest.TestCase):
             repeat = subprocess.run(command + [self.pin, str(part)], capture_output=True, text=True)
             self.assertEqual(repeat.returncode, 2)
             self.assertEqual(carrier.read_bytes(), raw)
+
+
+class PreparePartitionTests(unittest.TestCase):
+    def command(self, root, raw, *, pin=None, name="prepared"):
+        parent = root / "parent.zip"
+        parent.write_bytes(raw)
+        destination = root / name
+        result = subprocess.run([
+            sys.executable, "-m", "tools.written_fatwa_preview.prepare_partition",
+            "--parent", str(parent), "--parent-sha256", pin or hashlib.sha256(raw).hexdigest(),
+            "--output-dir", str(destination),
+        ], capture_output=True, text=True)
+        return result, destination
+
+    def test_prepare_exact_parent_produces_verified_native_carrier_without_overwrite(self):
+        from .native_transport import decode_transport
+        manifest, files = fixture()
+        raw = package(manifest, files)
+        expected = partitioner.partition_bundle(raw)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result, destination = self.command(root, raw)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report, json.loads((destination / "receipt.json").read_bytes()))
+            self.assertEqual(report["native_transport_status"], "READY_REQUIRES_NATIVE_SCAN_AND_REVIEW")
+            self.assertEqual(report["part_count"], len(expected.parts))
+            self.assertEqual(json.loads((destination / "lineage.json").read_bytes()), expected.lineage)
+            actual = tuple((destination / f"part-{i:04d}.zip").read_bytes()
+                           for i in range(1, len(expected.parts) + 1))
+            self.assertEqual(actual, expected.parts)
+            carrier = (destination / "set.fatwa-parts").read_bytes()
+            self.assertEqual(decode_transport(carrier), expected)
+            self.assertEqual(report["native_transport_sha256"], hashlib.sha256(carrier).hexdigest())
+            self.assertEqual(report["native_transport_bytes"], len(carrier))
+            self.assertEqual((root / "parent.zip").read_bytes(), raw)
+            self.assertNotIn(str(root), result.stdout)
+            for claim in ("scanner_clearance", "scientific_approval", "source_rights_verified", "publication_authorized"):
+                self.assertFalse(report[claim])
+            before = {p.name: p.read_bytes() for p in destination.iterdir()}
+            repeated, _ = self.command(root, raw)
+            self.assertEqual(repeated.returncode, 2)
+            self.assertEqual(before, {p.name: p.read_bytes() for p in destination.iterdir()})
+
+    def test_mismatched_parent_and_unsplittable_image_or_source_write_nothing(self):
+        manifest, files = fixture()
+        raw = package(manifest, files)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bad, destination = self.command(root, raw, pin="0" * 64)
+            self.assertEqual(bad.returncode, 2)
+            self.assertFalse(destination.exists())
+            files["sources/W.txt"] = b"w" * 200000
+            rejected, destination = self.command(root, package(manifest, files))
+            self.assertEqual(rejected.returncode, 2)
+            self.assertFalse(destination.exists())
+            from .test_partitioner import png
+            manifest, files = fixture()
+            files["assets/B.png"] = png((2001, 2000))
+            rejected, destination = self.command(root, package(manifest, files))
+            self.assertEqual(rejected.returncode, 2)
+            self.assertFalse(destination.exists())
+
+    def test_write_failure_never_leaves_completion_receipt_or_partial_set(self):
+        from unittest.mock import patch
+        from . import prepare_partition
+        manifest, files = fixture()
+        raw = package(manifest, files)
+        prepared = prepare_partition.prepare(parent=raw, expected_parent_sha256=hashlib.sha256(raw).hexdigest())
+        original_link = prepare_partition.os.link
+        calls = []
+
+        def fail_receipt(source, path):
+            source, path = Path(source), Path(path)
+            self.assertFalse(path.exists())
+            calls.append(path.name)
+            if path.name == "receipt.json":
+                self.assertEqual(json.loads(source.read_bytes()), prepared.report)
+                raise OSError("synthetic receipt publication failure")
+            return original_link(source, path)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "prepared"
+            with patch.object(prepare_partition.os, "link", side_effect=fail_receipt):
+                with self.assertRaises(OSError):
+                    prepare_partition.write_prepared(destination, prepared)
+            self.assertEqual(calls[-1], "receipt.json")
+            self.assertIn("set.fatwa-parts", calls)
+            self.assertFalse(destination.exists())
+
+    def test_short_write_never_publishes_a_partial_final_file(self):
+        from unittest.mock import patch
+        from . import prepare_partition
+        manifest, files = fixture()
+        raw = package(manifest, files)
+        prepared = prepare_partition.prepare(parent=raw, expected_parent_sha256=hashlib.sha256(raw).hexdigest())
+        original_fdopen = prepare_partition.os.fdopen
+
+        class ShortWrite:
+            def __init__(self, fd, mode):
+                self.stream = original_fdopen(fd, mode)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.stream.close()
+
+            def write(self, raw):
+                return self.stream.write(raw[:-1])
+
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "prepared"
+            with patch.object(prepare_partition.os, "fdopen", side_effect=ShortWrite), \
+                    patch.object(prepare_partition.os, "link") as link:
+                with self.assertRaisesRegex(OSError, "short partition write"):
+                    prepare_partition.write_prepared(destination, prepared)
+            link.assert_not_called()
+            self.assertFalse(destination.exists())
+
+    def test_oversize_carrier_preserves_complete_offline_set_but_never_emits_native_transport(self):
+        import random
+        manifest, files = fixture()
+        manifest["sources"].append({"id": "S", "kind": "EDITED_FATWAS",
+                                    "path": "sources/S.bin", "original_name": "fixture.bin"})
+        manifest["fatwas"][1]["source"] = {"source_id": "S", "locator": "fixture"}
+        manifest["assets"][1]["source"] = None
+        random_bytes = random.Random(21)
+        files["sources/W.txt"] = random_bytes.randbytes(140000)
+        files["sources/S.bin"] = random_bytes.randbytes(140000)
+        raw = package(manifest, files)
+        with tempfile.TemporaryDirectory() as temporary:
+            result, destination = self.command(Path(temporary), raw)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["native_transport_status"], "BLOCKED_TRANSPORT_LIMIT")
+            self.assertFalse((destination / "set.fatwa-parts").exists())
+            expected = partitioner.partition_bundle(raw)
+            self.assertGreaterEqual(len(expected.parts), 2)
+            self.assertEqual(report["part_count"], len(expected.parts))
+            actual = tuple((destination / f"part-{i:04d}.zip").read_bytes()
+                           for i in range(1, len(expected.parts) + 1))
+            self.assertEqual(actual, expected.parts)
+            verified = partitioner.verify_partition_transfer(parent=raw,
+                expected_parent_sha256=hashlib.sha256(raw).hexdigest(), parts=actual,
+                lineage=json.loads((destination / "lineage.json").read_bytes()))
+            self.assertTrue(verified["parent_bytes_verified"])
+            self.assertEqual(report, json.loads((destination / "receipt.json").read_bytes()))

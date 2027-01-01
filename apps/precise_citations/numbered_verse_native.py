@@ -4,18 +4,23 @@ No registry entry becomes a durable CitationAnchor or scientific approval.
 Trusted code configures edition bytes and two independently current policies.
 No user-supplied AccessContext, public route, source download, or AI access.
 """
-from dataclasses import asdict
 import os
+from contextlib import contextmanager
+from dataclasses import asdict
 
 from django.conf import settings
 
 from apps.casework import services as cases
+from apps.casework_web.access import RequestDirectory
 from apps.delivery_queue.services import synthetic_queue_atomic
-from apps.platform_recovery.integration import mutation_service
+from apps.platform_recovery.integration import mutation_context, mutation_service
 
 from .boundary import digest, enabled, scope
 from .numbered_verse_registry import (
-    AccessContext, EditionRegistry, RegistryDenied, VerseLocator,
+    AccessContext,
+    EditionRegistry,
+    RegistryDenied,
+    VerseLocator,
 )
 
 FLAG = "FATWA_PRECISE_NUMBERED_VERSES_ENABLED"
@@ -24,11 +29,14 @@ REGISTRY = "FATWA_PRECISE_NUMBERED_VERSES_REGISTRY"
 
 def _configured(provider):
     enabled()
+    directory = getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None)
     if (
         os.environ.get("FATWA_PRODUCTION") != "0"
         or getattr(settings, FLAG, False) is not True
         or provider is None
-        or getattr(settings, "FATWA_CASEWORK_IDENTITY_PROVIDER", None) is not provider
+        or not (provider is directory or (
+            type(provider) is RequestDirectory and provider._provider is directory
+        ))
     ):
         raise cases.CaseConflict("numbered_source_unavailable")
     registry = getattr(settings, REGISTRY, None)
@@ -47,7 +55,10 @@ def _epoch(registry):
     return value
 
 
-def _project(*, case_id, subject_id, provider, locator, action, synthetic_fixtures_only):
+@mutation_context
+@contextmanager
+def projection(*, case_id, subject_id, provider, locator, action, synthetic_fixtures_only,
+               case_versions=None):
     if type(locator) is not VerseLocator or synthetic_fixtures_only is not True:
         raise cases.CaseConflict("numbered_source_unavailable")
     registry = _configured(provider)
@@ -63,6 +74,10 @@ def _project(*, case_id, subject_id, provider, locator, action, synthetic_fixtur
                    synthetic_fixtures_only=True, restricted_case_ids=[case_id]) as guard:
             if guard.authority is authority:
                 raise cases.CaseConflict("numbered_source_unavailable")
+            if case_versions is not None:
+                current_case, _ = guard.permit(case_id, "READ")
+                if (current_case.revision, current_case.evidence_version) != case_versions:
+                    raise cases.CaseConflict("numbered_source_unavailable")
             case, actor = guard.permit(case_id, citation_action, "NUMBERED_VERSE",
                                        locator_digest, locator.edition_digest)
             try:
@@ -75,6 +90,9 @@ def _project(*, case_id, subject_id, provider, locator, action, synthetic_fixtur
             # Keep every real callback before the final source and case pins.
             guard.permit(case_id, citation_action, "NUMBERED_VERSE",
                          locator_digest, locator.edition_digest)
+            # Native HTML rendering consumes this projection inside the same
+            # case locks and source-policy lifetime, never after it.
+            yield result
 
         def final_pins():
             current = _configured(provider)
@@ -101,6 +119,10 @@ def _project(*, case_id, subject_id, provider, locator, action, synthetic_fixtur
         retain_projection(final_pins)
         retain_final_guard(final_pins, failure=cases.CaseConflict,
                            code="numbered_source_unavailable")
+
+
+def _project(**values):
+    with projection(**values) as result:
         return result
 
 

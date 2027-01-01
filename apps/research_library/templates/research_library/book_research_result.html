@@ -1,0 +1,20 @@
+{% extends "casework/base.html" %}
+{% block title %}مقارنة حرفية لنطاقات الكتب{% endblock %}
+{% block content %}
+<section id="book-research-result"><h2>مقارنة حرفية لنطاقات الكتب</h2>
+<p><bdi>{{ result.status }}</bdi> لا يدل تكرار العبارة على اتفاق الأحكام، ولا يعني عدم التطابق نفي الواقعة أو غيابها في بقية الكتاب.</p>
+<ul>{% for phrase in result.phrases %}<li>{{ forloop.counter0 }}: {{ phrase }}</li>{% endfor %}</ul>
+{% for entry in entries %}<article data-selection-start="{{ entry.material.locator.start }}" data-selection-end="{{ entry.material.locator.end }}">
+<h3>{{ entry.material.label }}</h3>
+<p>النسخة {{ entry.material.pin.number }}، النطاق {{ entry.material.locator.start }}–{{ entry.material.locator.end }}</p>
+<pre class="original">{{ entry.material.text }}</pre>
+<details><summary>هوية المصدر والنسخة</summary><pre dir="ltr">{{ entry.pin_json }}</pre></details>
+<ul>{% for observation in entry.material.observations %}<li>العبارة {{ observation.phrase_index }}: <bdi>{{ observation.state }}</bdi>{% if observation.limited %} (عرض محدود){% endif %}
+{% if observation.occurrences %}<ul>{% for occurrence in observation.occurrences %}<li>{{ occurrence.start }}–{{ occurrence.end }}: {{ occurrence.text }}</li>{% endfor %}</ul>{% endif %}</li>{% endfor %}</ul>
+<form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="rl_book_range"><input type="hidden" name="case_ref" value="{{ case_ref }}"><input type="hidden" name="version_id" value="{{ entry.material.pin.version_id }}"><button>فتح النص الأصلي بعد إعادة التحقق</button></form>
+</article>{% endfor %}
+<h3>مجموعات التطابق الحرفي</h3>
+<ul>{% for cluster in result.clusters %}<li>العبارات: {% if cluster.phrase_indices %}{{ cluster.phrase_indices|join:", " }}{% else %}لا تطابق حرفي في النطاقات{% endif %}؛ المواد: {{ cluster.material_indices|join:", " }}</li>{% endfor %}</ul>
+<form method="post" action="/casework/staff/">{% csrf_token %}<input type="hidden" name="action" value="rl_open"><input type="hidden" name="case_ref" value="{{ case_ref }}"><button>عودة إلى المكتبة</button></form>
+</section>
+{% endblock %}

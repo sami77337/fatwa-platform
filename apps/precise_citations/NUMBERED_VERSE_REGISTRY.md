@@ -51,6 +51,37 @@ python -B -m unittest -v apps.precise_citations.test_numbered_verse_source apps.
 
 Verified 24/24 tests (10 previous reader, 14 new registry) on Python 3.12 and
 3.13, compiling exact source modules in memory in a read-only executor.
-Native PostgreSQL, HTTP, protected browser, recovery and actual source/use
-rights evidence remain unexecuted for this isolated slice; independent
-scientific/source approval and all actual owner acceptance remain pending.
+That isolated reader/registry slice did not execute native PostgreSQL, HTTP,
+protected browser, recovery or actual source/use rights checks. The subsequent
+synthetic native preview is described below; independent scientific/source
+approval and all actual owner acceptance remain pending.
+
+
+## Protected native candidate preview (synthetic-only; default-off)
+
+The existing private staff citation editor now offers a separate tab for
+explicit numbered-edition candidate previews only when both
+`FATWA_PRECISE_NUMBERED_VERSES_ENABLED` and
+`FATWA_PRECISE_NUMBERED_VERSES_HTTP_ENABLED` are literal true (plus the
+existing precise-citations gate and explicit registry). These remain disabled
+in the normal campaign settings. The preview requires the real CSRF-bound
+staff request, a signed case/identity/browser-bound ticket renewed for the
+preview purpose and the current case revision/evidence pins. No edition list
+or default locator is exposed. Enter an exact edition reference and binding
+SHA-256, one chapter and inclusive range. The original editor remains open
+in its own tab; no draft or citation is saved by the preview.
+
+READ displays only the independently authorized exact original range and
+complete notice, as escaped literal text, together with the pinned source,
+edition and provenance hashes. CITE displays the authorized reference
+metadata only, with no original text or notice. Both operations require the
+existing exact case/citation authority in addition to the distinct current
+registry source-use authority. Source data and policy pins are checked
+through native rendering and final staff-session callbacks.
+
+This is not canonical typed persistence, a scholarly review, verified Quran
+corpus approval, a new citation kind in SQL, export, public content or
+production release. It creates no citation/answer/review records, adds no
+source grant, and does not satisfy owner 547 as a whole. The architecture,
+rights, scientific and recovery/export decisions in the proposal remain
+HOLD. Fixtures contain fabricated neutral text only.

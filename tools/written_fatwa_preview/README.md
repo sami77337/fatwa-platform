@@ -73,3 +73,37 @@ private optional native operational store form still requires actual MFA,
 session, explicit exact aggregate/part grants and a fresh independent scan
 of every part. It treats the parent as producer-asserted even after this
 offline comparison; no scientific approval, source rights or publication.
+
+## Prepare a new exact parent partition (operator CLI)
+
+For a complete normalized ZIP, obtain its expected SHA-256 independently and
+keep the original unchanged. The producer no longer needs a Python console or
+manually constructed parts and lineage:
+
+    python -m tools.written_fatwa_preview.prepare_partition --parent original.zip \
+      --parent-sha256 EXPECTED_SHA256 --output-dir prepared-batch
+
+The command creates a new private directory (never overwrite): consecutive
+`part-0001.zip`, `part-0002.zip`, ...; exact `lineage.json`; and `receipt.json`
+published atomically only when the complete local preparation succeeds. Each
+completed file is flushed, then linked into its final name without overwrite
+(on filesystems supporting same-directory hard links; otherwise preparation
+rejects). Use a private destination with owner-only access. It also writes
+`set.fatwa-parts` if the full set fits the already bounded native envelope.
+Each source/image member stays byte-identical, records remain consecutive and
+ordered, and the independent transfer verifier rechecks the retained parent.
+The parent itself is not copied, modified or admitted to the server.
+
+- Exit 0 / `READY_REQUIRES_NATIVE_SCAN_AND_REVIEW`: the exact carrier can be
+  submitted to the existing private native whole-set form by a currently
+  authorized staff reviewer. Use the carrier hash from the receipt.
+- Exit 3 / `BLOCKED_TRANSPORT_LIMIT`: the full verified offline part set is
+  preserved, but no native carrier is emitted. Do not submit the parts separately
+  or increase a scan or HTTP limit. A reviewed durable transport is still needed.
+- Exit 2: rejected parent, unsplittable record/asset, existing destination or
+  write failure. Never use a directory without a valid completion receipt; any
+interrupted set must be reverified against the retained parent and exact parts.
+
+No transfer or storage call, scanner clearance, scientific/source-rights
+approval or publication occurs. The native service still independently checks
+all configured bounds and scans and keeps the parent producer-asserted.
