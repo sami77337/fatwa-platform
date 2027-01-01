@@ -51,6 +51,7 @@ LABELS = {
 
 
 def _page(request, *, status=200, **context):
+    request._mufti_workspace_error = status >= 400
     get_token(request)
     return private(render(request, "case_delivery_desk/desk.html", context, status=status))
 
@@ -65,12 +66,11 @@ def _request(common, max_chars, split):
     return {**result, "request_sha256": digest}
 
 
-def _report(common):
+def _report(common, *, verifier, response_check=False):
     try:
-        report = delivery_reconciliation.read_case_delivery_followup(
-            **common,
-            verifier=getattr(settings, "FATWA_CASE_DELIVERY_PROVIDER_VERIFIER", None),
-        )
+        reader = (delivery_reconciliation.response_report if response_check
+                  else delivery_reconciliation.read_case_delivery_followup)
+        report = reader(**common, verifier=verifier)
     except services.CaseConflict as exc:
         if str(exc) == "case_delivery_not_staged":
             return None
@@ -198,8 +198,10 @@ def desk(request):
             ) as (case, _):
                 manifest = services._answer_manifest(case.approved_answer)
                 media_requires_human = bool(manifest and manifest["requires_human_delivery"])
-        report = _report(common) if approved else None
-        return _page(
+        verifier = getattr(settings, "FATWA_CASE_DELIVERY_PROVIDER_VERIFIER", None)
+        report = _report(common, verifier=verifier) if approved else None
+        baseline = {key: value for key, value in report.items() if key != "generated_at"} if report else None
+        response = _page(
             request,
             cases=cases,
             authenticated=True,
@@ -214,6 +216,19 @@ def desk(request):
             options=options,
             notice=notice,
         )
+        if report is not None:
+            # Discard a stale signed-delivery claim, including a changed part,
+            # plan, lease or approval expiry, rather than returning rendered HTML.
+            # The timestamp of the verification itself is not a delivery fact.
+            current = _report(common, verifier=verifier, response_check=True)
+            if (
+                getattr(settings, "FATWA_CASE_DELIVERY_PROVIDER_VERIFIER", None) is not verifier
+                or _provider() is not directory
+                or current is None
+                or {key: value for key, value in current.items() if key != "generated_at"} != baseline
+            ):
+                raise services.CaseConflict("delivery_report_changed_during_render")
+        return response
     except IdentityUnavailable:
         return _error(request, "يلزم دخول المفتي المخوّل لهذه القضية. سجّل الدخول مجددًا.", 403)
     except (InvalidForm, InvalidSignedResponse, SuspiciousOperation):
