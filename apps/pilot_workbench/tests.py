@@ -22,7 +22,7 @@ from apps.delivery_planner.planner import Capabilities
 from apps.delivery_queue.models import DeliveryAttempt, DeliveryIntent, ProviderSignatureEvidence
 from tests.casework.test_http import WEB_SETTINGS, hidden, post
 
-from . import services
+from . import services, views
 from .fixtures import FixtureOperatorAuthority, setup_synthetic_fixture
 
 
@@ -157,6 +157,64 @@ class PilotTests(TransactionTestCase):
             {"action": action, "confirm": "yes", **pins, **extra},
             page,
         )
+
+    def test_native_open_discards_rendered_private_plan_after_operator_revocation(self):
+        snapshot = self.ready()
+        home = self.login()
+        original = views.render
+        rendered = []
+
+        def revoke(*args, **kwargs):
+            response = original(*args, **kwargs)
+            if kwargs.get("status") == 200:
+                self.assertIn(snapshot["plan_sha256"].encode(), response.content)
+                rendered.append(True)
+                self.operator.actions.remove("OPEN")
+            return response
+
+        with patch.object(views, "render", side_effect=revoke):
+            response = post(self.client, "/casework/staff/", {
+                "action": "pilot_open", "case_ref": self.receipt["public_ref"],
+            }, home)
+        self.assertEqual(rendered, [True])
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(snapshot["plan_sha256"].encode(), response.content)
+        self.assertNotIn(self.receipt["public_ref"].encode(), response.content)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(CaseDecision.objects.count(), 1)
+        self.assertEqual(DeliveryIntent.objects.count(), 0)
+        self.assertEqual(DeliveryAttempt.objects.count(), 0)
+        self.assertEqual(self.fixture._attempts, {})
+        self.assertEqual(self.fixture._return_authority._issued, {})
+
+    def test_native_open_discards_rendered_private_plan_after_case_scope_revocation(self):
+        snapshot = self.ready()
+        home = self.login()
+        original = views.render
+        rendered = []
+
+        def revoke(*args, **kwargs):
+            response = original(*args, **kwargs)
+            if kwargs.get("status") == 200:
+                self.assertIn(snapshot["plan_sha256"].encode(), response.content)
+                rendered.append(True)
+                self.directory.grant()
+            return response
+
+        with patch.object(views, "render", side_effect=revoke):
+            response = post(self.client, "/casework/staff/", {
+                "action": "pilot_open", "case_ref": self.receipt["public_ref"],
+            }, home)
+        self.assertEqual(rendered, [True])
+        self.assertIn(response.status_code, (403, 409))
+        self.assertNotIn(snapshot["plan_sha256"].encode(), response.content)
+        self.assertNotIn(self.receipt["public_ref"].encode(), response.content)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(CaseDecision.objects.count(), 1)
+        self.assertEqual(DeliveryIntent.objects.count(), 0)
+        self.assertEqual(DeliveryAttempt.objects.count(), 0)
+        self.assertEqual(self.fixture._attempts, {})
+        self.assertEqual(self.fixture._return_authority._issued, {})
 
     def test_shorter_browser_deadline_preserves_native_pilot_read_without_granting_approval(self):
         home = self.login()

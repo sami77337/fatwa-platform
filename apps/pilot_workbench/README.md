@@ -122,6 +122,18 @@ and will not sign an arbitrary supplied payload.
   must be called standalone, not within a caller's outer `transaction.atomic`.
   Runtime/maintenance guards must enclose the call without changing this boundary;
   integration must review any future transactional maintenance wrapper explicitly.
+- Read-only native `pilot_open` holds the fixture and its own guarded queue
+  transaction through rendering. It reuses the composite report response
+  boundary and independently rechecks exact OPEN and case access, expiry,
+  profile, scoped attempt memory and row pins. A rendered stale report is
+  discarded; nothing has been sent or changed. Dynamic synthetic authority
+  callbacks expose no pure operator revision, so the last exact OPEN callback
+  is the authorization point; pure pins remain checked at final session release.
+- A mutating `pilot_authorize` or `pilot_report` commits its owned transaction
+  before subsequent response rendering. The read-only guard is not wrapped
+  around these actions: their cache is published after actual commit, and a
+  render-time denial cannot retroactively roll back a committed action. A
+  separate reviewed mutation/response contract would be required for that.
 - Restart, lost worker memory or replaced fixture keys close incomplete actions.
   No lease is reconstructed or reserved again. Use the existing composite desk
   for explicit expired-attempt reconciliation; this pilot cannot fabricate missing

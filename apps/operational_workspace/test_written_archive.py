@@ -487,7 +487,7 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         original_recording = read_bundle(parent)["records"][0]["recording"]
         scientific = json.dumps({"schema":"written-fatwa-scientific-companion.v1","fatwas":[
             {"fatwa_id":record["id"],"references":[{"id":"C-full","quote":record["answer"][0]["text"],
-             "source_name":"Neutral source","source_locator":"p. 1","url":None,
+             "source_name":"Neutral source","source_locator":"p. 1","url":"https://example.org/selected-reference",
              "source_excerpt":"Neutral full reference","verification_status":"verified"}]}]},ensure_ascii=False).encode()
         index = json.dumps({"schema":"written-fatwa-youtube-index.v1","recordings":[
             {"fatwa_id":record["id"],"video_id":original_recording["video_id"],
@@ -525,6 +525,53 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertEqual(found["citations"][-1]["status"],"SUPPLIED_UNVERIFIED")
         self.assertEqual(found["recording"]["status"],"SUPPLIED_UNVERIFIED")
         self.assertNotIn("end_seconds",found["recording"])
+        # The selected record reviewer can see only the supplied metadata
+        # already contained in the record projection, not source member bytes.
+        self.store_authority.denied.update({"READ_ARCHIVE", "PLAN_CANONICAL"})
+        selected = self.exact_read(client, page, "read_record", source_row_id=record["id"])
+        self.assertEqual(selected.status_code, 200)
+        self.assertContains(selected, 'data-recording-status="SUPPLIED_UNVERIFIED"')
+        self.assertContains(selected, 'data-citation-status="SUPPLIED_UNVERIFIED"')
+        self.assertContains(selected, 'data-recording-end-bound="false"')
+        self.assertContains(selected, found["recording"]["source"]["locator"])
+        self.assertContains(selected, found["citations"][-1]["source"]["locator"])
+        self.assertContains(selected, found["recording"]["source"]["source_id"])
+        self.assertContains(selected, found["citations"][-1]["source"]["source_id"])
+        self.assertContains(selected, "Neutral source")
+        self.assertContains(selected, "p. 1")
+        self.assertContains(selected, "https://example.org/selected-reference")
+        from django.utils.html import escape
+        self.assertContains(selected, escape(original_recording["url"]))
+        self.assertNotContains(selected, "Neutral full reference")
+        self.assertNotContains(selected, 'data-fatwa-id="000002"')
+        self.assertNotContains(selected, "data-recording-end-seconds")
+        batch = ArchiveRecord.objects.get(source_row_id=record["id"]).batch
+        self.assertNotContains(selected, batch.digest)
+        self.assertNotContains(selected, batch.raw_sha256)
+        self.assertIn("no-store", selected["Cache-Control"])
+        self.store_authority.denied.add("READ_RECORD")
+        denied = self.exact_read(client, page, "read_record", source_row_id=record["id"])
+        self.assertGreaterEqual(denied.status_code,400)
+        for value in (original_recording["url"], "https://example.org/selected-reference",
+                      "Neutral source", found["recording"]["source"]["locator"],
+                      found["citations"][-1]["source"]["locator"], batch.digest):
+            self.assertNotIn(value.encode(), denied.content)
+            self.assertNotIn(escape(value).encode(), denied.content)
+        self.store_authority.denied.remove("READ_RECORD")
+        real_render = archive.render
+        def revoke_after_render(*args, **kwargs):
+            response = real_render(*args, **kwargs)
+            self.store_authority.denied.add("READ_RECORD")
+            return response
+        with patch.object(archive, "render", side_effect=revoke_after_render):
+            late = self.exact_read(client, page, "read_record", source_row_id=record["id"])
+        self.assertGreaterEqual(late.status_code, 400)
+        for value in (original_recording["url"], "https://example.org/selected-reference",
+                      "Neutral source", found["recording"]["source"]["locator"],
+                      found["citations"][-1]["source"]["locator"], batch.digest):
+            self.assertNotIn(value.encode(), late.content)
+            self.assertNotIn(escape(value).encode(), late.content)
+        self.assertEqual(self.counts(), before)
 
     @override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True)
     def test_native_partition_exact_single_carrier_denials_without_scans_or_writes(self):

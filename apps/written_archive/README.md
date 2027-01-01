@@ -28,7 +28,13 @@ Independently authorized actions:
 * SCAN_READ: exact stored package bytes in scoped archive.
 * READ_ARCHIVE: exact package plus preview/receipt digests.
 * READ_RECORD: exact package and exactly selected stable record ID/digest.
-  Returns only the selected record (no whole-batch preview or count).
+  Returns only the selected record (no whole-batch preview or count). The private
+  record template identifies each supplied citation and recording as
+  `SUPPLIED_UNVERIFIED`, renders only its supplied citation name, locator, URL
+  and normalized source reference (ID/locator), and distinguishes recording
+  start from an end time not bound by the native record schema. No raw companion
+  bytes, extra source metadata or end time are fetched or disclosed. These
+  supplied record fields are not independent source READ/CITE rights.
 
 All methods require synthetic_fixtures_only=True and explicit current grants.
 Actual configured authority, directory, session/MFA gates and scanner settings are
