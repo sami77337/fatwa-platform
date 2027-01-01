@@ -579,3 +579,154 @@ class YouTubeIndexCompanionTests(unittest.TestCase):
             repeated=subprocess.run(command+[hashlib.sha256(raw).hexdigest()],capture_output=True,text=True)
             self.assertEqual(repeated.returncode,2)
             self.assertEqual(before,{p.name:p.read_bytes() for p in output.iterdir()})
+
+
+class ThreeSourcePreparationTests(unittest.TestCase):
+    def setUp(self):
+        self.manifest, self.files = fixture()
+        self.manifest["fatwas"][0]["recording"]["source"] = {"source_id":"W","locator":"Word paragraph 1"}
+        self.manifest["fatwas"][0]["answer"][0]["text"] += "\nTHREE_SOURCE_EXACT"
+        self.parent = package(self.manifest,self.files)
+        reference = {"id":"C-three","quote":"THREE_SOURCE_EXACT","source_name":"Neutral source",
+                     "source_locator":"p. 1","url":None,"source_excerpt":"Private synthetic excerpt",
+                     "verification_status":"verified"}
+        self.scientific = json.dumps({"schema":"written-fatwa-scientific-companion.v1","fatwas":[
+            {"fatwa_id":"000001","references":[reference,{**reference,"id":"C-missing","quote":"MISSING_LITERAL"}]}]}).encode()
+        self.index = json.dumps({"schema":"written-fatwa-youtube-index.v1","recordings":[
+            {"fatwa_id":"000001","video_id":"abcdefghijk","start_seconds":12,"end_seconds":27,
+             "url":"https://youtu.be/abcdefghijk?t=12"}]}).encode()
+
+    def arguments(self, **changes):
+        return {"parent":self.parent,"expected_parent_sha256":hashlib.sha256(self.parent).hexdigest(),
+                "scientific":self.scientific,"expected_scientific_sha256":hashlib.sha256(self.scientific).hexdigest(),
+                "index":self.index,"expected_index_sha256":hashlib.sha256(self.index).hexdigest(), **changes}
+
+    def test_complete_three_source_composition_exact_intermediate_final_and_carrier(self):
+        from .prepare_three_source import prepare
+        from .native_transport import decode_transport
+        result=prepare(**self.arguments())
+        self.assertIsNotNone(result.prepared.carrier)
+        self.assertEqual(result.scientific.receipt["parent_sha256"],hashlib.sha256(self.parent).hexdigest())
+        self.assertEqual(result.youtube.receipt["parent_sha256"],hashlib.sha256(result.scientific.raw).hexdigest())
+        self.assertEqual(result.prepared.report["parent_sha256"],hashlib.sha256(result.youtube.raw).hexdigest())
+        self.assertEqual(result.receipt["scientific_anchored_count"],1)
+        self.assertEqual(result.receipt["scientific_unresolved_count"],1)
+        self.assertEqual(result.receipt["youtube_matched_count"],1)
+        self.assertEqual(result.receipt["youtube_unresolved_count"],1)
+        self.assertFalse(result.receipt["source_rights_verified"])
+        self.assertFalse(result.receipt["scanner_clearance"])
+        self.assertFalse(result.receipt["scientific_approval"])
+        self.assertFalse(result.receipt["publication_authorized"])
+        self.assertFalse(result.receipt["native_end_time_bound"])
+        before, after = read_bundle(self.parent),read_bundle(result.youtube.raw)
+        self.assertEqual(after["sources"][:-2],before["sources"])
+        self.assertEqual(after["assets"],before["assets"])
+        for old,new in zip(before["records"],after["records"],strict=True):
+            for key in ("id","title","category","source","question","answer"):
+                self.assertEqual(old[key],new[key])
+            self.assertEqual(new["citations"][:len(old["citations"])],old["citations"])
+        self.assertEqual(after["records"][0]["citations"][-1]["status"],"SUPPLIED_UNVERIFIED")
+        self.assertEqual(after["records"][0]["recording"]["url"],before["records"][0]["recording"]["url"])
+        self.assertEqual(after["records"][0]["recording"]["start_seconds"],12)
+        self.assertNotIn("end_seconds",after["records"][0]["recording"])
+        self.assertEqual(result.scientific.review[0]["reason"],"LITERAL_QUOTE_NOT_FOUND")
+        self.assertEqual(result.youtube.review[0]["reason"],"MISSING_INDEX_ROW")
+        decoded=decode_transport(result.prepared.carrier)
+        verified=partitioner.verify_partition_transfer(parent=result.youtube.raw,
+                    expected_parent_sha256=result.receipt["merged_sha256"],parts=decoded.parts,lineage=decoded.lineage)
+        self.assertTrue(verified["parent_bytes_verified"])
+        with zipfile.ZipFile(io.BytesIO(result.youtube.raw)) as z:
+            for name, raw in self.files.items(): self.assertEqual(z.read(name),raw)
+            self.assertEqual(z.read(after["sources"][-2]["path"]),self.scientific)
+            self.assertEqual(z.read(after["sources"][-1]["path"]),self.index)
+
+    def test_all_pins_checked_before_processing_and_bad_index_rejects(self):
+        from unittest.mock import patch
+        from . import prepare_three_source as bridge
+        with patch.object(bridge.scientific_companion,"merge") as scientific:
+            with self.assertRaises(ArchiveError): bridge.prepare(**self.arguments(expected_index_sha256="0"*64))
+            scientific.assert_not_called()
+        for key in ("expected_parent_sha256","expected_scientific_sha256"):
+            with self.assertRaises(ArchiveError): bridge.prepare(**self.arguments(**{key:"0"*64}))
+        malformed=b'{"schema":"written-fatwa-youtube-index.v1","recordings":[]}'
+        with self.assertRaises(ArchiveError): bridge.prepare(**self.arguments(index=malformed,
+            expected_index_sha256=hashlib.sha256(malformed).hexdigest()))
+
+    def test_cli_receipt_hashes_exclusive_and_invalid_pin_no_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary); parent=root/"parent.zip"; scientific=root/"scientific.json"; index=root/"index.json"; output=root/"prepared"
+            parent.write_bytes(self.parent); scientific.write_bytes(self.scientific); index.write_bytes(self.index)
+            args=self.arguments()
+            command=[sys.executable,"-m","tools.written_fatwa_preview.prepare_three_source","--parent",str(parent),
+                     "--parent-sha256",args["expected_parent_sha256"],"--scientific",str(scientific),
+                     "--scientific-sha256",args["expected_scientific_sha256"],"--index",str(index),
+                     "--output-dir",str(output),"--index-sha256"]
+            bad=subprocess.run(command+["0"*64],capture_output=True,text=True)
+            self.assertEqual(bad.returncode,2);self.assertFalse(output.exists())
+            good=subprocess.run(command+[args["expected_index_sha256"]],capture_output=True,text=True)
+            self.assertEqual(good.returncode,0,good.stderr)
+            receipt=json.loads(good.stdout)
+            self.assertEqual(receipt,json.loads((output/"receipt.json").read_bytes()))
+            for name,pin in receipt["artifacts"].items():self.assertEqual(hashlib.sha256((output/name).read_bytes()).hexdigest(),pin)
+            self.assertNotIn("Private synthetic excerpt",good.stdout);self.assertNotIn("abcdefghijk",good.stdout)
+            self.assertNotIn(str(root),good.stdout)
+            self.assertEqual((root/"parent.zip").read_bytes(),self.parent)
+            before={p.name:p.read_bytes() for p in output.iterdir()}
+            repeat=subprocess.run(command+[args["expected_index_sha256"]],capture_output=True,text=True)
+            self.assertEqual(repeat.returncode,2);self.assertEqual(before,{p.name:p.read_bytes() for p in output.iterdir()})
+
+    def test_final_receipt_failure_cleans_entire_private_output(self):
+        from unittest.mock import patch
+        from . import prepare_three_source as bridge
+        from . import prepare_partition as partition_output
+        prepared=bridge.prepare(**self.arguments())
+        original_link=partition_output.os.link; calls=[]
+        def failure(source,path):
+            path=Path(path);calls.append(path.name)
+            if path.name=="receipt.json":raise OSError("synthetic completion failure")
+            return original_link(source,path)
+        with tempfile.TemporaryDirectory() as temporary:
+            output=Path(temporary)/"prepared"
+            with patch.object(partition_output.os,"link",side_effect=failure), self.assertRaises(OSError):
+                bridge.write_prepared(output,prepared)
+            self.assertEqual(calls[-1],"receipt.json")
+            self.assertIn("set.fatwa-parts",calls)
+            self.assertFalse(output.exists())
+
+    def test_over_limit_preparation_remains_complete_offline_without_carrier(self):
+        import random
+        from .prepare_three_source import prepare
+        source=self.manifest["fatwas"][1]
+        self.manifest["sources"].append({"id":"S","kind":"EDITED_FATWAS","path":"sources/S.bin","original_name":"fixture.bin"})
+        source["source"]={"source_id":"S","locator":"fixture"}
+        self.manifest["assets"][1]["source"]=None
+        random_bytes=random.Random(25)
+        self.files["sources/W.txt"]=random_bytes.randbytes(140000)
+        self.files["sources/S.bin"]=random_bytes.randbytes(140000)
+        parent=package(self.manifest,self.files)
+        result=prepare(**self.arguments(parent=parent,expected_parent_sha256=hashlib.sha256(parent).hexdigest()))
+        self.assertIsNone(result.prepared.carrier)
+        self.assertEqual(result.receipt["native_transport_status"],"BLOCKED_TRANSPORT_LIMIT")
+        self.assertGreater(len(result.prepared.partition.parts),1)
+        self.assertNotIn("set.fatwa-parts",result.receipt["artifacts"])
+        self.assertTrue(partitioner.verify_partition_transfer(parent=result.youtube.raw,
+            expected_parent_sha256=result.receipt["merged_sha256"],parts=result.prepared.partition.parts,
+            lineage=result.prepared.partition.lineage)["parent_bytes_verified"])
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary); parent_path=root/"parent.zip"; science_path=root/"scientific.json"; index_path=root/"index.json"
+            parent_path.write_bytes(parent); science_path.write_bytes(self.scientific); index_path.write_bytes(self.index)
+            destination=root/"over-cap"
+            def command(path,pin,out):
+                return [sys.executable,"-m","tools.written_fatwa_preview.prepare_three_source","--parent",str(path),
+                        "--parent-sha256",pin,"--scientific",str(science_path),"--scientific-sha256",hashlib.sha256(self.scientific).hexdigest(),
+                        "--index",str(index_path),"--index-sha256",hashlib.sha256(self.index).hexdigest(),"--output-dir",str(out)]
+            over=subprocess.run(command(parent_path,hashlib.sha256(parent).hexdigest(),destination),capture_output=True,text=True)
+            self.assertEqual(over.returncode,3,over.stderr)
+            self.assertFalse((destination/"set.fatwa-parts").exists())
+            self.assertEqual(json.loads(over.stdout),json.loads((destination/"receipt.json").read_bytes()))
+            self.files["sources/W.txt"]=b"w"*200000
+            bad_parent=package(self.manifest,self.files); bad_path=root/"unsplittable.zip"; bad_path.write_bytes(bad_parent)
+            invalid=root/"invalid"
+            rejected=subprocess.run(command(bad_path,hashlib.sha256(bad_parent).hexdigest(),invalid),capture_output=True,text=True)
+            self.assertEqual(rejected.returncode,2)
+            self.assertFalse(invalid.exists())

@@ -474,6 +474,59 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertNotIn("end_seconds", found)
 
     @override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True)
+    def test_native_mfa_three_source_combined_companions_review_only(self):
+        import json
+        import zipfile
+        from tools.written_fatwa_preview.prepare_three_source import prepare as prepare_all
+        from tools.written_fatwa_preview.bundle import read_bundle
+
+        self.enable_store()
+        record = self.m["fatwas"][0]
+        record["recording"]["source"] = {"source_id":"W","locator":"original Word paragraph"}
+        parent = package(self.m, self.files)
+        original_recording = read_bundle(parent)["records"][0]["recording"]
+        scientific = json.dumps({"schema":"written-fatwa-scientific-companion.v1","fatwas":[
+            {"fatwa_id":record["id"],"references":[{"id":"C-full","quote":record["answer"][0]["text"],
+             "source_name":"Neutral source","source_locator":"p. 1","url":None,
+             "source_excerpt":"Neutral full reference","verification_status":"verified"}]}]},ensure_ascii=False).encode()
+        index = json.dumps({"schema":"written-fatwa-youtube-index.v1","recordings":[
+            {"fatwa_id":record["id"],"video_id":original_recording["video_id"],
+             "start_seconds":original_recording["start_seconds"],
+             "end_seconds":original_recording["start_seconds"]+20,"url":original_recording["url"]}]}).encode()
+        result = prepare_all(parent=parent,expected_parent_sha256=sha256(parent).hexdigest(),
+                             scientific=scientific,expected_scientific_sha256=sha256(scientific).hexdigest(),
+                             index=index,expected_index_sha256=sha256(index).hexdigest())
+        self.assertEqual(result.receipt["scientific_anchored_count"],1)
+        self.assertEqual(result.receipt["youtube_matched_count"],1)
+        self.assertIsNotNone(result.prepared.carrier)
+        client,page=self.login()
+        before=self.counts()
+        response=self.partition_post(client,page,result.prepared.carrier)
+        self.assertEqual(response.status_code,200,response.content)
+        self.assertContains(response,'data-partition-status="REVIEW_REQUIRED"')
+        self.assertContains(response,'data-parent-verified="false"')
+        self.assertNotContains(response,"Neutral full reference")
+        self.assertNotContains(response,original_recording["url"])
+        self.assertEqual(self.counts(),before)
+        self.assertEqual(ArchiveRecord.objects.count(),len(self.m["fatwas"]))
+        stored=[bytes(ArchiveBatch.objects.get(producer_batch_id=line["batch_id"]).raw)
+                for line in result.prepared.partition.lineage["parts"]]
+        self.assertEqual(tuple(stored),result.prepared.partition.parts)
+        found=None
+        for raw in stored:
+            preview=read_bundle(raw)
+            for row in preview["records"]:
+                if row["id"]==record["id"]:
+                    for expected in (scientific,index):
+                        exact_source=next(source for source in preview["sources"] if source["sha256"]==sha256(expected).hexdigest())
+                        with zipfile.ZipFile(BytesIO(raw)) as z:self.assertEqual(z.read(exact_source["path"]),expected)
+                    found=row
+        self.assertIsNotNone(found)
+        self.assertEqual(found["citations"][-1]["status"],"SUPPLIED_UNVERIFIED")
+        self.assertEqual(found["recording"]["status"],"SUPPLIED_UNVERIFIED")
+        self.assertNotIn("end_seconds",found["recording"])
+
+    @override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True)
     def test_native_partition_exact_single_carrier_denials_without_scans_or_writes(self):
         self.enable_store()
         split, raw = self.partition_carrier()
