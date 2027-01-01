@@ -98,3 +98,42 @@ approval, scientific/rights decisions, production integration and owner 547
 acceptance remain pending. No files, original bytes, license text, actual
 coordinate excerpts, credentials, grants, external requests or publication
 are authorized by this decision draft.
+
+## Native persistence boundary evidence
+
+The existing native numbered-source adapter is a protected, synthetic-coordinate
+preview only. Its CITE result may be inspected but is not a canonical citation
+pin or a handoff authorization. The existing writer checks eight exact
+source-container fields, then accepts only LIBRARY, ANSWER and EXTERNAL in
+sources.validate_pin; the SQL precise_history_guard independently rejects
+any other kind, even for a correctly sealed anchor with a current canonical
+answer and literal phrase. The neutral native test exercises both boundaries
+after two independently permitted READ and CITE operations. Descriptive
+EXTERNAL references retain their existing legitimate behavior and must not
+claim authentic edition verification: a candidate locator is not an EXTERNAL
+metadata locator, and an edition digest is not a descriptor digest.
+
+A reviewed durable transition therefore needs a single explicit decision
+covering all of these linked changes before implementation:
+
+1. Exact immutable edition and review-lineage identities, their binding to the
+   full independently pinned edition record (including notice/metadata bytes
+   and coordinates), and explicit current revocation/expiry semantics.
+2. A distinct server-authenticated typed source pin and coordinate locator
+   in canonical source validation, SQL source identity/locator validation,
+   exact source selection, and corrected historical lineage. Define how the
+   immutable source identities are resolved and validated after restore; never
+   relabel an existing EXTERNAL reference as a verified numbered citation.
+3. Separate explicit READ, CITE and any EXPORT grants for the exact approved
+   edition/range and current identity, with no change to answer-version review,
+   append-only seals, publication or delivery approvals. Define the reviewer
+   authentication and immutable authoritative event timeline for scientific
+   and source-use decisions; a technically valid candidate proves neither.
+4. Native editor/save/read/correction/review and all downstream projection,
+   print/export, dependency checks, withdrawal, restore and encrypted recovery
+   behavior for that typed source. Without an authorized exact source resolver,
+   fail closed rather than outputting only coordinates as if verified.
+
+No schema migration, durable record, new permission, corpus or scientific
+acceptance is authorized by this checklist. Existing source kinds and their
+historical seals must remain compatible. The decision remains HOLD.

@@ -65,6 +65,67 @@ class NumberedVerseNativeTests(LibraryFixture, TransactionTestCase):
         with self.assertRaises(cases.CaseConflict):
             native.cite_numbered_verse_candidate(**self.common, locator=self.locator)
 
+    def test_authorized_numbered_candidate_cannot_cross_canonical_writer_or_sql(self):
+        """Synthetic candidate rights do not authorize a new persistent source kind."""
+        import uuid
+        from dataclasses import asdict
+
+        from django.db import IntegrityError, transaction
+
+        from apps.casework.models import AnswerRevision
+
+        from . import services, sources
+        from .boundary import digest, scope, seal
+
+        self.authority_verse.allow(self.context, "READ", self.locator)
+        self.authority_verse.allow(self.context, "CITE", self.locator)
+        read = native.read_numbered_verse(**self.common, locator=self.locator)
+        candidate = native.cite_numbered_verse_candidate(**self.common, locator=self.locator)
+        self.assertEqual(read.locator, candidate.locator)
+        self.assertEqual(candidate.binding.digest, self.locator.edition_digest)
+        before = Case.objects.get(pk=self.receipt["case_id"])
+        text = "Fabricated answer phrase"
+        descriptor = sources.external("Fabricated reference", "", "", limitation="Metadata only")
+        # A typed kind passed in the old container's exact structural shape.
+        typed_pin = dict(kind="NUMBERED_VERSE", id="", case_id="", number=1,
+                         digest=candidate.binding.digest, part_id="", external={},
+                         locator=sources.locator("METADATA", limitation="Not supported"))
+        coercion = {**typed_pin, "kind": "EXTERNAL",
+                    "locator": asdict(candidate.locator), "external": descriptor}
+        disguised = {**typed_pin, "kind": "EXTERNAL", "external": descriptor}
+        for pin in (typed_pin, coercion, disguised):
+            with self.subTest(kind=pin["kind"], locator=pin["locator"]), self.assertRaises(cases.CaseConflict):
+                services.save(
+                    **self.common, text=text, expected_revision=before.revision,
+                    expected_evidence_version=before.evidence_version, request_key=uuid.uuid4(),
+                    confirmed=True, selections=[dict(start=0, end=len(text), phrase=text,
+                        source=pin, previous_id="", correction_reason="")],
+                )
+        with scope(**self.common) as guard, self.assertRaises(cases.CaseConflict):
+            sources.select(
+                guard, "NUMBERED_VERSE:" + str(uuid.uuid4()),
+                owner_case_id=before.pk, location=typed_pin["locator"],
+            )
+        self.assertFalse(AnswerRevision.objects.filter(case=before).exists())
+        self.assertEqual(Case.objects.get(pk=before.pk).revision, before.revision)
+        # SQL must reject the unsupported kind even with a correct seal, a
+        # current answer, literal phrase, and otherwise valid parent set.
+        cases.save_answer(**self.common, text=text, expected_revision=before.revision,
+                          expected_evidence_version=before.evidence_version)
+        answer = AnswerRevision.objects.get(case=before)
+        author = dict(provider_id=answer.provider_id, subject_id=answer.subject_id,
+                      auth_epoch=answer.auth_epoch)
+        with self.assertRaisesRegex(IntegrityError, "precise source identity invalid"), transaction.atomic():
+            record = seal(CitationSet(answer=answer, request_key=uuid.uuid4(),
+                                      request_digest=digest(["synthetic rejection"]), count=1, **author))
+            seal(CitationAnchor(citation_set=record, ordinal=1, start=0, end=len(text),
+                                phrase=text, source=typed_pin, **author))
+        self.assertEqual(AnswerRevision.objects.filter(case=before).count(), 1)
+        self.assertEqual(Case.objects.get(pk=before.pk).revision, before.revision + 1)
+        self.assertFalse(CitationSet.objects.exists())
+        self.assertFalse(CitationAnchor.objects.exists())
+        self.assertFalse(CitationReview.objects.exists())
+
     def test_default_off_and_wrong_authorities_fail_closed(self):
         self.authority_verse.allow(self.context, "READ", self.locator)
         for flags in (
