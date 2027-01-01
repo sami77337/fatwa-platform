@@ -747,3 +747,201 @@ class ResearchSelectionBrowserProofTests(unittest.TestCase):
                 self.assertEqual(raw[:runner_bytes].replace(b"\r\n", b"\n"), runner)
                 self.assertEqual(raw[runner_bytes:].replace(b"\r\n", b"\n"), stdout.encode())
                 self.assertEqual(raw.count(b"RESEARCH_SELECTION_BROWSER="), 1)
+
+
+class LessonResearchBrowserProofTests(unittest.TestCase):
+    """Synthetic receipt inputs, not protected browser evidence."""
+
+    def setUp(self):
+        import hashlib
+        import struct
+        import zlib
+
+        from infra.dev import functional_verify as verify
+
+        self.verify = verify
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        env = patch.dict(os.environ, {"FATWA_BROWSER_SANDBOX": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.started = time.time() - 1
+        self.path = Path(temporary.name) / "proof.json"
+        self.log_path = self.path.parent / "lesson_research_browser.log"
+        self.test_id = verify.LESSON_RESEARCH_BROWSER_TEST
+        method = self.test_id.rsplit(".", 1)[1]
+        self.runner = f"{method} ({self.test_id}) ... ok\n\nRan 1 test in 1.00s\n\nOK\n"
+        self.stdout = "Found 1 test(s).\nSystem check identified no issues (0 silenced).\n"
+
+        def png(width):
+            def chunk(name, payload):
+                return (struct.pack(">I", len(payload)) + name + payload
+                        + struct.pack(">I", zlib.crc32(name + payload)))
+            return (b"\x89PNG\r\n\x1a\n"
+                    + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 900, 8, 0, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(b"\0" * (width + 1) * 900))
+                    + chunk(b"IEND", b""))
+
+        self.images = {}
+        self.proof = {
+            "status": "PASS", "test_id": self.test_id, "sandbox": True, "protected_browser": True,
+            "browser_version": "159.0.0.1", "widths": [320, 1280],
+            "screenshots_sha256": {}, "screenshots_bytes": {}, "scroll_widths": {},
+            "exact_source_open": True, "independent_search_denial": True,
+            "unchanged_domain_rows": True, "page_errors": 0, "external_requests": 0,
+        }
+        for label in ("lesson", "reviewed-recording"):
+            for width in (320, 1280):
+                name = f"{label}-{width}.png"
+                content = png(width)
+                self.images[name] = content
+                (self.path.parent / name).write_bytes(content)
+                self.proof["screenshots_sha256"][name] = hashlib.sha256(content).hexdigest()
+                self.proof["screenshots_bytes"][name] = len(content)
+                self.proof["scroll_widths"][name] = width
+        self.path.write_text(json.dumps(self.proof), encoding="utf-8")
+        self.stage = self.write_log(self.runner, self.stdout)
+
+    def write_log(self, runner, stdout):
+        import hashlib
+
+        raw = (runner + stdout).encode("utf-8")
+        self.log_path.write_bytes(raw)
+        return {"name": "lesson_research_browser", "exit_code": 0,
+                "log_sha256": hashlib.sha256(raw).hexdigest(), "runner_log_bytes": len(runner.encode("utf-8")),
+                "command": [sys.executable, "manage.py", "test", self.test_id,
+                            "--noinput", "--verbosity", "2"]}
+
+    def validate(self, stage=None, *, started=None):
+        return self.verify.verify_lesson_research_stage(
+            self.log_path, self.stage if stage is None else stage,
+            started=self.started if started is None else started, proof_path=self.path,
+        )
+
+    def test_protected_exact_one_test_and_fresh_four_matching_pngs(self):
+        result = self.validate()
+        self.assertEqual(result["test_id"], self.test_id)
+        self.assertEqual(result["path"], str(self.path))
+        self.assertEqual(len(result["sha256"]), 64)
+
+    def test_rejects_wrong_test_extra_tests_skips_and_unpinned_runner_stream(self):
+        variants = (
+            self.runner.replace(self.test_id, "unrelated.Test.test_other"),
+            self.runner.replace("... ok", "... skipped 'not available'"),
+            self.runner.replace("Ran 1 test", "Ran 2 tests"),
+            self.runner.replace("\nOK\n", "\nOK (skipped=1)\n"),
+            self.runner.replace("\nOK\n", "\nFAILED (errors=1)\n"),
+            self.runner.replace("\n\nRan", "\ntest_other (unrelated.Test.test_other) ... ok\n\nRan"),
+            self.runner + "\nOK\n",
+            self.runner + "\nmalformed extra ... ok\n",
+            self.runner + "\nRan invalid extra\n",
+        )
+        for runner in variants:
+            with self.subTest(runner=runner), self.assertRaises(RuntimeError):
+                self.validate(self.write_log(runner, self.stdout))
+        with self.assertRaises(RuntimeError):
+            self.validate(self.write_log("test_other (unrelated.Test.test_other) ... ok\nRan 1 test in 1s\nOK\n",
+                                         self.runner))
+        stage = self.write_log(self.runner, self.stdout)
+        for changes in (
+            {"exit_code": 1}, {"exit_code": False}, {"name": "other"},
+            {"runner_log_bytes": True}, {"runner_log_bytes": 0},
+            {"runner_log_bytes": len(self.log_path.read_bytes()) + 1},
+            {"log_sha256": "0" * 64}, {"command": [sys.executable, "manage.py", "test", "other"]},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(RuntimeError):
+                self.validate({**stage, **changes})
+
+    def test_rejects_stale_missing_wrong_size_width_or_unprotected_proof(self):
+        import hashlib
+
+        for field, value in (
+            ("test_id", "unrelated"), ("sandbox", 1), ("protected_browser", False),
+            ("unexpected_private_content", "must not exist"),
+            ("browser_version", ""), ("widths", [1280]), ("page_errors", False),
+            ("external_requests", 1), ("unchanged_domain_rows", False),
+            ("exact_source_open", False), ("independent_search_denial", False),
+            ("screenshots_bytes", {**self.proof["screenshots_bytes"], "lesson-320.png": 1}),
+            ("scroll_widths", {**self.proof["scroll_widths"], "lesson-320.png": 321}),
+        ):
+            self.path.write_text(json.dumps({**self.proof, field: value}), encoding="utf-8")
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                self.validate()
+        self.path.write_text(json.dumps(self.proof), encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            self.validate(started=time.time() + 5)
+        with patch.dict(os.environ, {"FATWA_BROWSER_SANDBOX": "0"}), self.assertRaises(RuntimeError):
+            self.validate()
+        name = "lesson-320.png"
+        image = self.path.parent / name
+        image.unlink()
+        with self.assertRaises(RuntimeError):
+            self.validate()
+        image.write_bytes(b"changed")
+        with self.assertRaises(RuntimeError):
+            self.validate()
+        wrong = self.images["lesson-1280.png"]
+        image.write_bytes(wrong)
+        proof = {**self.proof,
+                 "screenshots_sha256": {**self.proof["screenshots_sha256"], name: hashlib.sha256(wrong).hexdigest()},
+                 "screenshots_bytes": {**self.proof["screenshots_bytes"], name: len(wrong)}}
+        self.path.write_text(json.dumps(proof), encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            self.validate()
+
+    def test_runner_capture_retains_split_writes_without_using_stdout_as_result(self):
+        import hashlib
+
+        prefix, suffix = self.runner.split("... ", 1)
+        prefix += "... "
+        code = ("import sys; "
+                f"sys.stderr.write({prefix!r}); sys.stderr.flush(); "
+                f"sys.stdout.write({self.stdout!r}); sys.stdout.flush(); "
+                f"sys.stderr.write({suffix!r}); sys.stderr.flush()")
+        result, runner_bytes = self.verify.run_stage(
+            [sys.executable, "-c", code], dict(os.environ), self.log_path, protect_runner=True,
+        )
+        raw = self.log_path.read_bytes()
+        self.assertEqual(raw[:runner_bytes].replace(b"\r\n",b"\n"), self.runner.encode())
+        self.assertEqual(raw[runner_bytes:].replace(b"\r\n",b"\n"), self.stdout.encode())
+        stage = {**self.stage, "exit_code": result.returncode, "runner_log_bytes": runner_bytes,
+                 "log_sha256": hashlib.sha256(raw).hexdigest()}
+        self.assertEqual(self.validate(stage)["test_id"], self.test_id)
+
+    def test_main_cannot_reach_affected_work_without_mandatory_lesson_proof(self):
+        from types import SimpleNamespace
+
+        observed = []
+        legacy_browser_labels = list(self.verify.BROWSER_LABELS)
+
+        def command_output(command, **kwargs):
+            if command[0] == "git":
+                return HEAD + "\n" if command[1] == "rev-parse" else ""
+            return "postgres (PostgreSQL) 17.12\n"
+
+        def stage_run(command, env, path, *, protect_runner=False):
+            observed.append((path.stem, command, protect_runner))
+            if path.stem == "lesson_research_browser":
+                raw = self.runner.encode()
+                path.write_bytes(raw)
+                return SimpleNamespace(returncode=0), len(raw)
+            path.write_bytes(b"synthetic stage fixture\n")
+            return SimpleNamespace(returncode=0), None
+
+        with (tempfile.TemporaryDirectory() as folder, chdir(folder),
+            patch.object(sys, "argv", ["functional_verify", "--browser", "--pg-bin", "/synthetic"]),
+            patch.dict(os.environ, {"FATWA_BROWSER_SANDBOX": "1", "EXPECTED_SHA": HEAD}),
+            patch.object(self.verify.subprocess, "check_output", side_effect=command_output),
+            patch.object(self.verify, "run_stage", side_effect=stage_run),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "lesson research browser proof"):
+                self.verify.main()
+            receipt = json.loads(Path(".local/qa/functional-completion/pg17/execution.json").read_text())
+        names = [row[0] for row in observed]
+        self.assertEqual(names[-3:], ["semantic_browser", "research_selection_browser", "lesson_research_browser"])
+        self.assertNotIn("affected", names)
+        self.assertNotIn("recovery", names)
+        self.assertTrue(observed[-1][2])
+        self.assertEqual(observed[-1][1][3], self.test_id)
+        self.assertEqual(receipt["status"], "FAILED_LESSON_RESEARCH_BROWSER_PROOF")
+        self.assertEqual(self.verify.BROWSER_LABELS, legacy_browser_labels)

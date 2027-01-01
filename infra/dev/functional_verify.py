@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -483,6 +484,131 @@ def verify_research_selection_stage(path, stage, *, started, proof_path=RESEARCH
     )
 
 
+
+LESSON_RESEARCH_BROWSER_TEST = (
+    "apps.scholarly_links.browser_lesson_research.LessonResearchBrowserTests."
+    "test_native_lesson_opens_exact_reviewed_segment_and_denies_revocation"
+)
+LESSON_RESEARCH_BROWSER_PROOF = Path(
+    ".local/qa/functional-continuation/lesson-research-browser/proof.json"
+)
+
+
+def verify_lesson_research_browser(log, *, started, proof_path=LESSON_RESEARCH_BROWSER_PROOF):
+    """One exact protected lesson journey, outside historical browser accounting."""
+    method = LESSON_RESEARCH_BROWSER_TEST.rsplit(".", 1)[-1]
+    results = list(re.finditer(r"^(\S+) \(([^()\n]+)\) \.\.\. ([^\n]*)$", log, re.MULTILINE))
+    counts = list(re.finditer(r"^Ran (\d+) tests? in [0-9]+(?:\.[0-9]+)?s$", log, re.MULTILINE))
+    summaries = list(re.finditer(r"^OK\n", log, re.MULTILINE))
+    if (
+        os.environ.get("FATWA_BROWSER_SANDBOX") != "1"
+        or len(results) != 1
+        or re.findall(r"^[^\n]* \.\.\. (?:ok|FAIL|ERROR|skipped[^\n]*|expected failure|unexpected success)$",
+                      log, re.MULTILINE) != [f"{method} ({LESSON_RESEARCH_BROWSER_TEST}) ... ok"]
+        or len(re.findall(r"^Ran ", log, re.MULTILINE)) != 1
+        or results[0].groups() != (method, LESSON_RESEARCH_BROWSER_TEST, "ok")
+        or len(counts) != 1 or counts[0].group(1) != "1"
+        or len(summaries) != 1
+        or not results[0].end() < counts[0].start() < summaries[0].start()
+        or re.search(r"\.\.\. skipped|OK \(skipped=|^FAILED(?: |$)", log, re.MULTILINE)
+    ):
+        raise RuntimeError("Separate protected lesson research browser journey failed or changed")
+    if (
+        not proof_path.is_file() or proof_path.stat().st_mtime < started
+        or not 0 < proof_path.stat().st_size <= 64 * 1024
+    ):
+        raise RuntimeError("Separate lesson research browser proof is missing, stale or oversized")
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate proof key")
+            result[key] = value
+        return result
+
+    raw = proof_path.read_bytes()
+    try:
+        proof = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, UnicodeError):
+        raise RuntimeError("Separate lesson research browser proof is malformed") from None
+    image_widths = {f"{label}-{width}.png": width
+                    for label in ("lesson", "reviewed-recording") for width in (320, 1280)}
+    expected_fields = {
+        "status", "test_id", "sandbox", "protected_browser", "widths", "browser_version",
+        "screenshots_sha256", "screenshots_bytes", "scroll_widths", "exact_source_open",
+        "independent_search_denial", "unchanged_domain_rows", "page_errors", "external_requests",
+    }
+    if (
+        type(proof) is not dict or set(proof) != expected_fields
+        or proof.get("test_id") != LESSON_RESEARCH_BROWSER_TEST
+        or proof.get("status") != "PASS"
+        or proof.get("sandbox") is not True
+        or proof.get("protected_browser") is not True
+        or proof.get("widths") != [320, 1280]
+        or any(type(value) is not int for value in proof["widths"])
+        or type(proof.get("browser_version")) is not str
+        or re.fullmatch(r"[0-9]{1,7}(?:\.[0-9]{1,7}){3}", proof["browser_version"]) is None
+        or any(proof.get(field) is not True for field in (
+            "exact_source_open", "independent_search_denial", "unchanged_domain_rows",
+        ))
+        or any(type(proof.get(field)) is not int or proof[field] != 0 for field in (
+            "page_errors", "external_requests",
+        ))
+        or any(type(proof.get(field)) is not dict or set(proof[field]) != set(image_widths)
+               for field in ("screenshots_sha256", "screenshots_bytes", "scroll_widths"))
+    ):
+        raise RuntimeError("Separate lesson research browser proof is invalid")
+    for name, width in image_widths.items():
+        image = proof_path.parent / name
+        size = proof["screenshots_bytes"][name]
+        expected = proof["screenshots_sha256"][name]
+        measured = proof["scroll_widths"][name]
+        if (
+            type(size) is not int or not 33 <= size <= 16 * 1024 * 1024
+            or type(expected) is not str or re.fullmatch(r"[a-f0-9]{64}", expected) is None
+            or type(measured) is not int or not 0 < measured <= width
+            or not image.is_file() or image.stat().st_mtime < started
+            or image.stat().st_size != size
+        ):
+            raise RuntimeError("Separate lesson screenshot is missing, stale or invalid")
+        data = image.read_bytes()
+        if (
+            len(data) != size or hashlib.sha256(data).hexdigest() != expected
+            or data[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+        ):
+            raise RuntimeError("Separate lesson screenshot bytes changed")
+        actual_width, height = struct.unpack(">II", data[16:24])
+        if actual_width != width or not 900 <= height <= 20_000:
+            raise RuntimeError("Separate lesson screenshot dimensions invalid")
+    return {"path": str(proof_path), "sha256": hashlib.sha256(raw).hexdigest(),
+            "test_id": LESSON_RESEARCH_BROWSER_TEST}
+
+
+def verify_lesson_research_stage(path, stage, *, started, proof_path=LESSON_RESEARCH_BROWSER_PROOF):
+    """Pin the actual runner stream, command, complete combined log and proof."""
+    if not path.is_file() or path.stat().st_mtime < started or not 0 < path.stat().st_size <= 8 * 1024 * 1024:
+        raise RuntimeError("Separate lesson research stage log is missing, stale or oversized")
+    raw = path.read_bytes()
+    runner_bytes = stage.get("runner_log_bytes")
+    command = stage.get("command")
+    if (
+        stage.get("name") != "lesson_research_browser"
+        or type(stage.get("exit_code")) is not int or stage["exit_code"] != 0
+        or type(command) is not list or len(command) != 7
+        or type(command[0]) is not str or not command[0]
+        or command[1:] != ["manage.py", "test", LESSON_RESEARCH_BROWSER_TEST, "--noinput", "--verbosity", "2"]
+        or hashlib.sha256(raw).hexdigest() != stage.get("log_sha256")
+        or type(runner_bytes) is not int or not 0 < runner_bytes <= len(raw)
+    ):
+        raise RuntimeError("Separate lesson research stage receipt is invalid")
+    try:
+        runner = raw[:runner_bytes].decode("utf8").replace("\r\n", "\n")
+    except UnicodeError:
+        raise RuntimeError("Separate lesson research runner log is malformed") from None
+    return verify_lesson_research_browser(runner, started=started, proof_path=proof_path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", action="store_true")
@@ -579,10 +705,17 @@ def main():
                 "--noinput", "--verbosity", "2",
             ]),
         )
+        stages.insert(
+            next(index for index, (name, _) in enumerate(stages) if name == "research_selection_browser") + 1,
+            ("lesson_research_browser", [
+                sys.executable, "manage.py", "test", LESSON_RESEARCH_BROWSER_TEST,
+                "--noinput", "--verbosity", "2",
+            ]),
+        )
     for name, command in stages:
         path = output / (name + ".log")
         result, runner_bytes = run_stage(
-            command, env, path, protect_runner=name == "research_selection_browser"
+            command, env, path, protect_runner=name in {"research_selection_browser", "lesson_research_browser"}
         )
         raw = path.read_bytes()
         clean_source()
@@ -601,6 +734,16 @@ def main():
         (output / "execution.json").write_text(json.dumps(receipt, indent=2) + "\n")
         if result.returncode:
             return result.returncode
+        if name == "lesson_research_browser":
+            try:
+                receipt["lesson_research_browser_proof"] = verify_lesson_research_stage(
+                    path, receipt["stages"][-1], started=receipt["started_at_epoch"],
+                )
+            except RuntimeError:
+                receipt["status"] = "FAILED_LESSON_RESEARCH_BROWSER_PROOF"
+                (output / "execution.json").write_text(json.dumps(receipt, indent=2) + "\n")
+                raise
+            (output / "execution.json").write_text(json.dumps(receipt, indent=2) + "\n")
     if args.browser:
         receipt["semantic_browser_proof"] = verify_semantic_browser(
             (output / "semantic_browser.log").read_text(),
@@ -609,6 +752,11 @@ def main():
         receipt["research_selection_browser_proof"] = verify_research_selection_stage(
             output / "research_selection_browser.log",
             next(stage for stage in receipt["stages"] if stage["name"] == "research_selection_browser"),
+            started=receipt["started_at_epoch"],
+        )
+        receipt["lesson_research_browser_proof"] = verify_lesson_research_stage(
+            output / "lesson_research_browser.log",
+            next(stage for stage in receipt["stages"] if stage["name"] == "lesson_research_browser"),
             started=receipt["started_at_epoch"],
         )
         proof = json.loads(Path(".local/qa/functional-completion/browser/result.json").read_text())

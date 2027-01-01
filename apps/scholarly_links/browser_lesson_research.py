@@ -8,10 +8,11 @@ from urllib.parse import urlsplit
 
 from django.test import LiveServerTestCase
 
-from apps.canonical_search.models import SearchDocument, SearchGeneration
 from apps.canonical_search.browser_tests import CanonicalSearchBrowserTests
+from apps.canonical_search.models import SearchDocument, SearchGeneration
 from apps.public_answer_media.models import RecordingTranscript, TranscriptAction
 from apps.public_answer_media.test_support import TEXT
+
 from . import test_lesson_research as native
 
 OUT = Path(".local/qa/functional-continuation/lesson-research-browser")
@@ -46,24 +47,34 @@ class LessonResearchBrowserTests(native.LessonResearchHTTPTests, LiveServerTestC
             self.assertLessEqual(observed, width)
             name = f"{label}-{width}.png"
             page.screenshot(path=str(OUT / name), full_page=True)
-            proof["screenshots_sha256"][name] = hashlib.sha256((OUT / name).read_bytes()).hexdigest()
+            image = (OUT / name).read_bytes()
+            proof["screenshots_sha256"][name] = hashlib.sha256(image).hexdigest()
+            proof["screenshots_bytes"][name] = len(image)
+            proof["scroll_widths"][name] = observed
 
     def test_native_lesson_opens_exact_reviewed_segment_and_denies_revocation(self):
         from playwright.sync_api import sync_playwright
 
+        self.assertEqual(os.environ.get("FATWA_BROWSER_SANDBOX"), "1")
         row = self.reviewed()
         self.build()
         before = tuple(model.objects.count() for model in (
             SearchGeneration, SearchDocument, RecordingTranscript, TranscriptAction,
         ))
         OUT.mkdir(parents=True, exist_ok=True)
-        proof = {"status": "FAIL", "sandbox": True, "widths": [320,1280], "screenshots_sha256": {}}
+        (OUT / "proof.json").unlink(missing_ok=True)
+        proof = {
+            "status": "FAIL", "test_id": self.id(), "sandbox": True,
+            "protected_browser": False, "widths": [320, 1280],
+            "screenshots_sha256": {}, "screenshots_bytes": {}, "scroll_widths": {},
+        }
         external, errors = [], []
         origin = self.live_server_url
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.environ["FATWA_FASTBUILD_BROWSER"],
                 headless=True, chromium_sandbox=True, args=["--disable-dev-shm-usage"])
             proof["browser_version"] = browser.version
+            proof["protected_browser"] = True
             context = browser.new_context(viewport={"width":320,"height":900})
             context.tracing.start(screenshots=True, snapshots=True)
             def guard(route):
