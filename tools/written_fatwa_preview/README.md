@@ -228,3 +228,52 @@ The receipt lists matched/unresolved counts and exact hashes; use the new
 merged ZIP pin with `prepare_partition` for its bounded independent carrier.
 No video is fetched, no source-use grant or scientific approval is inferred,
 and no historical Case, answer, publication or external delivery is created.
+
+## One-command preparation of the three independently supplied inputs
+
+For the complete producer workflow use the reviewed normalized parent ZIP
+(edited-fatwa original remains an unchanged `EDITED_FATWAS` member), the
+strict scientific companion JSON, and the strict YouTube index JSON. Obtain
+all three independent SHA-256 values before preparing anything:
+
+    python -m tools.written_fatwa_preview.prepare_three_source \
+      --parent original.zip --parent-sha256 PARENT_SHA256 \
+      --scientific scientific-references.json --scientific-sha256 SCIENTIFIC_SHA256 \
+      --index youtube-index.json --index-sha256 INDEX_SHA256 \
+      --output-dir complete-review
+
+This is not a generic DOCX/XLSX/PDF parser. Normalize the edited document into
+its exact ordered paragraph/image blocks using the reviewed v1 bundle contract
+above. Keep the original edited file, complete parent, independent companion
+JSONs and their independently obtained pins. A human-readable Word reference
+file may accompany the JSON, but is not silently imported as structured proof.
+
+The orchestrator runs the existing scientific merge, then the existing YouTube
+index merge, then the existing partition/transfer verifier. It independently
+checks original record order, question/answer blocks, images, source member
+bytes, existing citations, original recording URL/video/start, and both
+companion byte identities. It adds no verified end time, permission, citation or
+new canonical record beyond what the individual reviewed adapters allow.
+
+The new private directory contains only the final `merged.zip`, per-stage
+receipts/review lists (`scientific-receipt.json`, `scientific-review.json`,
+`youtube-receipt.json`, `youtube-matches.json`, `youtube-review.json`), exact
+ordered part ZIPs/`lineage.json`/`partition-receipt.json`, and the native
+`set.fatwa-parts` if it fits the existing cap. The final `receipt.json` records
+all input hashes, scientific intermediate ZIP and manifest hashes, final ZIP and
+lineage hashes, per-stage counts, artifact hashes and review-only status. The
+intermediate ZIP is not duplicated; re-run the scientific adapter using the
+retained exact original and scientific companion (same source filename) to
+reproduce its hash. See PRODUCER_THREE_AR.md for a copy-ready Arabic producer prompt. Keep
+all files private. Completed filenames are linked exclusively; the final receipt
+is published last. Do not use an interrupted set without verifying its complete
+receipt and referenced artifact hashes.
+
+Exit 0: complete prepared carrier, still requires independent authorization,
+scanning and human review. Exit 3: valid complete offline partition set above
+transport cap; carrier absent, never submit independent parts or increase limits.
+Exit 2: rejected input, conflicting duplicate/invalid data, unsplittable record,
+existing output or I/O failure; no usable output set. A successful preparation
+can have unresolved citations/index rows; inspect both review lists. No scientific
+approval, source rights, scanner clearance, external call, production admission
+or publication is implied.

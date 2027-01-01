@@ -20,7 +20,7 @@ from apps.delivery_planner.trusted_identity import canonical_plan_sha256
 from apps.delivery_queue import approval_adapter as adapter
 from apps.delivery_queue import services as queue
 from apps.delivery_queue.author_handoff import decode_signed_response
-from apps.delivery_queue.models import DeliveryAttempt, DeliveryIntent
+from apps.delivery_queue.models import DeliveryAttempt, DeliveryIntent, ProviderSignatureEvidence
 from apps.delivery_queue.signed_provider_receipts import (
     Ed25519ProviderEventVerifier,
     SignedProviderEvent,
@@ -267,6 +267,154 @@ def read_delivery_desk(
         return _read_locked(case, subject_id, provider, selection_mode)
 
 
+def _report_facts(report):
+    """Only browser-form nonce is per-render; all rendered evidence is compared."""
+    from copy import deepcopy
+
+    result = deepcopy(report)
+    for part in result["parts"]:
+        part.pop("request_id", None)
+    return result
+
+
+def _report_queue_pin(report):
+    """Exact scoped original/retained plans, not global queue or bearer data."""
+    from apps.delivery_queue.models import ApprovalClaim, ProviderReceipt, SignedDeliveryContext
+
+    plans = set((report.get("status") or {}).get("retained_plans", []))
+    if report.get("plan_sha256"):
+        plans.add(report["plan_sha256"])
+    intents = DeliveryIntent.objects.filter(plan_fingerprint__in=plans)
+    return (
+        list(ApprovalClaim.objects.filter(plan_fingerprint__in=plans).order_by("pk").values()),
+        list(
+            SignedDeliveryContext.objects.filter(approval__plan_fingerprint__in=plans)
+            .order_by("pk")
+            .values_list("pk", "envelope_sha256")
+        ),
+        list(intents.order_by("pk").values()),
+        list(DeliveryAttempt.objects.filter(intent__in=intents).order_by("pk").values()),
+        list(ProviderReceipt.objects.filter(intent__in=intents).order_by("pk").values()),
+        list(
+            ProviderSignatureEvidence.objects.filter(receipt__intent__in=intents)
+            .order_by("pk")
+            .values_list("pk", "envelope_sha256")
+        ),
+    )
+
+
+@mutation_context
+@contextmanager
+def open_report_boundary(
+    *, case_id, subject_id, provider, selection_mode=None, synthetic_fixtures_only=False
+):
+    """Retain the read-only native report across rendering and nested callbacks.
+
+    Re-read the exact current report only after the optional choice/retry
+    contexts and template have finished. Reverify positive historical proofs
+    after domain callbacks, retaining only pure pins for outer session checks.
+    No lease, sender, receipt import, retry or approval is created here.
+    """
+    from apps.answer_media.editor_boundary import head, identity_snapshot
+    from apps.data_privacy.integration import projection
+    from apps.delivery_queue.signed_provider_receipts import (
+        audit_provider_reported_delivery,
+        verify_stored_provider_evidence,
+    )
+
+    common = dict(
+        case_id=case_id,
+        subject_id=subject_id,
+        provider=provider,
+        selection_mode=selection_mode,
+        synthetic_fixtures_only=synthetic_fixtures_only,
+    )
+    names = (
+        "FATWA_CASEWORK_IDENTITY_PROVIDER",
+        "FATWA_COMPOSITE_DELIVERY_CAPABILITIES",
+        "FATWA_COMPOSITE_DELIVERY_PROVIDER_VERIFIER",
+        "FATWA_CASE_DELIVERY_APPROVAL_VERIFIER",
+    )
+    objects = tuple(getattr(settings, name, None) for name in names)
+    config = services._receipt_config_pins()
+    verifier = objects[2]
+    provider_trust = (
+        retries._trust(verifier) if isinstance(verifier, Ed25519ProviderEventVerifier) else None
+    )
+    approval_trust = retries._approval_trust()
+    # Older static synthetic verifiers never required a directory epoch.
+    # A live key-status callback already requires this exact pure seam on import.
+    directory_pin = (
+        identity_snapshot(provider)
+        if isinstance(verifier, Ed25519ProviderEventVerifier) and verifier._key_status is not None
+        else None
+    )
+    with queue.synthetic_queue_atomic():
+        with projection(atomic=False) as privacy_pin, cases._answer_use_boundary() as answer_pin:
+            report = read_delivery_desk(**common)
+            baseline = _report_facts(report)
+            case_pin = head(case_id)
+            queue_pin = _report_queue_pin(report)
+            yield report
+            fresh = read_delivery_desk(**common)
+            if _report_facts(fresh) != baseline:
+                raise cases.CaseConflict("composite_report_changed_during_render")
+        # Domain/source callbacks are complete. Preserve historical receipt
+        # issued/expiry semantics: evidence is verified at recorded_at, not now.
+        answer_pin.verify_bytes()
+        for part in baseline["parts"]:
+            if part["delivery_verified"]:
+                proofs = ProviderSignatureEvidence.objects.filter(
+                    receipt__intent_id=part["parent_intent"], receipt__reported="DELIVERED"
+                ).order_by("pk")[:4]
+                if not any(
+                    verify_stored_provider_evidence(receipt_reference=proof.pk, verifier=verifier)
+                    for proof in proofs
+                ):
+                    raise cases.CaseConflict("composite_report_changed_during_render")
+            if part["may_retry"]:
+                # Existing retry eligibility binds its signed failure. Recheck
+                # the same native proof, without reserving or staging a retry.
+                retries._failure(DeliveryIntent.objects.get(pk=part["parent_intent"]), verifier)
+        original_plan = (baseline.get("status") or {}).get("original_plan", {})
+        if (
+            original_plan.get("delivery_verified")
+            and not audit_provider_reported_delivery(
+                plan_fingerprint=original_plan["plan_sha256"], verifier=verifier
+            ).cryptographically_verified_complete
+        ):
+            raise cases.CaseConflict("composite_report_changed_during_render")
+
+        def final():
+            if (
+                any(
+                    getattr(settings, name, None) is not value
+                    for name, value in zip(names, objects)
+                )
+                or services._receipt_config_pins() != config
+                or (provider_trust is not None and retries._trust(verifier) != provider_trust)
+                or retries._approval_trust() != approval_trust
+                or (directory_pin is not None and identity_snapshot(provider) != directory_pin)
+                or head(case_id) != case_pin
+                or _report_queue_pin(baseline) != queue_pin
+                or any(
+                    part["state"] == "LEASED"
+                    and (part["lease_expires_at"] <= timezone.now()) != part["expired"]
+                    for part in baseline["parts"]
+                )
+            ):
+                raise cases.CaseConflict("composite_report_changed_during_render")
+            answer_pin.final_pins()
+            privacy_pin.final_pins()
+
+        final()
+        from apps.staff_sessions.integration import retain_final_guard
+
+        retain_final_guard(
+            final, failure=cases.CaseConflict, code="composite_report_response_unavailable"
+        )
+
+
 def _unique(pairs):
     result = {}
     for key, value in pairs:
@@ -329,7 +477,12 @@ def decode_provider_bundle(raw):
 @mutation_context
 @contextmanager
 def receipt_boundary(
-    *, case_id, subject_id, provider, response_json, selection_mode=None,
+    *,
+    case_id,
+    subject_id,
+    provider,
+    response_json,
+    selection_mode=None,
     synthetic_fixtures_only=False,
 ):
     """Retain signed receipt evidence until the native desk commit, after render.
@@ -343,8 +496,7 @@ def receipt_boundary(
     _, _, event = decode_provider_bundle(response_json)
     verifier = getattr(settings, "FATWA_COMPOSITE_DELIVERY_PROVIDER_VERIFIER", None)
     retry_trust = (
-        (retries._trust(verifier), retries._approval_trust())
-        if retries.enabled() else None
+        (retries._trust(verifier), retries._approval_trust()) if retries.enabled() else None
     )
 
     def final_check():
@@ -358,7 +510,10 @@ def receipt_boundary(
     with legacy._provider_event_commit_boundary(
         event, verifier, provider, synthetic_fixtures_only, final_check=final_check
     ):
-        with legacy._staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (case, _):
+        with legacy._staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (
+            case,
+            _,
+        ):
             prepared = services._prepare(case, subject_id, provider, selection_mode)
             yield
             services._reader(case, subject_id, provider, prepared)(case.public_ref)
@@ -395,15 +550,20 @@ def apply_desk_action(
         raise cases.CaseConflict("composite_provider_verifier_unavailable")
     receipt = (
         receipt_boundary(
-            case_id=case_id, subject_id=subject_id, provider=provider,
-            response_json=response_json, selection_mode=selection_mode,
+            case_id=case_id,
+            subject_id=subject_id,
+            provider=provider,
+            response_json=response_json,
+            selection_mode=selection_mode,
             synthetic_fixtures_only=synthetic_fixtures_only,
         )
-        if action == "composite_receipt" else nullcontext()
+        if action == "composite_receipt"
+        else nullcontext()
     )
-    with receipt, legacy._staff_case(
-        case_id, subject_id, provider, synthetic_fixtures_only
-    ) as (case, _):
+    with (
+        receipt,
+        legacy._staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (case, _),
+    ):
         cases._versions(case, revision, evidence_version)
         prepared = services._prepare(case, subject_id, provider, selection_mode)
         if not queue._hex(plan_sha256) or not compare_digest(

@@ -10,10 +10,14 @@ from django.utils import timezone
 
 from apps.casework import services as cases
 from apps.delivery_planner.planner import Capabilities
-from apps.delivery_queue.models import (
-    DeliveryAttempt, DeliveryAuditEvent, DeliveryIntent, ProviderReceipt, ProviderSignatureEvidence,
-)
 from apps.delivery_queue import services as queue
+from apps.delivery_queue.models import (
+    DeliveryAttempt,
+    DeliveryAuditEvent,
+    DeliveryIntent,
+    ProviderReceipt,
+    ProviderSignatureEvidence,
+)
 from apps.source_case_intake import services as origins
 from apps.source_case_intake import simulators
 from tests.casework.delivery_fixtures import CaseDeliveryFixture
@@ -219,6 +223,209 @@ class DeliveryDeskTests(DeskFixture, TransactionTestCase):
         self.assertContains(page, "تسليم جزئي؛ بقية الأجزاء لم يثبت تسليمها")
         self.assertEqual(self.snapshot()["status"]["verified_parts"], 1)
 
+    def test_read_only_open_rejects_verified_report_revoked_during_native_render(self):
+        self.directory.projection_epoch = lambda: repr(
+            (
+                self.directory.provider_id,
+                self.directory.refs,
+                self.directory.role,
+                self.directory.epoch,
+            )
+        )
+        revoked = set()
+        self.simulator.verifier._key_status = lambda key: key in revoked
+        self.approve()
+        self.stage()
+        lease = self.reserve()
+        part = self.resolve(lease)
+        page = self.open(self.login())
+        bundle = self.bundle(lease, part, "DELIVERED")
+        event = json.loads(bundle)["event"]
+        page = self.action(
+            page, "composite_receipt", part_id=part["id"], confirm="yes", response_json=bundle
+        )
+        self.assertEqual(page.status_code, 200, page.content)
+        page = self.open(page)
+        self.assertContains(page, "إيصال تسليم موقّع متحقق لهذا الجزء")
+        self.assertEqual(self.snapshot()["status"]["verified_parts"], 1)
+        before = {
+            model: list(model.objects.order_by("pk").values())
+            for model in (
+                DeliveryIntent,
+                DeliveryAttempt,
+                DeliveryAuditEvent,
+                ProviderReceipt,
+                ProviderSignatureEvidence,
+            )
+        }
+        original = views.render
+        fired = []
+
+        def late(*args, **kwargs):
+            response = original(*args, **kwargs)
+            context = args[2]
+            if context.get("desk") and context["desk"]["status"]["verified_parts"] == 1:
+                revoked.add(event["key_id"])
+                fired.append(True)
+            return response
+
+        with patch.object(views, "render", side_effect=late):
+            response = post(
+                self.client,
+                "/casework/staff/",
+                {"action": "composite_open", "case_ref": self.a["public_ref"]},
+                page,
+            )
+        self.assertTrue(fired)
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertNotContains(response, "إيصال تسليم موقّع متحقق لهذا الجزء", status_code=409)
+        self.assertNotContains(response, self.a["public_ref"], status_code=409)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(
+            before, {model: list(model.objects.order_by("pk").values()) for model in before}
+        )
+        queue.verify_audit_chain()
+        refreshed = self.open(page)
+        self.assertNotContains(refreshed, "إيصال تسليم موقّع متحقق لهذا الجزء")
+        self.assertEqual(self.snapshot()["status"]["verified_parts"], 0)
+
+    def test_read_only_open_rechecks_live_approval_but_preserves_historical_receipt_clock(self):
+        self.approve()
+        self.stage()
+        lease = self.reserve()
+        part = self.resolve(lease)
+        event = self.simulator.event(lease=lease, part=part, reported="DELIVERED")
+        services.record_composite_event(
+            **self.staff(), lease=lease, event=event, verifier=self.simulator.verifier
+        )
+        page = self.open(self.login())
+        # Historical verification is pinned to original recording time, so an
+        # expired *import* envelope is not a reason to erase stored proof.
+        self.simulator.verifier._clock = lambda: (
+            datetime.fromisoformat(event.expires_at) + timedelta(minutes=1)
+        )
+        page = self.open(page)
+        self.assertContains(page, "إيصال تسليم موقّع متحقق لهذا الجزء")
+        self.assertEqual(self.snapshot()["status"]["verified_parts"], 1)
+        self.assertTrue(self.snapshot()["permission_valid"])
+        original_render = views.render
+        advanced = []
+
+        def late(*args, **kwargs):
+            response = original_render(*args, **kwargs)
+            context = args[2]
+            if context.get("desk") and context["desk"]["permission_valid"]:
+                self.now += timedelta(minutes=6)
+                advanced.append(True)
+            return response
+
+        before = list(DeliveryAuditEvent.objects.order_by("sequence").values())
+        with patch.object(views, "render", side_effect=late):
+            response = post(
+                self.client,
+                "/casework/staff/",
+                {"action": "composite_open", "case_ref": self.a["public_ref"]},
+                page,
+            )
+        self.assertTrue(advanced)
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertNotContains(response, self.a["public_ref"], status_code=409)
+        self.assertEqual(before, list(DeliveryAuditEvent.objects.order_by("sequence").values()))
+        queue.verify_audit_chain()
+        current = self.open(page)
+        self.assertContains(current, "إيصال تسليم موقّع متحقق لهذا الجزء")
+        self.assertFalse(self.snapshot()["permission_valid"])
+
+    def test_read_only_open_outer_session_static_trust_revocation_discards_report(self):
+        from apps.staff_sessions import middleware as sessions
+        from apps.staff_sessions.authority import ReauthenticationRule, SessionAuthority
+
+        class CurrentAuthority(SessionAuthority):
+            hook = None
+
+            def projection_epoch(self):
+                return "synthetic-composite-report-session-v1"
+
+            def permits(self, **values):
+                if self.hook:
+                    self.hook(values)
+                return (
+                    values["subject_id"] == "synthetic-mufti"
+                    and values["action"] in {"ISSUE", "USE"}
+                    and values["resource"]["surface"] == "CASEWORK"
+                )
+
+            def reauthentication(self, **values):
+                return ReauthenticationRule(True, 90)
+
+        self.directory.projection_epoch = lambda: repr(
+            (
+                self.directory.provider_id,
+                self.directory.refs,
+                self.directory.role,
+                self.directory.epoch,
+            )
+        )
+        self.approve()
+        self.stage()
+        lease = self.reserve()
+        part = self.resolve(lease)
+        event = self.simulator.event(lease=lease, part=part, reported="DELIVERED")
+        services.record_composite_event(
+            **self.staff(), lease=lease, event=event, verifier=self.simulator.verifier
+        )
+        session = CurrentAuthority()
+        with override_settings(
+            FATWA_STAFF_SESSIONS_ENABLED=True,
+            FATWA_STAFF_SESSION_RUNTIME_EPOCH="synthetic-composite-report-session-v1",
+            FATWA_STAFF_SESSION_AUTHORITY=session,
+            MIDDLEWARE=[
+                "apps.staff_sessions.middleware.SessionContext",
+                *SETTINGS["MIDDLEWARE"],
+            ],
+        ):
+            page = self.open(self.login())
+            self.assertContains(page, "إيصال تسليم موقّع متحقق لهذا الجزء")
+            armed = final_stage = fired = False
+            original_render = views.render
+            original_final = sessions._check
+
+            def render(*args, **kwargs):
+                nonlocal armed
+                response = original_render(*args, **kwargs)
+                if args[2].get("desk"):
+                    armed = True
+                return response
+
+            def final_check(*args, **kwargs):
+                nonlocal final_stage
+                final_stage = True
+                return original_final(*args, **kwargs)
+
+            def revoke(values):
+                nonlocal fired
+                if armed and final_stage and not fired and values["action"] == "USE":
+                    fired = True
+                    self.simulator.verifier._revoked_ids = frozenset({event.key_id})
+
+            before = list(DeliveryAuditEvent.objects.order_by("sequence").values())
+            session.hook = revoke
+            with (
+                patch.object(views, "render", side_effect=render),
+                patch.object(sessions, "_check", side_effect=final_check),
+            ):
+                response = post(
+                    self.client,
+                    "/casework/staff/",
+                    {"action": "composite_open", "case_ref": self.a["public_ref"]},
+                    page,
+                )
+            self.assertTrue(fired)
+            self.assertIn(response.status_code, (403, 404))
+            self.assertNotIn("إيصال تسليم موقّع متحقق لهذا الجزء".encode(), response.content)
+            self.assertEqual(before, list(DeliveryAuditEvent.objects.order_by("sequence").values()))
+            queue.verify_audit_chain()
+
     def test_receipt_expired_during_native_response_render_rolls_back(self):
         self.approve()
         self.stage()
@@ -256,9 +463,14 @@ class DeliveryDeskTests(DeskFixture, TransactionTestCase):
 
     @override_settings(FATWA_COMPOSITE_RETRY_ENABLED=True)
     def test_receipt_key_revoked_during_native_retry_enabled_render_rolls_back(self):
-        self.directory.projection_epoch = lambda: repr((
-            self.directory.provider_id, self.directory.refs, self.directory.role, self.directory.epoch,
-        ))
+        self.directory.projection_epoch = lambda: repr(
+            (
+                self.directory.provider_id,
+                self.directory.refs,
+                self.directory.role,
+                self.directory.epoch,
+            )
+        )
         revoked = set()
         self.simulator.verifier._key_status = lambda key: key in revoked
         self.approve()

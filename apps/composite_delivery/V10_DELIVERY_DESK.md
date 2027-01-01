@@ -182,3 +182,27 @@ Synthetic PG regression: the actual HTML renderer can consume the event's
 remaining lifetime or trigger revocation of a trusted signing key while retry
 configuration is enabled. Both paths must return 409 without storing receipt
 or evidence, and the positive signed receipt/retry journeys remain covered.
+
+
+### Current native read-only report boundary
+
+The `composite_open` POST holds the native case/answer-use and privacy
+projection across HTML rendering, including optional choice/retry contexts.
+It reconstructs the report from the existing exact approved decision and
+signed queue, then compares every displayed report fact except a newly
+generated browser request UUID. It rejects a changed report, including late
+provider-key revocation, live approval/lease changes, or a changed current
+plan/part/state, rather than returning pre-change HTML. Positive stored
+provider-reported proofs are verified again at their actual recorded-at time,
+after native domain callbacks; an old delivery receipt expiring as an import
+envelope is not itself evidence withdrawal. Existing bounded proof and retry
+eligibility readers are reused. Exact scoped queue/source, available identity,
+feature and configured verifier/static trust pins are retained through the
+final native staff-session guard. This does not promise an atomic snapshot of
+external dynamic revocation sources without a versioned policy contract;
+the last actual configured live key-status checks occur at the domain boundary.
+
+The report remains read-only: no sender, lease, approval, new provider receipt,
+retry, automatic dispatch, recipient reading claim, or operational grant is
+created. Mutation forms continue to use their independent existing receipt,
+authorization and retry boundaries.
