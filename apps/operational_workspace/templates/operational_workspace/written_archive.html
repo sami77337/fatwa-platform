@@ -285,9 +285,9 @@
 <h4>الجواب</h4>
 {% for block in record.answer %}{% if block.type == "text" %}<pre>
 {{ block.text }}</pre>{% else %}<p data-asset-id="{{ block.asset_id }}">صورة مرفقة: <bdi>{{ block.asset_id }}</bdi> — {{ block.alt|default:"وصف غير متاح" }}</p>{% endif %}{% endfor %}
-{% if record.recording %}<p>توقيت التسجيل: {{ record.recording.start_seconds }} ثانية — <bdi>{{ record.recording.url }}</bdi></p>{% endif %}
+{% if record.recording %}<p data-recording-status="{{ record.recording.status }}" data-recording-end-bound="false">بداية التسجيل المورّدة: {{ record.recording.start_seconds }} ثانية &middot; <bdi>{{ record.recording.url }}</bdi> &middot; <bdi>{{ record.recording.status }}</bdi>.<br>وقت النهاية غير مثبت في السجل.<br>مرجع التوريد: {% if record.recording.source %}<bdi>{{ record.recording.source.source_id }}</bdi> &middot; <bdi>{{ record.recording.source.locator }}</bdi>{% else %}لا يوجد{% endif %}</p>{% endif %}
 <h4>توثيقات مقدمة غير معاينة علميًا</h4>
-{% for citation in record.citations %}<p>{{ citation.source_name }} — {{ citation.source_locator|default:"لا موضع" }} — <bdi>{{ citation.url|default:"لا رابط" }}</bdi></p>{% empty %}<p>لا توثيقات مقدمة</p>{% endfor %}
+{% for citation in record.citations %}<p data-citation-status="{{ citation.status }}">{{ citation.source_name }} — {{ citation.source_locator|default:"لا موضع" }} — <bdi>{{ citation.url|default:"لا رابط" }}</bdi> &middot; <bdi>{{ citation.status }}</bdi><br>مرجع التوريد: {% if citation.source %}<bdi>{{ citation.source.source_id }}</bdi> &middot; <bdi>{{ citation.source.locator }}</bdi>{% else %}لا يوجد{% endif %}</p>{% empty %}<p>لا توثيقات مقدمة</p>{% endfor %}
 {% if record.issues %}<ul>{% for issue in record.issues %}<li><bdi>{{ issue }}</bdi></li>{% endfor %}</ul>{% endif %}
 </article>
 {% endfor %}
