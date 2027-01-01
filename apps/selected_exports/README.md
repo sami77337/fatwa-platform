@@ -309,3 +309,23 @@ The XLSX format migration widens only the existing immutable scope format check;
 The Parquet format migration also widens the immutable scope format field to seven characters and adds only the explicit PARQUET check value; reversing with existing Parquet jobs must fail closed, not truncate or delete them. Existing format names and artifact bytes are unchanged.
 
 The existing recovery fixture now creates JSONL, XLSX and Parquet artifacts against the same independently reviewed source and verifies the exact replay hashes and current authorization for each after restoration. No extra recovery tables or workflow identities are introduced. Local helper verification is not a substitute for the encrypted fresh-process CI drill.
+
+### Native result response boundary
+
+The native inventory and preview retain the exact current export/source policy
+snapshots through the final authenticated staff-session callbacks. Preview
+also retains the admitted immutable job scope, event-chain head and job
+expiry. Native DOWNLOAD retains those same pins and the exact immutable
+artifact identity, attempt, size and digest after the existing byte/hash and
+source checks. A final callback changing these permissions, the job head or
+expiry suppresses the prepared HTML or ZIP response with private denial.
+No new grant, retry or export format is inferred.
+
+The immutable DOWNLOAD event records the server-side authorized preparation
+of the exact requested result; it is not a receiver acknowledgement, proof
+of transfer, or evidence that a browser saved the file. If a later outer
+session check withholds the response, an already-committed event remains in
+the existing audit history. Likewise, a separately committed PREPARE scope is not
+undone by withholding its preview response. A current authorized retry of the same key
+reuses that event and exact bytes; closed jobs still deny. No lease/state
+transition, idempotency capacity, or history retention rule changes.

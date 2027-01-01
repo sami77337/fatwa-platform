@@ -9,7 +9,7 @@ import zipfile
 from xml.etree import ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime, timezone as datetime_timezone
+from datetime import datetime, timedelta, timezone as datetime_timezone
 from hashlib import sha256
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -914,6 +914,160 @@ class ExportTests(ExportFixture, TransactionTestCase):
         self.assertEqual(list(ExportEvent.objects.values()), before)
         self.assertFalse(ExportJob.objects.exists())
         self.assertFalse(ExportArtifact.objects.exists())
+
+
+    def test_outer_staff_session_cannot_release_revoked_export_preview_or_download(self):
+        from apps.staff_sessions import middleware as session_middleware
+        from apps.staff_sessions.authority import ReauthenticationRule, SessionAuthority
+
+        class CurrentSession(SessionAuthority):
+            hook = None
+
+            def projection_epoch(self):
+                return "synthetic-selected-export-result-session-v1"
+
+            def permits(self, **values):
+                if self.hook:
+                    self.hook(values)
+                return (
+                    values["subject_id"] == "editor"
+                    and values["action"] in {"ISSUE", "USE"}
+                    and values["resource"]["subject_id"] == "editor"
+                    and values["resource"]["surface"] == "CASEWORK"
+                )
+
+            def reauthentication(self, **values):
+                return ReauthenticationRule(True, 90)
+
+        self.directory.projection_epoch = lambda: repr((self.directory.provider_id, sorted(self.directory.identities.items())))
+        session = CurrentSession()
+        middleware = [
+            "apps.staff_sessions.middleware.SessionContext",
+            "apps.data_privacy.integration.PrivacyResponses",
+            *FEATURES["MIDDLEWARE"],
+        ]
+        selected = self.transcript_resource()
+        with override_settings(FATWA_SELECTED_EXPORTS_TTL_SECONDS=120):
+            job = self.prepare_export(selected=[selected])
+        ready = self.build(job)
+        artifact = ExportArtifact.objects.get(job_id=job["id"], attempt=ready["attempt"])
+        expected = bytes(artifact.raw)
+        preview_fields = dict(action="exports_preview", case_ref=self.receipt["public_ref"], job_id=job["id"])
+        original_final = session_middleware._check
+        original_now = timezone.now
+        with override_settings(
+            FATWA_STAFF_SESSIONS_ENABLED=True,
+            FATWA_STAFF_SESSION_RUNTIME_EPOCH="synthetic-selected-export-result-session-v1",
+            FATWA_STAFF_SESSION_AUTHORITY=session,
+            MIDDLEWARE=middleware,
+        ):
+            client = self.login()
+            self.assertContains(post(client, "/casework/staff/", preview_fields), selected.sha256)
+            for action in ("PREVIEW", "DOWNLOAD"):
+                for operation in ("EXPORT", "READ_TEXT", "EXPIRY"):
+                    final_stage = fired = False
+                    key = str(uuid.uuid4())
+                    fields = (preview_fields if action == "PREVIEW" else
+                              {**preview_fields, "action": "exports_download", "request_key": key})
+                    events_before = ExportEvent.objects.filter(job_id=job["id"]).count()
+
+                    def final(lease, response):
+                        nonlocal final_stage
+                        # Establish the real completed response before the last
+                        # outer session callback; not a mocked domain response.
+                        self.assertEqual(response.status_code, 200)
+                        if action == "PREVIEW":
+                            self.assertIn(selected.sha256.encode(), response.content)
+                        else:
+                            self.assertEqual(response.content, expected)
+                        final_stage = True
+                        return original_final(lease, response)
+
+                    def revoke(values):
+                        nonlocal fired
+                        if final_stage and not fired and values["action"] == "USE":
+                            fired = True
+                            if operation == "EXPORT":
+                                self.export_authority.denied.add(("EXPORT_SENSITIVE", "TRANSCRIPT"))
+                            elif operation == "READ_TEXT":
+                                self.rights.denied.add(("TRANSCRIPT", "READ_TEXT"))
+
+                    def now():
+                        # Simulate the clock crossing the exact persisted job
+                        # deadline only after the final USE callback executes.
+                        if fired and operation == "EXPIRY":
+                            return job_row.expires_at + timedelta(microseconds=1)
+                        return original_now()
+
+                    job_row = ExportJob.objects.get(pk=job["id"])
+                    with self.subTest(action=action, operation=operation):
+                        session.hook = revoke
+                        try:
+                            with (
+                                patch.object(session_middleware, "_check", side_effect=final),
+                                patch.object(timezone, "now", side_effect=now),
+                            ):
+                                response = post(client, "/casework/staff/", fields)
+                            self.assertTrue(fired, "Actual final USE callback must execute")
+                            self.assertEqual(response.status_code, 404)
+                            self.assertNotContains(response, selected.sha256, status_code=404)
+                            self.assertFalse(response.has_header("Content-Disposition"))
+                            self.assertFalse(response.has_header("X-Export-SHA256"))
+                            self.assertIn("no-store", response["Cache-Control"])
+                        finally:
+                            session.hook = None
+                            self.export_authority.denied.clear()
+                            self.rights.denied.clear()
+                        # Download preparation is already committed before the
+                        # outer middleware. Keep its audit event and exact replay
+                        # instead of pretending delivery or rolling back history.
+                        events_after = ExportEvent.objects.filter(job_id=job["id"]).count()
+                        self.assertEqual(events_after, events_before + (action == "DOWNLOAD"))
+                        restored = post(client, "/casework/staff/", fields)
+                        self.assertEqual(restored.status_code, 200)
+                        if action == "DOWNLOAD":
+                            self.assertEqual(restored.content, expected)
+                            self.assertEqual(restored["X-Export-SHA256"], artifact.sha256)
+                            self.assertEqual(ExportEvent.objects.filter(job_id=job["id"]).count(), events_after)
+                        else:
+                            self.assertContains(restored, selected.sha256)
+            # A real cancellation after response preparation must also win:
+            # the case and policies are unchanged, but the exact job head is not.
+            fields = {**preview_fields, "action": "exports_download",
+                      "request_key": str(uuid.uuid4())}
+            cancelled = False
+            final_stage = False
+            events_before = ExportEvent.objects.filter(job_id=job["id"]).count()
+
+            def final_cancel(lease, response):
+                nonlocal final_stage
+                self.assertEqual(response.content, expected)
+                final_stage = True
+                return original_final(lease, response)
+
+            def cancel(values):
+                nonlocal cancelled
+                if final_stage and not cancelled and values["action"] == "USE":
+                    cancelled = True
+                    current = services.status(**self.common, job_id=job["id"])
+                    services.command(
+                        **self.common, job_id=job["id"], action="CANCEL",
+                        request_key=uuid.uuid4(), expected_revision=current["revision"],
+                    )
+
+            session.hook = cancel
+            try:
+                with patch.object(session_middleware, "_check", side_effect=final_cancel):
+                    response = post(client, "/casework/staff/", fields)
+            finally:
+                session.hook = None
+            self.assertTrue(cancelled)
+            self.assertEqual(response.status_code, 404)
+            self.assertFalse(response.has_header("X-Export-SHA256"))
+            self.assertEqual(ExportEvent.objects.filter(job_id=job["id"]).count(), events_before + 2)
+            self.assertEqual(services.status(**self.common, job_id=job["id"])["state"], "CANCELLED")
+            self.assertEqual(post(client, "/casework/staff/", fields).status_code, 409)
+        self.assertEqual(bytes(ExportArtifact.objects.get(pk=artifact.pk).raw), expected)
 
 
 class ExportControlContextTests(SimpleTestCase):
