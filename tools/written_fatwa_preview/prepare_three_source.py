@@ -5,6 +5,7 @@ transport. No arbitrary Word parsing, external requests, scanner clearance,
 historical authorship, source rights, scientific approval or publication.
 """
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 import io
@@ -17,10 +18,62 @@ from . import scientific_companion, youtube_index
 from .archive_word import ArchiveError, _require
 from .bundle import MAX_ZIP, _members, _read, read_bundle
 from .native_transport import decode_transport
-from .partitioner import verify_partition_transfer
+from .partitioner import PartitionError, verify_partition_transfer
 from .prepare_partition import PreparedPartition, prepare as prepare_partition, _write_private_files
 from .scientific_companion import _json_bytes, _pin
 from .transfer import _read as read_file
+
+
+
+class PreparationFailure(ArchiveError):
+    """Only explicitly approved metadata codes are exposed by the CLI."""
+
+    def __init__(self, phase, code):
+        self.phase, self.code = phase, code
+        super().__init__(code)
+
+
+# Static allowlists, not a verbatim exception message. PartitionError may also
+# contain private record/member identifiers: use only its bounded reason code.
+_JSON_CODES = {"malformed_manifest": "malformed_json", "duplicate_json_key": "duplicate_json_key",
+               "nonfinite_json_number": "invalid_json_number"}
+_SAFE_CODES = {
+    "scientific_merge": {**_JSON_CODES, **{code: code for code in (
+        "scientific_companion_schema", "unknown_or_duplicate_companion_fatwa",
+        "duplicate_companion_reference_id", "companion_reference_limit", "empty_scientific_companion",
+        "companion_source_already_present", "invalid_companion_reference_fields", "invalid_companion_fatwa_fields",
+        "invalid_scientific_companion_fields", "invalid_companion_fatwas_list", "invalid_companion_references_list",
+        "invalid_companion_claimed_status", "invalid_companion_quote", "unsafe_external_link", "duplicate_citation",
+    )}},
+    "youtube_merge": {**_JSON_CODES, **{code: code for code in (
+        "youtube_index_schema", "empty_youtube_index", "duplicate_index_fatwa_id", "invalid_index_timestamp",
+        "invalid_index_video_id", "index_source_already_present", "invalid_youtube_index_fields",
+        "invalid_youtube_index_row_fields", "invalid_youtube_index_rows_list", "unsafe_external_link",
+        "invalid_recording_time", "missing_or_ambiguous_recording_time",
+    )}},
+    "partition": {code: code for code in (
+        "native_member_bytes", "native_asset_pixels", "native_member_count", "native_aggregate_pixels",
+        "native_expanded_bytes", "native_zip_bytes", "native_part_count", "unreferenced_source_does_not_fit",
+    )},
+}
+
+
+@contextmanager
+def _phase(phase, fallback):
+    try:
+        yield
+    except ArchiveError as exc:
+        reason = exc.reason if isinstance(exc, PartitionError) else (exc.args[0] if exc.args else None)
+        code = _SAFE_CODES.get(phase, {}).get(reason, fallback) if type(reason) is str else fallback
+        raise PreparationFailure(phase, code) from None
+    except OSError as exc:
+        if phase == "output":
+            code = "output_exists_or_conflict" if isinstance(exc, FileExistsError) else "output_io_failed"
+        elif phase.startswith("read_"):
+            code = "input_unreadable"
+        else:
+            code = fallback
+        raise PreparationFailure(phase, code) from None
 
 
 @dataclass(frozen=True)
@@ -76,25 +129,36 @@ def prepare(*, parent, expected_parent_sha256, scientific, expected_scientific_s
             index, expected_index_sha256, scientific_name="scientific-references.json", index_name="youtube-index.json"):
     # Pin all independent inputs before doing any composition, even if the last
     # companion fails. The three adapters retain their own strict validation.
-    _pin(parent, expected_parent_sha256, MAX_ZIP)
-    _pin(scientific, expected_scientific_sha256, scientific_companion.MAX_COMPANION_BYTES)
-    _pin(index, expected_index_sha256, youtube_index.MAX_INDEX_BYTES)
-    _require(len({expected_parent_sha256, expected_scientific_sha256, expected_index_sha256}) == 3,
-             "three_source_inputs_not_distinct")
-    first = scientific_companion.merge(parent=parent, expected_parent_sha256=expected_parent_sha256,
-                                       companion=scientific, expected_companion_sha256=expected_scientific_sha256,
-                                       companion_name=scientific_name)
-    _require(_digest(first.raw) == first.receipt["merged_sha256"], "three_source_scientific_pin_changed")
-    second = youtube_index.merge(parent=first.raw, expected_parent_sha256=first.receipt["merged_sha256"],
-                                 index=index, expected_index_sha256=expected_index_sha256, index_name=index_name)
-    _require(_digest(second.raw) == second.receipt["merged_sha256"], "three_source_index_pin_changed")
-    preview = _assert_preserved(parent, first.raw, second.raw, scientific, index)
-    prepared = prepare_partition(parent=second.raw, expected_parent_sha256=second.receipt["merged_sha256"])
-    replay = verify_partition_transfer(parent=second.raw, expected_parent_sha256=second.receipt["merged_sha256"],
-                                       parts=prepared.partition.parts, lineage=prepared.partition.lineage)
-    _require(all(prepared.report.get(k) == v for k, v in replay.items()), "three_source_transfer_changed")
-    if prepared.carrier is not None:
-        _require(decode_transport(prepared.carrier) == prepared.partition, "three_source_carrier_changed")
+    with _phase("parent_pin", "input_pin_or_size_mismatch"):
+        _pin(parent, expected_parent_sha256, MAX_ZIP)
+    with _phase("scientific_pin", "input_pin_or_size_mismatch"):
+        _pin(scientific, expected_scientific_sha256, scientific_companion.MAX_COMPANION_BYTES)
+    with _phase("index_pin", "input_pin_or_size_mismatch"):
+        _pin(index, expected_index_sha256, youtube_index.MAX_INDEX_BYTES)
+    with _phase("distinct_inputs", "duplicate_input_hash"):
+        _require(len({expected_parent_sha256, expected_scientific_sha256, expected_index_sha256}) == 3,
+                 "three_source_inputs_not_distinct")
+    with _phase("parent_validation", "invalid_normalized_parent"):
+        read_bundle(parent)
+    with _phase("scientific_merge", "invalid_scientific_companion"):
+        first = scientific_companion.merge(parent=parent, expected_parent_sha256=expected_parent_sha256,
+                                           companion=scientific, expected_companion_sha256=expected_scientific_sha256,
+                                           companion_name=scientific_name)
+        _require(_digest(first.raw) == first.receipt["merged_sha256"], "three_source_scientific_pin_changed")
+    with _phase("youtube_merge", "invalid_youtube_index"):
+        second = youtube_index.merge(parent=first.raw, expected_parent_sha256=first.receipt["merged_sha256"],
+                                     index=index, expected_index_sha256=expected_index_sha256, index_name=index_name)
+        _require(_digest(second.raw) == second.receipt["merged_sha256"], "three_source_index_pin_changed")
+    with _phase("preservation", "original_content_or_lineage_changed"):
+        preview = _assert_preserved(parent, first.raw, second.raw, scientific, index)
+    with _phase("partition", "partition_rejected"):
+        prepared = prepare_partition(parent=second.raw, expected_parent_sha256=second.receipt["merged_sha256"])
+    with _phase("transfer_verification", "lineage_or_carrier_verification_failed"):
+        replay = verify_partition_transfer(parent=second.raw, expected_parent_sha256=second.receipt["merged_sha256"],
+                                           parts=prepared.partition.parts, lineage=prepared.partition.lineage)
+        _require(all(prepared.report.get(k) == v for k, v in replay.items()), "three_source_transfer_changed")
+        if prepared.carrier is not None:
+            _require(decode_transport(prepared.carrier) == prepared.partition, "three_source_carrier_changed")
     # Save the intermediate receipt/hash, not another duplicate archive of the
     # original sources. The exact first stage remains deterministically replayable
     # from the independent original ZIP and scientific JSON.
@@ -146,15 +210,27 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        result = prepare(parent=read_file(args.parent, MAX_ZIP), expected_parent_sha256=args.parent_sha256,
-                         scientific=read_file(args.scientific, scientific_companion.MAX_COMPANION_BYTES),
-                         expected_scientific_sha256=args.scientific_sha256,
-                         index=read_file(args.index, youtube_index.MAX_INDEX_BYTES),
-                         expected_index_sha256=args.index_sha256, scientific_name=args.scientific.name,
-                         index_name=args.index.name)
-        write_prepared(args.output_dir, result)
-    except (ArchiveError, OSError):
-        print(json.dumps({"status": "REJECTED", "reason": "three_source_preparation_failed"}))
+        with _phase("read_parent", "input_size_out_of_bounds"):
+            parent = read_file(args.parent, MAX_ZIP)
+        with _phase("read_scientific", "input_size_out_of_bounds"):
+            scientific = read_file(args.scientific, scientific_companion.MAX_COMPANION_BYTES)
+        with _phase("read_index", "input_size_out_of_bounds"):
+            index = read_file(args.index, youtube_index.MAX_INDEX_BYTES)
+        result = prepare(parent=parent, expected_parent_sha256=args.parent_sha256,
+                         scientific=scientific, expected_scientific_sha256=args.scientific_sha256,
+                         index=index, expected_index_sha256=args.index_sha256,
+                         scientific_name=args.scientific.name, index_name=args.index.name)
+        with _phase("output", "output_io_failed"):
+            write_prepared(args.output_dir, result)
+    except PreparationFailure as exc:
+        print(json.dumps({"status": "REJECTED", "reason": "three_source_preparation_failed",
+                          "failure_phase": exc.phase, "failure_code": exc.code}))
+        return 2
+    except Exception:
+        # Unexpected programming/OS failures also fail closed without dumping
+        # a user input, private filesystem path, exception value, or traceback.
+        print(json.dumps({"status": "REJECTED", "reason": "three_source_preparation_failed",
+                          "failure_phase": "unexpected", "failure_code": "unexpected_preparation_error"}))
         return 2
     print(json.dumps(result.receipt, indent=2))
     return 0 if result.prepared.carrier is not None else 3

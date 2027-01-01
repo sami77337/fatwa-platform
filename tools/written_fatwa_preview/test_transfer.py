@@ -730,3 +730,80 @@ class ThreeSourcePreparationTests(unittest.TestCase):
             rejected=subprocess.run(command(bad_path,hashlib.sha256(bad_parent).hexdigest(),invalid),capture_output=True,text=True)
             self.assertEqual(rejected.returncode,2)
             self.assertFalse(invalid.exists())
+
+
+class ThreeSourceDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        self.composite = ThreeSourcePreparationTests()
+        self.composite.setUp()
+
+    def test_cli_failure_metadata_distinguishes_inputs_contract_bounds_and_existing_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            parent, scientific, index = (root/"private-parent.zip",root/"private-science.json",root/"private-index.json")
+            output=root/"private-output"
+            def run(p, s, i, *, changed=None):
+                parent.write_bytes(p); scientific.write_bytes(s); index.write_bytes(i)
+                pins=[hashlib.sha256(raw).hexdigest() for raw in (p,s,i)]
+                if changed is not None: pins[changed]="0"*64
+                cmd=[sys.executable,"-m","tools.written_fatwa_preview.prepare_three_source",
+                     "--parent",str(parent),"--parent-sha256",pins[0],"--scientific",str(scientific),
+                     "--scientific-sha256",pins[1],"--index",str(index),"--index-sha256",pins[2],"--output-dir",str(output)]
+                return subprocess.run(cmd,capture_output=True,text=True)
+            original=(self.composite.parent,self.composite.scientific,self.composite.index)
+            def check(result, phase, reason, *, existing=False):
+                self.assertEqual(result.returncode,2,result.stderr)
+                self.assertEqual(json.loads(result.stdout),{"status":"REJECTED","reason":"three_source_preparation_failed",
+                                                           "failure_phase":phase,"failure_code":reason})
+                self.assertNotIn("private-",result.stdout+result.stderr)
+                self.assertNotIn("PRIVATE_MISSING_ID",result.stdout+result.stderr)
+                self.assertNotIn("PRIVATE_PAYLOAD",result.stdout+result.stderr)
+                self.assertEqual(output.exists(),existing)
+            for idx,phase in enumerate(("parent_pin","scientific_pin","index_pin")):
+                with self.subTest(phase=phase):check(run(*original,changed=idx),phase,"input_pin_or_size_mismatch")
+            check(run(b"PRIVATE_PAYLOAD",original[1],original[2]),"parent_validation","invalid_normalized_parent")
+            unknown=json.loads(original[1]); unknown["fatwas"][0]["fatwa_id"]="PRIVATE_MISSING_ID"
+            check(run(original[0],json.dumps(unknown).encode(),original[2]),"scientific_merge","unknown_or_duplicate_companion_fatwa")
+            check(run(original[0],original[1],b'{"PRIVATE_PAYLOAD":'),"youtube_merge","malformed_json")
+            manifest,files=fixture();files["sources/W.txt"]=b"x"*200000
+            manifest["fatwas"][0]["recording"]["source"]={"source_id":"W","locator":"Word paragraph 1"}
+            check(run(package(manifest,files),original[1],original[2]),"partition","native_member_bytes")
+            output.mkdir(); (output/"sentinel").write_bytes(b"unchanged")
+            check(run(*original),"output","output_exists_or_conflict",existing=True)
+            self.assertEqual((output/"sentinel").read_bytes(),b"unchanged")
+
+    def test_unreadable_input_and_output_failure_never_echo_private_exception(self):
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from . import prepare_three_source as bridge
+        from . import prepare_partition as output_writer
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);parent=root/"parent.zip";scientific=root/"scientific.json";index=root/"private-MISSING.json";destination=root/"prepared"
+            parent.write_bytes(self.composite.parent);scientific.write_bytes(self.composite.scientific)
+            args=["--parent",str(parent),"--parent-sha256",hashlib.sha256(self.composite.parent).hexdigest(),
+                  "--scientific",str(scientific),"--scientific-sha256",hashlib.sha256(self.composite.scientific).hexdigest(),
+                  "--index",str(index),"--index-sha256",hashlib.sha256(self.composite.index).hexdigest(),"--output-dir",str(destination)]
+            out=io.StringIO()
+            with redirect_stdout(out):self.assertEqual(bridge.main(args),2)
+            self.assertEqual(json.loads(out.getvalue())["failure_phase"],"read_index")
+            self.assertEqual(json.loads(out.getvalue())["failure_code"],"input_unreadable")
+            self.assertNotIn("private-MISSING",out.getvalue());self.assertFalse(destination.exists())
+            index.write_bytes(self.composite.index)
+            original_link=output_writer.os.link
+            def fail_receipt(src,dest):
+                if Path(dest).name=="receipt.json":raise OSError("PRIVATE_EXCEPTION /tmp/secrets")
+                return original_link(src,dest)
+            out=io.StringIO()
+            with patch.object(output_writer.os,"link",side_effect=fail_receipt),redirect_stdout(out):
+                self.assertEqual(bridge.main(args),2)
+            self.assertEqual(json.loads(out.getvalue())["failure_phase"],"output")
+            self.assertEqual(json.loads(out.getvalue())["failure_code"],"output_io_failed")
+            self.assertNotIn("PRIVATE_EXCEPTION",out.getvalue());self.assertNotIn("/tmp/secrets",out.getvalue())
+            self.assertFalse(destination.exists())
+            out=io.StringIO()
+            with patch.object(bridge.youtube_index,"merge",side_effect=RuntimeError("PRIVATE_UNEXPECTED_DATA")),redirect_stdout(out):
+                self.assertEqual(bridge.main(args),2)
+            self.assertEqual(json.loads(out.getvalue())["failure_phase"],"unexpected")
+            self.assertEqual(json.loads(out.getvalue())["failure_code"],"unexpected_preparation_error")
+            self.assertNotIn("PRIVATE_UNEXPECTED_DATA",out.getvalue())
+            self.assertFalse(destination.exists())

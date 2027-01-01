@@ -16,6 +16,7 @@ from pathlib import Path
 LABELS = [
     "tests.wave7_foundation.test_runner_lifecycle",
     "tests.casework.test_functional_continuation_receipt",
+    "tests.casework.test_pilot_receipt_pair",
     "tests.casework.test_editor_profile_compatibility",
     "tests.casework.test_session_deadline",
     "tests.casework.test_campaign.CampaignProfileTests",
