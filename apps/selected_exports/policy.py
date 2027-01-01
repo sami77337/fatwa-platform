@@ -5,6 +5,7 @@ from contextlib import contextmanager
 
 from django.apps import apps
 from django.conf import settings
+from django.utils import timezone
 
 from apps.case_citations.services import _projection_expiry_guard
 from apps.casework import services as cases
@@ -177,7 +178,8 @@ def _identity(actor):
 @mutation_context
 @contextmanager
 def boundary(
-    *, case_id, subject_id, provider, kinds=(), action="VIEW", synthetic_fixtures_only=False
+    *, case_id, subject_id, provider, kinds=(), action="VIEW", synthetic_fixtures_only=False,
+    retain_response=False
 ):
     enabled()
     kinds = frozenset(kinds)
@@ -185,7 +187,7 @@ def boundary(
     with (
         synthetic_queue_atomic(),
         cases._staff_case(case_id, subject_id, provider, synthetic_fixtures_only) as (case, actor),
-        _projection_expiry_guard(),
+        _projection_expiry_guard() as deadlines,
     ):
         initial = _snapshot(case, kinds)
         permit(case, actor, provider, action)
@@ -200,5 +202,21 @@ def boundary(
             raise cases.CaseConflict("export_identity_changed")
         # No permission callback runs after this snapshot. Epoch getters are an
         # explicit atomic, side-effect-free integration contract.
-        if _snapshot(case, kinds) != initial:
-            raise cases.CaseConflict("export_policy_or_source_changed")
+        def final_pins():
+            if _snapshot(case, kinds) != initial:
+                raise cases.CaseConflict("export_policy_or_source_changed")
+            # The source ledger may have finite grants independent of epoch
+            # changes. Preserve the exact deadlines already consumed here.
+            now = timezone.now()
+            if actor.valid_until <= now or any(deadline <= now for deadline in (deadlines or ())):
+                raise cases.CaseConflict("export_policy_or_source_changed")
+
+        final_pins()
+        if retain_response:
+            # In native read-only inventory, the outer staff-session middleware
+            # invokes its final authority callbacks after the renderer and this
+            # domain scope finish. Keep the same snapshots, not a fresh grant.
+            from apps.staff_sessions.integration import retain_final_guard
+
+            retain_final_guard(final_pins, failure=cases.CaseConflict,
+                               code="export_inventory_response_unavailable")

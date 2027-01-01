@@ -817,6 +817,105 @@ class ExportTests(ExportFixture, TransactionTestCase):
         self.assertNotIn(self.heading.title_original.encode(), response.content)
 
 
+    def test_outer_staff_session_cannot_return_revoked_selected_export_inventory(self):
+        from apps.staff_sessions import middleware as session_middleware
+        from apps.staff_sessions.authority import ReauthenticationRule, SessionAuthority
+
+        from . import views
+
+        class CurrentSession(SessionAuthority):
+            hook = None
+
+            def projection_epoch(self):
+                return "synthetic-selected-export-session-v1"
+
+            def permits(self, **values):
+                if self.hook:
+                    self.hook(values)
+                return (
+                    values["subject_id"] == "editor"
+                    and values["action"] in {"ISSUE", "USE"}
+                    and values["resource"]["subject_id"] == "editor"
+                    and values["resource"]["surface"] == "CASEWORK"
+                )
+
+            def reauthentication(self, **values):
+                return ReauthenticationRule(True, 90)
+
+        # This legacy fixture directory has no production identity epoch.
+        self.directory.projection_epoch = lambda: repr((self.directory.provider_id, sorted(self.directory.identities.items())))
+        session = CurrentSession()
+        middleware = [
+            "apps.staff_sessions.middleware.SessionContext",
+            "apps.data_privacy.integration.PrivacyResponses",
+            *FEATURES["MIDDLEWARE"],
+        ]
+        original_render, original_final = views.render, session_middleware._check
+        fields = dict(action="exports_search", case_ref=self.receipt["public_ref"],
+                      kind="REFERENCE", query=self.heading.title_original, edition_id=str(self.catalog_id))
+        before = list(ExportEvent.objects.values())
+        with override_settings(
+            FATWA_STAFF_SESSIONS_ENABLED=True,
+            FATWA_STAFF_SESSION_RUNTIME_EPOCH="synthetic-selected-export-session-v1",
+            FATWA_STAFF_SESSION_AUTHORITY=session,
+            MIDDLEWARE=middleware,
+        ):
+            client = self.login()
+            # Same exact query and current authority must work before revocation.
+            self.assertContains(post(client, "/casework/staff/", fields), self.heading.title_original)
+            for operation in ("EXPORT", "READ_METADATA", "FEATURE", "AUTHORITY"):
+                armed = final_stage = fired = False
+
+                def compose(*args, **kwargs):
+                    nonlocal armed
+                    result = original_render(*args, **kwargs)
+                    armed = True
+                    return result
+
+                def final(*args, **kwargs):
+                    nonlocal final_stage
+                    final_stage = True
+                    return original_final(*args, **kwargs)
+
+                def revoke(values):
+                    nonlocal fired
+                    if armed and final_stage and not fired and values["action"] == "USE":
+                        fired = True
+                        if operation == "EXPORT":
+                            self.export_authority.denied.add(("EXPORT_RECORD", "REFERENCE"))
+                        elif operation == "READ_METADATA":
+                            self.rights.denied.add(("REFERENCE", "READ_METADATA"))
+                        elif operation == "FEATURE":
+                            settings.FATWA_SELECTED_EXPORTS_ENABLED = False
+                        else:
+                            replacement = FixtureExportAuthority(self.receipt["public_ref"])
+                            self.assertEqual(replacement.projection_epoch(), self.export_authority.projection_epoch())
+                            settings.FATWA_SELECTED_EXPORTS_AUTHORITY = replacement
+
+                with self.subTest(operation=operation):
+                    session.hook = revoke
+                    try:
+                        with (
+                            patch.object(views, "render", side_effect=compose),
+                            patch.object(session_middleware, "_check", side_effect=final),
+                        ):
+                            response = post(client, "/casework/staff/", fields)
+                        self.assertTrue(fired, "Actual final USE callback must execute after rendering")
+                        self.assertEqual(response.status_code, 404)
+                        self.assertNotContains(response, self.heading.title_original, status_code=404)
+                        self.assertIn("no-store", response["Cache-Control"])
+                    finally:
+                        session.hook = None
+                        self.export_authority.denied.clear()
+                        self.rights.denied.clear()
+                        settings.FATWA_SELECTED_EXPORTS_ENABLED = True
+                        settings.FATWA_SELECTED_EXPORTS_AUTHORITY = self.export_authority
+            self.assertContains(post(client, "/casework/staff/", fields), self.heading.title_original)
+        self.assertEqual(list(ExportEvent.objects.values()), before)
+        self.assertFalse(ExportJob.objects.exists())
+        self.assertFalse(ExportArtifact.objects.exists())
+
+
 class ExportControlContextTests(SimpleTestCase):
     def test_selected_and_history_controls_keep_distinct_context_and_original_forms(self):
         first = {

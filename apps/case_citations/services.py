@@ -56,8 +56,8 @@ def _projection_expiry_guard():
     else:
         from apps.source_rights import services as rights
 
-        with rights.projection_expiry_guard():
-            yield
+        with rights.projection_expiry_guard() as deadlines:
+            yield deadlines
 
 
 def _permits_source(case, source, usage):

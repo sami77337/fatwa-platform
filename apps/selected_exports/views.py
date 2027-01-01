@@ -71,10 +71,11 @@ def _page(
     job_id=None,
     preview=False,
     message="",
+    retain_inventory=False,
 ):
     kinds = resources.MEDIA if kind == "MEDIA" else {kind}
     with ExitStack() as stack:
-        stack.enter_context(policy.boundary(**common, kinds=kinds))
+        stack.enter_context(policy.boundary(**common, kinds=kinds, retain_response=retain_inventory))
         if job_id and preview:
             stack.enter_context(
                 services.job_boundary(job_id=job_id, action="PREPARE", source_policy=True, **common)
@@ -170,6 +171,7 @@ def workspace(request):
             return _page(
                 request,
                 common,
+                retain_inventory=True,
                 kind=fields["kind"],
                 query=fields["query"],
                 edition_id=_integer(fields["edition_id"]) if fields["edition_id"] else None,
@@ -234,7 +236,7 @@ def workspace(request):
                 response["X-Export-SHA256"] = result["sha256"]
                 response["X-Export-Result"] = "partial" if result["partial"] else "complete"
                 return response
-        return _page(request, common)
+        return _page(request, common, retain_inventory=True)
     except cases.CaseConflict:
         return denied("export_action_not_accepted", 409)
     except (
