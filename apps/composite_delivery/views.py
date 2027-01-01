@@ -106,12 +106,19 @@ def desk(request):
         )
         receipt = (
             control.receipt_boundary(
-                **common, response_json=values["response_json"],
+                **common,
+                response_json=values["response_json"],
                 selection_mode=values.get("selection_mode"),
             )
-            if action == "composite_receipt" else nullcontext()
+            if action == "composite_receipt"
+            else nullcontext()
         )
-        with receipt, boundary:
+        report_boundary = (
+            control.open_report_boundary(**common, selection_mode=values.get("selection_mode"))
+            if action == "composite_open"
+            else nullcontext()
+        )
+        with report_boundary as opened_report, receipt, boundary:
             notice = ""
             proposal = None
             if action == "composite_choice" and values["confirm"] != "yes":
@@ -146,7 +153,9 @@ def desk(request):
                     notice = result
             return _page(
                 request,
-                desk=control.read_delivery_desk(
+                desk=opened_report
+                if action == "composite_open"
+                else control.read_delivery_desk(
                     **common, selection_mode=values.get("selection_mode")
                 ),
                 notice=notice,
