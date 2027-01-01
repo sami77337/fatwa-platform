@@ -373,6 +373,55 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertEqual(self.counts(), before)
 
     @override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True)
+    def test_native_mfa_scientific_companion_exact_bytes_review_only(self):
+        import json
+        import zipfile
+        from tools.written_fatwa_preview.scientific_companion import merge
+        from tools.written_fatwa_preview.bundle import read_bundle
+
+        self.enable_store()
+        parent = package(self.m, self.files)
+        source_record = self.m["fatwas"][0]
+        raw_companion = json.dumps({"schema": "written-fatwa-scientific-companion.v1", "fatwas": [
+            {"fatwa_id": source_record["id"], "references": [
+                {"id": "C-1", "quote": source_record["answer"][0]["text"],
+                 "source_name": "Neutral source", "source_locator": "page 1",
+                 "url": "https://example.org/reference", "source_excerpt": "Neutral supplied excerpt",
+                 "verification_status": "verified"},
+                {"id": "C-2", "quote": "UNMATCHABLE_REFERENCE_TEST", "source_name": "Neutral source",
+                 "source_locator": None, "url": None, "source_excerpt": None,
+                 "verification_status": "unverified"}]}]}, ensure_ascii=False).encode()
+        merged = merge(parent=parent, expected_parent_sha256=sha256(parent).hexdigest(), companion=raw_companion,
+                       expected_companion_sha256=sha256(raw_companion).hexdigest())
+        self.assertEqual(merged.receipt["merged_anchored_count"], 1)
+        self.assertEqual(merged.receipt["unresolved_count"], 1)
+        prepared = prepare(parent=merged.raw, expected_parent_sha256=merged.receipt["merged_sha256"])
+        self.assertIsNotNone(prepared.carrier)
+        client, page = self.login()
+        before = self.counts()
+        response = self.partition_post(client, page, prepared.carrier)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertContains(response, 'data-partition-status="REVIEW_REQUIRED"')
+        self.assertContains(response, 'data-parent-verified="false"')
+        self.assertNotContains(response, "Neutral supplied excerpt")
+        self.assertEqual(ArchiveRecord.objects.count(), len(self.m["fatwas"]))
+        self.assertEqual(self.counts(), before)
+        stored_parts = [bytes(ArchiveBatch.objects.get(producer_batch_id=line["batch_id"]).raw)
+                        for line in prepared.partition.lineage["parts"]]
+        self.assertEqual(tuple(stored_parts), prepared.partition.parts)
+        all_records = []
+        for raw in stored_parts:
+            preview = read_bundle(raw)
+            exact_source = next(s for s in preview["sources"] if s["sha256"] == sha256(raw_companion).hexdigest())
+            with zipfile.ZipFile(BytesIO(raw)) as z:
+                self.assertEqual(z.read(exact_source["path"]), raw_companion)
+            all_records.extend(preview["records"])
+        actual = next(r for r in all_records if r["id"] == source_record["id"])
+        self.assertEqual(actual["citations"][-1]["id"], "C-1")
+        self.assertEqual(actual["citations"][-1]["status"], "SUPPLIED_UNVERIFIED")
+        self.assertNotIn("C-2", [c["id"] for c in actual["citations"]])
+
+    @override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True)
     def test_native_partition_exact_single_carrier_denials_without_scans_or_writes(self):
         self.enable_store()
         split, raw = self.partition_carrier()
