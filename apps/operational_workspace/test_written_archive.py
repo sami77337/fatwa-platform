@@ -422,6 +422,58 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         self.assertNotIn("C-2", [c["id"] for c in actual["citations"]])
 
     @override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True)
+    def test_native_mfa_youtube_index_exact_companion_review_only(self):
+        import json
+        import zipfile
+        from tools.written_fatwa_preview.youtube_index import merge
+        from tools.written_fatwa_preview.bundle import read_bundle
+
+        self.enable_store()
+        self.m["fatwas"][0]["recording"]["source"] = {"source_id": "W", "locator": "original Word paragraph"}
+        parent = package(self.m, self.files)
+        original_recording = read_bundle(parent)["records"][0]["recording"]
+        supplied = json.dumps({"schema": "written-fatwa-youtube-index.v1", "recordings": [
+            {"fatwa_id": self.m["fatwas"][0]["id"], "video_id": original_recording["video_id"],
+             "start_seconds": original_recording["start_seconds"],
+             "end_seconds": original_recording["start_seconds"] + 20,
+             "url": original_recording["url"]}]}, ensure_ascii=False).encode()
+        merged = merge(parent=parent, expected_parent_sha256=sha256(parent).hexdigest(), index=supplied,
+                       expected_index_sha256=sha256(supplied).hexdigest())
+        self.assertEqual(merged.receipt["matched_count"], 1)
+        self.assertFalse(merged.receipt["native_end_time_bound"])
+        prepared = prepare(parent=merged.raw, expected_parent_sha256=merged.receipt["merged_sha256"])
+        self.assertIsNotNone(prepared.carrier)
+        client, page = self.login()
+        before = self.counts()
+        response = self.partition_post(client, page, prepared.carrier)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertContains(response, 'data-partition-status="REVIEW_REQUIRED"')
+        self.assertContains(response, 'data-parent-verified="false"')
+        self.assertNotContains(response, original_recording["url"])
+        self.assertEqual(ArchiveRecord.objects.count(), len(self.m["fatwas"]))
+        self.assertEqual(self.counts(), before)
+        stored = [bytes(ArchiveBatch.objects.get(producer_batch_id=line["batch_id"]).raw)
+                  for line in prepared.partition.lineage["parts"]]
+        self.assertEqual(tuple(stored), prepared.partition.parts)
+        found = None
+        for raw in stored:
+            preview = read_bundle(raw)
+            for row in preview["records"]:
+                if row["id"] == self.m["fatwas"][0]["id"]:
+                    actual_source = next(source for source in preview["sources"]
+                                         if source["id"] == row["recording"]["source"]["source_id"])
+                    with zipfile.ZipFile(BytesIO(raw)) as z:
+                        self.assertEqual(z.read(actual_source["path"]), supplied)
+                    self.assertEqual(actual_source["kind"], "YOUTUBE_INDEX")
+                    found = row["recording"]
+        self.assertIsNotNone(found)
+        self.assertEqual(found["url"], original_recording["url"])
+        self.assertEqual(found["start_seconds"], original_recording["start_seconds"])
+        self.assertEqual(found["source"]["locator"], "/recordings/0")
+        self.assertEqual(found["status"], "SUPPLIED_UNVERIFIED")
+        self.assertNotIn("end_seconds", found)
+
+    @override_settings(FATWA_WRITTEN_ARCHIVE_BULK_ENABLED=True)
     def test_native_partition_exact_single_carrier_denials_without_scans_or_writes(self):
         self.enable_store()
         split, raw = self.partition_carrier()

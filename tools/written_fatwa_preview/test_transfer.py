@@ -454,3 +454,128 @@ class ScientificCompanionTests(unittest.TestCase):
             repeated = subprocess.run(command+[pin],capture_output=True,text=True)
             self.assertEqual(repeated.returncode, 2)
             self.assertEqual(before,{p.name:p.read_bytes() for p in out.iterdir()})
+
+
+class YouTubeIndexCompanionTests(unittest.TestCase):
+    def setUp(self):
+        from .scientific_companion import merge
+        manifest, self.files = fixture()
+        manifest["fatwas"][0]["recording"]["source"] = {"source_id": "W", "locator": "original Word paragraph 1"}
+        raw = package(manifest, self.files)
+        companion = json.dumps({"schema": "written-fatwa-scientific-companion.v1", "fatwas": [
+            {"fatwa_id": "000001", "references": [{"id": "C-original", "quote": None,
+                "source_name": "Neutral companion", "source_locator": "p. 1", "url": None,
+                "source_excerpt": None, "verification_status": "unverified"}]}]}).encode()
+        self.parent = merge(parent=raw, expected_parent_sha256=hashlib.sha256(raw).hexdigest(),
+                            companion=companion, expected_companion_sha256=hashlib.sha256(companion).hexdigest()).raw
+        self.pin = hashlib.sha256(self.parent).hexdigest()
+
+    def row(self, fatwa_id="000001", **changes):
+        return {"fatwa_id": fatwa_id, "video_id": "abcdefghijk", "start_seconds": 12,
+                "end_seconds": 27, "url": "https://youtu.be/abcdefghijk?t=12", **changes}
+
+    def index(self, rows=None):
+        return {"schema": "written-fatwa-youtube-index.v1", "recordings": rows if rows is not None else [self.row()]}
+
+    def merge(self, rows=None, **changes):
+        from .youtube_index import merge
+        raw = json.dumps(self.index(rows), ensure_ascii=False, indent=2).encode()
+        return merge(**{"parent": self.parent, "expected_parent_sha256": self.pin,
+                        "index": raw, "expected_index_sha256": hashlib.sha256(raw).hexdigest(), **changes})
+
+    def test_exact_identity_and_start_links_index_preserves_original_url_end_and_scientific_sources(self):
+        from .prepare_partition import prepare
+        from .native_transport import decode_transport
+        from .partitioner import verify_partition_transfer
+        supplied = [self.row(), self.row("000002"), self.row("1")]
+        raw = json.dumps(self.index(supplied), ensure_ascii=False, indent=2).encode()
+        result = self.merge(supplied)
+        before, after = read_bundle(self.parent), read_bundle(result.raw)
+        self.assertEqual(after["sources"][:-1], before["sources"])
+        self.assertEqual(after["assets"], before["assets"])
+        index_source = after["sources"][-1]
+        self.assertEqual(index_source["kind"], "YOUTUBE_INDEX")
+        self.assertEqual(index_source["sha256"], hashlib.sha256(raw).hexdigest())
+        for old, new in zip(before["records"], after["records"], strict=True):
+            for key in ("id", "title", "category", "source", "question", "answer", "citations"):
+                self.assertEqual(old[key], new[key])
+        old = before["records"][0]["recording"]; current = after["records"][0]["recording"]
+        self.assertEqual(current["url"], old["url"])
+        self.assertEqual(current["video_id"], old["video_id"])
+        self.assertEqual(current["start_seconds"], 12)
+        self.assertEqual(current["source"], {"source_id": index_source["id"], "locator": "/recordings/0"})
+        self.assertNotIn("end_seconds", current)
+        self.assertEqual(current["status"], "SUPPLIED_UNVERIFIED")
+        self.assertEqual(result.matches[0]["previous_recording_source"], old["source"])
+        self.assertEqual(result.matches[0]["end_seconds"], 27)
+        self.assertIsNone(after["records"][1]["recording"])
+        self.assertEqual([(r["fatwa_id"],r["reason"]) for r in result.review],
+                         [("000002","MISSING_ORIGINAL_RECORDING"),("1","UNKNOWN_FATWA_ID")])
+        self.assertEqual(result.receipt["matched_count"],1)
+        self.assertEqual(result.receipt["unresolved_count"],2)
+        self.assertFalse(result.receipt["native_end_time_bound"])
+        self.assertFalse(result.receipt["source_rights_verified"])
+        self.assertFalse(result.receipt["scientific_approval"])
+        with zipfile.ZipFile(io.BytesIO(result.raw)) as archive, zipfile.ZipFile(io.BytesIO(self.parent)) as original:
+            self.assertEqual(archive.read(index_source["path"]), raw)
+            for name in original.namelist():
+                if name != "manifest.json": self.assertEqual(archive.read(name), original.read(name))
+        prepared = prepare(parent=result.raw, expected_parent_sha256=result.receipt["merged_sha256"])
+        self.assertIsNotNone(prepared.carrier)
+        decoded = decode_transport(prepared.carrier)
+        self.assertTrue(verify_partition_transfer(parent=result.raw, expected_parent_sha256=result.receipt["merged_sha256"],
+                        parts=decoded.parts, lineage=decoded.lineage)["parent_bytes_verified"])
+
+    def test_review_only_for_conflicts_and_missing_rows_and_preserve_original_recording(self):
+        cases = [(self.row(start_seconds=13),"INDEX_URL_ID_OR_START_MISMATCH"),
+                 (self.row(url="https://youtu.be/abcdefghijk?t=12&end=99"),"AMBIGUOUS_INDEX_URL_TIME"),
+                 (self.row(url="https://youtu.be/abcdefghijk?t=12&time_continue=99"),"AMBIGUOUS_INDEX_URL_TIME"),
+                 (self.row(start_seconds=13,url="https://youtu.be/abcdefghijk?t=13"),"ORIGINAL_VIDEO_OR_START_MISMATCH"),
+                 (self.row(video_id="abcdefghijK",url="https://youtu.be/abcdefghijK?t=12"),"ORIGINAL_VIDEO_OR_START_MISMATCH"),
+                 (self.row(end_seconds=None),"MISSING_END_TIME"), (self.row(end_seconds=12),"INVALID_TIME_RANGE")]
+        before = read_bundle(self.parent)
+        for row, reason in cases:
+            with self.subTest(reason=reason,row=row):
+                result = self.merge([row])
+                self.assertEqual(result.receipt["matched_count"],0)
+                self.assertEqual([(r["fatwa_id"],r["reason"]) for r in result.review],
+                                 [("000001",reason),("000002","MISSING_INDEX_ROW")])
+                self.assertEqual(read_bundle(result.raw)["records"], before["records"])
+        result = self.merge([self.row()])
+        # Existing exact independent-index pin is never replaced by another index.
+        raw = json.dumps(self.index([self.row(end_seconds=28)])).encode()
+        from .youtube_index import merge
+        second = merge(parent=result.raw,expected_parent_sha256=result.receipt["merged_sha256"],index=raw,
+                       expected_index_sha256=hashlib.sha256(raw).hexdigest())
+        self.assertEqual(second.review[0]["reason"], "EXISTING_INDEX_PINNED")
+        self.assertEqual(read_bundle(second.raw)["records"],read_bundle(result.raw)["records"])
+
+    def test_duplicate_bad_ids_types_and_wrong_hash_reject(self):
+        for rows in ([self.row(),self.row()], [self.row(fatwa_id=1)],
+                     [self.row(start_seconds=True)], [self.row(url="http://example.org")],
+                     [self.row(extra="unexpected")]):
+            with self.subTest(rows=rows), self.assertRaises(ArchiveError): self.merge(rows)
+        for options in ({"expected_parent_sha256":"0"*64},{"expected_index_sha256":"0"*64}):
+            with self.assertRaises(ArchiveError): self.merge(**options)
+
+    def test_cli_exclusive_and_metadata_only(self):
+        raw = json.dumps(self.index([self.row(),self.row("000002")])).encode()
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary); parent=root/"parent.zip"; index=root/"index.json"; output=root/"merged"
+            parent.write_bytes(self.parent); index.write_bytes(raw)
+            command=[sys.executable,"-m","tools.written_fatwa_preview.youtube_index","--parent",str(parent),
+                     "--parent-sha256",self.pin,"--index",str(index),"--output-dir",str(output),"--index-sha256"]
+            bad=subprocess.run(command+["0"*64],capture_output=True,text=True)
+            self.assertEqual(bad.returncode,2); self.assertFalse(output.exists())
+            good=subprocess.run(command+[hashlib.sha256(raw).hexdigest()],capture_output=True,text=True)
+            self.assertEqual(good.returncode,0,good.stderr)
+            receipt=json.loads(good.stdout)
+            self.assertEqual(receipt,json.loads((output/"receipt.json").read_bytes()))
+            self.assertEqual(receipt["merged_sha256"],hashlib.sha256((output/"merged.zip").read_bytes()).hexdigest())
+            self.assertEqual(receipt["matches_sha256"],hashlib.sha256((output/"matches.json").read_bytes()).hexdigest())
+            self.assertEqual(receipt["review_sha256"],hashlib.sha256((output/"review.json").read_bytes()).hexdigest())
+            self.assertNotIn("abcdefghijk",good.stdout); self.assertNotIn(str(root),good.stdout)
+            before={p.name:p.read_bytes() for p in output.iterdir()}
+            repeated=subprocess.run(command+[hashlib.sha256(raw).hexdigest()],capture_output=True,text=True)
+            self.assertEqual(repeated.returncode,2)
+            self.assertEqual(before,{p.name:p.read_bytes() for p in output.iterdir()})
