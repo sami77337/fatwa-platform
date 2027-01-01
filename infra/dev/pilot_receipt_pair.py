@@ -227,11 +227,13 @@ def _verify_archive(archive, major, expected_sha, run_id, run_attempt):
         archive.pin(p, f"{base}/{name}.log")
         require(p["command"] == stage_by_name[name]["command"]
                 and p["sha256"] == stage_by_name[name]["log_sha256"], "Stage receipt disagrees with execution")
-    affected = stage_logs["affected"].decode("utf8").replace("\r\n", "\n")
-    counts = re.findall(r"^Ran (\d+) tests? in [^\n]+$", affected, re.MULTILINE)
-    require(len(counts) == 1 and int(counts[0]) > 0 and type(b["affected_tests"]) is int
-            and b["affected_tests"] == int(counts[0]) and "\nOK\n" in affected
-            and not re.search(r"\.\.\. skipped|OK \(skipped=|^FAILED(?: |$)", affected, re.MULTILINE),
+    try:
+        test_count = registry.require_affected_test_count(
+            stage_logs["affected"], stage_by_name["affected"].get("runner_log_bytes"),
+        )
+    except RuntimeError as exc:
+        raise ReceiptError("Affected test count or success differs") from exc
+    require(type(b["affected_tests"]) is int and b["affected_tests"] == test_count,
             "Affected test count or success differs")
     browser = stage_logs["browser"].decode("utf8").replace("\r\n", "\n")
     # Reuse the existing exact browser identity parser; no new acceptance rule.
@@ -322,7 +324,7 @@ def _verify_archive(archive, major, expected_sha, run_id, run_attempt):
             and scanner["deployment"] == "NOT_DEPLOYED", "Scanner proof run or deployment state differs")
     return {
         "postgres_major": major, "postgres": execution["postgres"], "archive_sha256": archive.digest,
-        "affected_tests": int(counts[0]), "protected_browser_tests": len(observed) + len(SEPARATE),
+        "affected_tests": test_count, "protected_browser_tests": len(observed) + len(SEPARATE),
         "encrypted_recovery_tables": len(tables), "restored_workflows": len(workflows),
         "scanner_sha256": scanner_ref["sha256"],
     }

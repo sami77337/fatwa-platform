@@ -716,7 +716,7 @@ def main():
     for name, command in stages:
         path = output / (name + ".log")
         result, runner_bytes = run_stage(
-            command, env, path, protect_runner=name in {"research_selection_browser", "lesson_research_browser"}
+            command, env, path, protect_runner=name in {"research_selection_browser", "lesson_research_browser", "affected"}
         )
         raw = path.read_bytes()
         clean_source()

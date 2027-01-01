@@ -994,6 +994,31 @@ def group_browser_journeys(group):
     return [primary, *additional]
 
 
+def require_affected_test_count(raw, runner_bytes):
+    """Only an unambiguous terminal unittest result counts as service evidence.
+
+    The whole log remains hash-pinned by the caller. In particular a nested
+    successful self-test summary cannot be mistaken for the aggregate result;
+    historical receipts containing ambiguous summaries must be regenerated.
+    """
+    require(type(runner_bytes) is int and 0 < runner_bytes <= len(raw),
+            "Service evidence has no exact pinned runner stream")
+    runner = raw[:runner_bytes].decode("utf8").replace("\r\n", "\n")
+    log = raw.decode("utf8").replace("\r\n", "\n")
+    summaries = re.findall(r"^Ran (\d+) tests? in [^\n]+$", log, re.MULTILINE)
+    terminal = re.search(
+        r"^-{70}\nRan ([1-9]\d*) tests? in [0-9]+(?:\.[0-9]+)?s\n\nOK\n\Z",
+        runner, re.MULTILINE,
+    )
+    require(
+        terminal is not None and summaries == [terminal[1]]
+        and re.findall(r"^OK$", log, re.MULTILINE) == ["OK"]
+        and not re.search(r"\.\.\. skipped|OK \(skipped=|^FAILED(?: |$)", log, re.MULTILINE),
+        "Service evidence failed, skipped or lacks one exact terminal result",
+    )
+    return int(terminal[1])
+
+
 def require_browser_journeys(log):
     require(
         "\nOK\n" in log and not re.search(r"\.\.\. skipped|OK \(skipped=", log),
@@ -1209,13 +1234,8 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
         value = pin(log_root / (name + ".log"), execution["started_at_epoch"])
         require(value["sha256"] == stage["log_sha256"], "Stage log bytes changed")
         logs.append({**value, "stage": name, "command": stage["command"]})
-    affected = (log_root / "affected.log").read_text()
-    require(
-        "\nOK\n" in affected and not re.search(r"\.\.\. skipped|OK \(skipped=", affected),
-        "Service evidence failed or skipped required work",
-    )
-    test_count = re.search(r"Ran (\d+) tests? in", affected)
-    require(test_count, "Real service test result is absent")
+    affected = (log_root / "affected.log").read_bytes()
+    test_count = require_affected_test_count(affected, stages["affected"].get("runner_log_bytes"))
     recovery_path = Path(".local/qa/functional-continuation") / f"recovery-pg{major}.json"
     recovery_pin = pin(recovery_path, execution["started_at_epoch"])
     recovery = json.loads(recovery_path.read_text())
@@ -1331,7 +1351,7 @@ def write_continuation_receipt(execution, log_root, *, labels, browser_labels):
         "requested_10_to_12_percent_met": 10 <= 100 * count / len(index) <= 12,
         "postgres_major": int(major),
         "executed_test_labels": labels,
-        "affected_tests": int(test_count[1]),
+        "affected_tests": test_count,
         "protected_browser_tests": len(browser_test_ids),
         "protected_browser_test_ids": browser_test_ids,
         "prior_browser_journeys": len(PRIOR_BROWSER_JOURNEYS) if complete else 0,

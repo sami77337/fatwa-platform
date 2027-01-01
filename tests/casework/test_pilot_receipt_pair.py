@@ -45,7 +45,7 @@ def fixture(major):
     journeys = (*registry.PRIOR_BROWSER_JOURNEYS, *registry.NEW_BROWSER_JOURNEYS)
     browser_ids = sorted(j[0] for j in journeys)
     logs = {
-        "affected": b"\nRan 12 tests in 1.0s\n\nOK\n",
+        "affected": b"\n" + b"-" * 70 + b"\nRan 12 tests in 1.0s\n\nOK\n",
         "browser": ("\n".join(f"{i.rsplit('.', 1)[-1]} ({i}) ... ok" for i in browser_ids)
                     + "\nRan 55 tests in 1.0s\n\nOK\n").encode(),
     }
@@ -56,7 +56,7 @@ def fixture(major):
             raw = f"{method} ({pair.SEPARATE[name][0]}) ... ok\nRan 1 test in 1.0s\n\nOK\n".encode()
         pin = add(f"{base}/{name}.log", raw)
         stage = dict(name=name, command=command, exit_code=0, log_sha256=pin["sha256"])
-        if name in {"research_selection_browser", "lesson_research_browser"}:
+        if name in {"research_selection_browser", "lesson_research_browser", "affected"}:
             stage["runner_log_bytes"] = len(raw)
         stages.append(stage)
         stage_proofs.append({**pin, "stage": name, "command": command})
@@ -193,6 +193,55 @@ class PilotPairTests(unittest.TestCase):
                     files[scope] = encoded(receipt)
                 with self.assertRaisesRegex(pair.ReceiptError, "exact-head" if field == "tested_sha" else "Scanner proof run"):
                     self.check(second=self.archive("wrong.zip", files))
+
+    def test_resealed_ambiguous_affected_log_rejected(self):
+        # Update every hash and count declaration, so only the semantic gate
+        # rejects the malformed runner stream, not its integrity pins.
+        for transform in (
+            lambda raw: raw + b"unexpected output\n",
+            lambda raw: raw + raw,
+            lambda raw: b"Ran 1 test in 1.0s\n\nOK\n" + raw,
+            lambda raw: b"FAILED (errors=1)\n" + raw,
+            lambda raw: raw.replace(b"-" * 70 + b"\n", b""),
+        ):
+            with self.subTest(transform=transform):
+                files = fixture(17)
+                path = "functional-completion/pg17/affected.log"
+                raw = files[path] = transform(files[path])
+                for base in ("functional-completion/pg17", "functional-continuation/pg17"):
+                    name = base + "/execution.json"
+                    e = json.loads(files[name])
+                    next(row for row in e["stages"] if row["name"] == "affected").update(
+                        log_sha256=sha(raw), runner_log_bytes=len(raw)
+                    )
+                    files[name] = encoded(e)
+                name = "functional-continuation/pg17/scope-audit.json"
+                receipt = json.loads(files[name])
+                ref = next(row for row in receipt["stage_receipts"] if row["stage"] == "affected")
+                ref.update(sha256=sha(raw), size=len(raw))
+                files[name] = encoded(receipt)
+                with self.assertRaisesRegex(pair.ReceiptError, "Affected test count or success differs"):
+                    self.check(first=self.archive("ambiguous.zip", files))
+
+    def test_old_receipt_count_cannot_be_reinterpreted(self):
+        files = fixture(17)
+        path = "functional-continuation/pg17/scope-audit.json"
+        receipt = json.loads(files[path])
+        receipt["affected_tests"] = 1
+        files[path] = encoded(receipt)
+        with self.assertRaisesRegex(pair.ReceiptError, "Affected test count or success differs"):
+            self.check(first=self.archive("old-count.zip", files))
+
+    def test_missing_runner_boundary_cannot_be_inferred(self):
+        files = fixture(17)
+        for base in ("functional-completion/pg17", "functional-continuation/pg17"):
+            name = base + "/execution.json"
+            e = json.loads(files[name])
+            affected = next(row for row in e["stages"] if row["name"] == "affected")
+            affected.pop("runner_log_bytes")
+            files[name] = encoded(e)
+        with self.assertRaisesRegex(pair.ReceiptError, "Affected test count or success differs"):
+            self.check(first=self.archive("old-boundary.zip", files))
 
     def test_mutated_missing_or_failed_evidence_rejected(self):
         for name in ("functional-completion/pg17/affected.log",
