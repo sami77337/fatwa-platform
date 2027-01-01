@@ -277,3 +277,18 @@ existing output or I/O failure; no usable output set. A successful preparation
 can have unresolved citations/index rows; inspect both review lists. No scientific
 approval, source rights, scanner clearance, external call, production admission
 or publication is implied.
+
+### Operator diagnostics and safety
+
+Exit 2 retains the generic rejection status and adds fixed metadata fields
+`failure_phase` and `failure_code`. The operator can distinguish input read /
+SHA-256 pin / malformed parent / scientific or index contract / native resource
+bound / preservation or transfer / output collision and I/O errors. For
+example, `scientific_pin / input_pin_or_size_mismatch` requests rechecking the
+scientific file's independently obtained hash; `scientific_merge /
+unknown_or_duplicate_companion_fatwa` requests checking exact IDs; `partition /
+native_member_bytes` identifies an unsplittable member, not an authorization to
+raise limits; `output / output_exists_or_conflict` requests a new directory.
+No exception message, path, URL, record ID, quotation or source text is printed.
+No change to exit 0/3, valid archive bytes, native bounds, or grants. See
+OPERATOR_THREE_AR.md for the short Arabic checklist.
