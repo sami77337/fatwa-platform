@@ -197,6 +197,19 @@ def projection(*, selections, phrases, scope="CASE", **base):
     # Check the optional gate once more after every final callback.
     _enabled(provider)
 
+    # The domain transaction and renderer finish before the outer native staff
+    # session authority executes its last callbacks. Retain the exact consumed
+    # canonical pins and the optional gate until that final response boundary;
+    # do not reopen sources or repeat adapter callbacks outside the lock.
+    from apps.staff_sessions.integration import retain_final_guard
+
+    def final():
+        _enabled(provider)
+        context.final_pins()
+        _enabled(provider)
+
+    retain_final_guard(final, failure=cases.CaseConflict, code="research_selection_response_unavailable")
+
 
 @mutation_service
 def group(*, selections, phrases, scope="CASE", **base):
