@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import wave
 from hashlib import sha256
 from pathlib import Path
@@ -32,6 +33,7 @@ from tests.casework.test_v7_browser import BrowserPublicationAuthority
 from tests.casework.test_v9_browser import KnowledgePolicy
 from tests.casework.test_v11_browser import FEATURES as V11_FEATURES
 from tests.casework.test_v12_browser import V12Harness
+from tests.casework.v13_request_readiness import BUNDLED_PDF_ORIGINS, RequestReadiness
 from tests.casework.v11_fixtures import (
     DRAFT,
     PRIVATE,
@@ -66,6 +68,13 @@ FEATURES = {
 class V13Harness(V12Harness):
     def context(self, browser):
         context = browser.new_context(viewport={"width": 1280, "height": 900})
+        if not hasattr(self, "request_readiness"):
+            self.request_readiness = RequestReadiness()
+        # Attach before creating any page so there cannot be an unseen
+        # application request already in flight when the budget is sampled.
+        context.on("request", self.request_readiness.started)
+        context.on("requestfinished", self.request_readiness.finished)
+        context.on("requestfailed", self.request_readiness.failed)
         self.browser_contexts = [*getattr(self, "browser_contexts", []), context]
         # Observe our native recorder, not Chromium's opaque PDF viewer frames.
         # Product page errors still remain fatal in every frame/context.
@@ -81,11 +90,9 @@ class V13Harness(V12Harness):
             self.bundled_pdf_requests, self.bundled_pdf_origins = [], {}
 
         def route(request):
+            self.request_readiness.started(request.request)
             url = urlsplit(request.request.url)
-            if (url.scheme, url.netloc) in {
-                ("chrome-extension", "mhjfbmdgcfjbbpaeojofohoefgiehjai"),
-                ("chrome", "resources"),
-            }:
+            if (url.scheme, url.netloc) in BUNDLED_PDF_ORIGINS:
                 origin = url.scheme + "://" + url.netloc
                 self.bundled_pdf_requests.append(url.path)
                 self.bundled_pdf_origins[origin] = self.bundled_pdf_origins.get(origin, 0) + 1
@@ -107,45 +114,69 @@ class V13Harness(V12Harness):
         return context
 
     def respect_budget_window(self):
-        # Native PDF/audio requests must settle before the read-only counter
-        # snapshot; otherwise a legitimate in-flight read changes that snapshot.
-        for context_index, context in enumerate(getattr(self, "browser_contexts", [])):
-            for page_index, page in enumerate(context.pages):
-                if not page.is_closed():
-                    # Keep the existing readiness condition and timeout. A
-                    # failed native PDF/audio wait must retain its exact page
-                    # identity and protected trace instead of a bare timeout.
-                    with (OUT / "budget-readiness.jsonl").open("a") as diagnostic:
-                        diagnostic.write(
-                            json.dumps(
-                                {
-                                    "context": context_index,
-                                    "page": page_index,
-                                    "path": urlsplit(page.url).path,
-                                    "state": "waiting-for-networkidle",
-                                }
-                            )
-                            + "\n"
-                        )
-                    page.wait_for_load_state("networkidle")
-                    with (OUT / "budget-readiness.jsonl").open("a") as diagnostic:
-                        diagnostic.write(
-                            json.dumps(
-                                {
-                                    "context": context_index,
-                                    "page": page_index,
-                                    "state": "networkidle",
-                                }
-                            )
-                            + "\n"
-                        )
+        # An actual in-flight read can still change the read-only throttle
+        # snapshot. Chrome's already-allowlisted internal PDF viewer reads
+        # cannot change those counters; their lifecycle is still recorded.
+        # Retain load readiness, the 30-second bound and a 500 ms quiet period
+        # for all application and other non-exempt requests.
+        deadline = time.monotonic() + 30
+        pages = []
+        readiness = self.request_readiness
+
+        def record(state, **fields):
+            with (OUT / "budget-readiness.jsonl").open("a") as diagnostic:
+                diagnostic.write(json.dumps({"state": state, **fields}) + "\n")
+
+        try:
+            for context_index, context in enumerate(getattr(self, "browser_contexts", [])):
+                for page_index, page in enumerate(context.pages):
+                    if not page.is_closed():
+                        pages.append(page)
+                        page_identity = {
+                            "context": context_index,
+                            "page": page_index,
+                            "path": urlsplit(page.url).path,
+                        }
+                        record("waiting-for-load", **page_identity)
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError("V13 page readiness exceeded its deadline")
+                        page.wait_for_load_state("load", timeout=max(1, int(remaining * 1000)))
+                        record("loaded", **page_identity)
+            # A single sync connection pumps request events for every
+            # context. Wait globally so a later page cannot stale an earlier
+            # page's successful readiness observation.
+            self.assertTrue(pages, "V13 budget readiness requires a live page")
+            record("waiting-for-request-quiet", **readiness.snapshot())
+            readiness.wait_for_quiet(pages[0].wait_for_timeout, deadline=deadline)
+            record("request-quiet", **readiness.snapshot())
+        except Exception:
+            record("readiness-failed", **readiness.snapshot())
+            raise
         return super().respect_budget_window()
 
     def capture(self, page, label):
         OUT.mkdir(parents=True, exist_ok=True)
         for width in (320, 1280):
             page.set_viewport_size({"width": width, "height": 900})
-            page.wait_for_load_state("networkidle")
+            # Use the same bounded readiness as the budget barrier: native
+            # PDF/audio HTTP requests must finish, but browser-owned viewer
+            # assets can't hold a screenshot hostage. Restored target also
+            # asserts exact media bytes, access denials and audio playback.
+            deadline = time.monotonic() + 30
+            try:
+                remaining = deadline - time.monotonic()
+                page.wait_for_load_state("load", timeout=max(1, int(remaining * 1000)))
+                self.request_readiness.wait_for_quiet(page.wait_for_timeout, deadline=deadline)
+            except Exception:
+                with (OUT / "capture-readiness.jsonl").open("a") as diagnostic:
+                    diagnostic.write(json.dumps({
+                        "state": "capture-readiness-failed",
+                        "label": label,
+                        "width": width,
+                        **self.request_readiness.snapshot(),
+                    }) + "\n")
+                raise
             self.assertEqual(page.locator("html").get_attribute("dir"), "rtl")
             self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width)
             page.screenshot(path=str(OUT / f"{label}-{width}.png"), full_page=True)

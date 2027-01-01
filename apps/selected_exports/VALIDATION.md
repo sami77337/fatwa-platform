@@ -81,6 +81,8 @@ is not an encrypted recovery drill; the integrating lane owns that fresh-databas
 fresh-process evidence and complete schema inventory.
 
 No real-content licensing, external scheduler, production role policy, arbitrary
-archive import, XLSX/Parquet, video, public dataset or complete corpus coverage is
+archive import, video, public dataset or complete corpus coverage is
 claimed. The seven target points require assessment against these explicit
 functional boundaries and the final integrated commit. **NOT_DEPLOYED / GATES_HOLD.**
+
+The later XLSX/Parquet paths retain the same restricted selected-resource authorization and replay contract. See README for format limits; their observed run receipts attach to the corresponding integrating candidate. This is not a production/readiness claim.

@@ -13,7 +13,7 @@ change any source-rights record during export.
    entries, linked transcripts, approved knowledge relationships, or case media.
    Reference search requires an explicit edition and search term. Only readable
    resources with the independent export grant become selectable.
-2. The user selects one to twenty exact resources, chooses JSON, CSV, JSONL or XLSX,
+2. The user selects one to twenty exact resources, chooses JSON, CSV, JSONL, XLSX or Parquet,
    and explicitly chooses whether to request original files. A signed, expiring
    browser-bound form pins the actual candidates, case/evidence versions and
    request key. The service also validates current permissions and source pins;
@@ -43,7 +43,7 @@ change any source-rights record during export.
 | --- | --- | --- |
 | 357 / SPEC-U13-003 | Native explicit multi-resource export from actual canonical readers; durable preview, queue, worker, result and retry | One current case, up to twenty selected resources; no claim to every corpus or an unbounded export |
 | 363 / SPEC-U13-003 | Explicit source/version, edition, location, media and relationship metadata schemas | No ORM dump, private review notes or guessed authorship |
-| 364 / SPEC-U13-005 | Real JSON, CSV, JSONL and bounded XLSX serializers with exact Arabic/text/types and documented contracts | Parquet is not implemented; XLSX refuses unrepresentable cells, no truncation |
+| 364 / SPEC-U13-005 | Real JSON, CSV, JSONL, bounded XLSX and bounded Parquet serializers with exact Arabic/text/types and documented contracts | XLSX refuses unrepresentable cells; Parquet is a narrow private selected projection, not whole-corpus analytics or system backup |
 | 365 / SPEC-U13-005 | Deterministic ZIP of chosen data and explicitly requested authorized files, durable task and resumable failed attempt | Bounded development archives; no arbitrary archive upload or unrestricted background service |
 | 366 / SPEC-U13-007 | Versioned manifest, bundle identity/time/scope, ordered materials, relationship identities, file paths/sizes and SHA-256 | Integrity is not source authentication or scholarly correctness; manifest does not recursively hash itself |
 | 367 / SPEC-U13-010 | Independent scope/resource/sensitive/media grants at preview, preparation and download; full batch/render boundary; no public links | Production rights/role policies remain unapproved and default off |
@@ -133,6 +133,38 @@ filenames, owner identity, filesystem location and storage backend/key.
   noncharacter codepoint, and no more than 2 MiB per workbook. JSON/JSONL/CSV
   remain available for scopes not representable in XLSX. The native selection
   rejects an unrepresentable workbook before recording an XLSX job.
+- Parquet is a real Apache Parquet file `records.parquet` within the private
+  ZIP, with all eight columns in the order above, a non-nullable int64
+  `ordinal`, and non-nullable UTF-8 strings for `kind`, `identifier` and
+  `version_sha256`. The other four columns contain canonical JSON strings,
+  preserving the heterogeneous structures, nulls, booleans, integers and
+  exact Arabic/Unicode text rather than guessing a nested schema. The Arrow
+  schema records `selected-export-contract=selected-export-parquet.v1` and
+  `json-columns=metadata,content,relationships,files`. The reader decodes only
+  those four columns with `json.loads`; the primitive columns already have
+  their native types. The serializer supports up to twenty rows and an empty
+  schema-bearing table, but an actual export with zero available records is
+  rejected by the existing job contract. The serializer rejects invalid scalar
+  types and recognized credential markers, and bounds both the cumulative
+  canonical record bytes and the actual file to 2 MiB. PyArrow 25.0.1 is
+  pinned in the runtime/dependency manifest (no transitive dependency), with
+  explicit uncompressed, no-dictionary/no-statistics, fixed data-page/version
+  writer settings. Missing or mismatched runtime fails closed. Byte replay is
+  required for an existing artifact; a writer/runtime upgrade must not silently
+  replace the v1 contract. The output is not a general Parquet import, dataset,
+  unrestricted export or additional grant. JSON remains the default.
+
+  ```python
+  import json
+  import pyarrow.parquet as pq
+
+  # Read records.parquet from your authorized export only.
+  rows = pq.read_table("records.parquet").to_pylist()
+  for row in rows:
+      for key in ("metadata", "content", "relationships", "files"):
+          row[key] = json.loads(row[key])
+  ```
+
 - CSV uses UTF-8, quoted RFC4180 cells and CRLF records. Each data cell is canonical
   JSON, preserving nested relationships, types, diacritics and whitespace. Decode
   it with `csv.DictReader` followed by `json.loads` for each cell. A valid
@@ -274,4 +306,6 @@ external send or source-policy approval is enabled by this implementation.
 
 The XLSX format migration widens only the existing immutable scope format check; reversing the migration with existing XLSX jobs fails closed rather than deleting jobs or artifacts. Export grants, event/artifact immutability, default JSON choice and format-independent replay remain unchanged.
 
-The existing recovery fixture now creates both JSONL and XLSX artifacts against the same independently reviewed source and verifies the exact replay hashes and current authorization for each after restoration. No extra recovery tables or workflow identities are introduced. Local helper verification is not a substitute for the encrypted fresh-process CI drill.
+The Parquet format migration also widens the immutable scope format field to seven characters and adds only the explicit PARQUET check value; reversing with existing Parquet jobs must fail closed, not truncate or delete them. Existing format names and artifact bytes are unchanged.
+
+The existing recovery fixture now creates JSONL, XLSX and Parquet artifacts against the same independently reviewed source and verifies the exact replay hashes and current authorization for each after restoration. No extra recovery tables or workflow identities are introduced. Local helper verification is not a substitute for the encrypted fresh-process CI drill.

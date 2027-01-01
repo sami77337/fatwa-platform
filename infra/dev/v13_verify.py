@@ -64,6 +64,8 @@ def main():
         ("scope-validator", ["-m", "unittest", "discover", "-s",
                              "docs/product/v13_scope_evidence", "-p", "test_*.py", "-v"]),
         ("startup-evidence", ["-m", "unittest", "tests.v13_browser_startup.test_evidence", "-v"]),
+        ("request-readiness", ["-m", "unittest",
+                               "tests.casework.test_v13_request_readiness", "-v"]),
         ("affected", ["manage.py", "test", *labels, "--noinput", "--verbosity", "2"]),
     ]
     if args.browser:

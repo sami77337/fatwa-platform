@@ -192,6 +192,7 @@ def _items(entries, pins):
     _require(type(entries) is list and 1 <= len(entries) <= _MAX_ITEMS,
              "invalid_item_scope")
     items = {}
+    source_versions = {}
     consumed = set()
     for ordinal, item in enumerate(entries, 1):
         _require(type(item) is dict and set(item) == _ITEM_KEYS
@@ -199,6 +200,12 @@ def _items(entries, pins):
                  and _id(item["item_id"]) and item["item_id"] not in items
                  and _id(item["source_id"]) and _version(item["source_version"])
                  and _digest(item["source_sha256"]), "invalid_item_identity")
+        source_version = (item["source_id"], item["source_version"])
+        # A single exact immutable source version has one source identity.
+        # Distinct files can share that version; their individual byte pins
+        # are separate from the source version digest.
+        _require(source_versions.setdefault(source_version, item["source_sha256"])
+                 == item["source_sha256"], "source_version_digest_conflict")
         paths = item["file_paths"]
         _require(type(paths) is list and 1 <= len(paths) <= _MAX_FILES
                  and all(_path(p) and p in pins and p not in consumed for p in paths)

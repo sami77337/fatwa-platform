@@ -36,8 +36,12 @@ The manifest is canonical UTF-8 JSON with one exact versioned schema:
 - Synthetic bounded scope description, explicit ordered unique field aliases,
   license identity and exact license terms SHA-256 (not a license invented or
   attributed by the verifier).
-- Ordered items, each with exact source identity, source version number and
-  source digest, and explicit ordered file paths.
+- Ordered items, each with exact source identity, immutable source version
+  number and source digest, and explicit ordered file paths. A repeated
+  `(source_id, source_version)` pair must retain the same source digest; disjoint
+  files may derive from one source version and separate source versions retain
+  their own exact pins and current redistribution review. The file digest pins
+  are not substitutes for the source version digest.
 - Ordered unique safe paths, exact sizes and SHA-256s. Every file is owned by
   exactly one declared item and every item lists its actual file scope.
 

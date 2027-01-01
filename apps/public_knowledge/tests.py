@@ -236,6 +236,35 @@ class PublicKnowledgeTests(CurationFixture, TransactionTestCase):
             ),
         )
 
+    def test_existing_preview_links_to_exact_knowledge_routes_without_granting_access(self):
+        from django.urls import reverse
+
+        self.published()
+        index = reverse("library_preview:index")
+        target_index = reverse("public_knowledge:index")
+        target_detail = reverse("public_knowledge:publication", args=[self.edition["id"], "ar"])
+        self.assertContains(self.client.get(index), f'href="{target_index}"')
+        self.assertContains(self.client.get(self.detail_url), f'href="{target_detail}"')
+        self.assertContains(self.client.get(target_index), "عالم تجريبي")
+        self.assertContains(self.client.get(target_detail), "سؤال عام محرر")
+
+        # The old preview remains useful with this optional composition off.
+        # A direct URL must not bypass the independent knowledge authority.
+        for overrides in (
+            {"FATWA_PUBLIC_KNOWLEDGE_ENABLED": False},
+            {"FATWA_PUBLIC_KNOWLEDGE_AUTHORITY": None},
+        ):
+            with self.subTest(overrides=overrides), override_settings(**overrides):
+                self.assertNotContains(self.client.get(index), f'href="{target_index}"')
+                self.assertNotContains(
+                    self.client.get(self.detail_url), f'href="{target_detail}"'
+                )
+                for target in (target_index, target_detail):
+                    denied = self.client.get(target)
+                    self.assertEqual(denied.status_code, 404)
+                    self.assertIn("no-store", denied["Cache-Control"])
+                    self.assertNotIn("سؤال عام محرر", denied.content.decode())
+
     def test_source_editorial_category_is_retained_on_both_publication_languages(self):
         from urllib.parse import urlencode
 

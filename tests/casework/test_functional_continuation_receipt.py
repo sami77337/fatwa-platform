@@ -281,6 +281,25 @@ class ContinuationReceiptTests(unittest.TestCase):
         self.assertEqual(result["completed_additional_original_owner_points"], 107)
         self.assertEqual(result["actual_upload_engine_proof"]["tested_sha"], HEAD)
 
+    def test_combined_research_stage_log_stays_pinned_in_continuation_receipt(self):
+        # Deliberate synthetic stage receipt: downstream accounting still pins
+        # the complete log (including stdout), without changing its 55-browser
+        # proof scope or relying on the new runner-byte metadata.
+        stage_name = "research_selection_browser"
+        runner = "runner-stream fixture\n"
+        stdout = "stdout-stream fixture\n"
+        self.log(stage_name, runner + stdout)
+        stage = self.execution["stages"][-1]
+        stage["runner_log_bytes"] = len(runner.encode())
+        result = self.receipt()
+        self.assertEqual(result["protected_browser_tests"], 55)
+        pinned = next(row for row in result["stage_receipts"] if row["stage"] == stage_name)
+        self.assertEqual(pinned["sha256"], stage["log_sha256"])
+        # Corrupt only stdout; the full raw-log hash remains authoritative.
+        (self.log_root / (stage_name + ".log")).write_text(runner + "changed stdout\n")
+        with self.assertRaisesRegex(RuntimeError, "Stage log bytes changed"):
+            self.receipt()
+
     def test_verifier_rejects_an_unrelated_working_directory(self):
         with self.assertRaisesRegex(RuntimeError, "outside the checked-out project"):
             receipts.actual_upload_engine_proof(HEAD)
@@ -542,3 +561,189 @@ class SemanticBrowserProofTests(unittest.TestCase):
             (path.parent / "semantic-native-opt-in-320.png").write_bytes(b"changed")
             with self.assertRaises(RuntimeError):
                 verify_semantic_browser(log, started=started, proof_path=path)
+
+class ResearchSelectionBrowserProofTests(unittest.TestCase):
+    def test_separate_native_range_stage_rejects_wrong_method_and_stale_or_incomplete_proofs(self):
+        import hashlib
+        from infra.dev.functional_verify import (
+            RESEARCH_SELECTION_BROWSER_TEST, verify_research_selection_browser,
+            verify_research_selection_stage, run_stage,
+        )
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+            os.environ, {"FATWA_BROWSER_SANDBOX": "1"}
+        ):
+            started = time.time() - 1
+            path = Path(folder) / "result.json"
+            hashes = {}
+            for name in ("source-native-form", "range-exact-result"):
+                for width in (320, 1280):
+                    image = path.parent / f"{name}-{width}.png"
+                    image.write_bytes(f"synthetic proof {name}-{width}".encode())
+                    hashes[image.name] = hashlib.sha256(image.read_bytes()).hexdigest()
+            claims = (
+                "cross_case_scoped", "native_controls", "exact_unicode_ranges",
+                "original_reopen", "reversed_range_denied", "forged_locator_denied",
+                "independent_read_and_search_denials", "stale_denied", "no_implicit_case_events",
+            )
+            proof = {
+                "test_id": RESEARCH_SELECTION_BROWSER_TEST, "status": "PASS",
+                "sandbox": True, "protected_browser": True, "widths": [320, 1280],
+                "browser_version": "synthetic test value",
+                "form_scroll_width": {"320": 320, "1280": 1280},
+                "result_scroll_width": {"320": 320, "1280": 1280},
+                "page_errors": 0, "external_requests": 0, "screenshots_sha256": hashes,
+                **dict.fromkeys(claims, True),
+            }
+            path.write_text(json.dumps(proof))
+            method = RESEARCH_SELECTION_BROWSER_TEST.rsplit(".", 1)[-1]
+            log = (
+                f"{method} ({RESEARCH_SELECTION_BROWSER_TEST}) ... ok\n\n"
+                "Ran 1 test in 1s\n\nOK\n"
+            )
+            verify = lambda **kwargs: verify_research_selection_browser(
+                kwargs.pop("log", log), started=kwargs.pop("started", started),
+                proof_path=path,
+            )
+            self.assertEqual(verify()["test_id"], RESEARCH_SELECTION_BROWSER_TEST)
+            # The isolated runner must report exactly this one successful test,
+            # not just include its name somewhere among other result lines.
+            for changed in (
+                "test_other (unrelated.tests.ExampleTests.test_other) ... ok\n" + log,
+                log + log.splitlines()[0] + "\n",
+                "untrusted text: " + log,
+                log.rstrip("\n"),
+                "OK\n" + log.removesuffix("OK\n"),
+            ):
+                with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                    verify(log=changed)
+            for changed in (
+                log.replace("Ran 1 test", "Ran 2 tests"),
+                log.replace(RESEARCH_SELECTION_BROWSER_TEST, "unrelated.test"),
+                log.replace("... ok", "... skipped"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    verify(log=changed)
+            # Full log remains hash-pinned, but only the independently captured
+            # stderr prefix can certify the runner result. Reproduce both actual
+            # hosted durations with synthetic proof bytes, not acceptance evidence.
+            capture = path.parent / "research_selection_browser.log"
+            prefix = f"{method} ({RESEARCH_SELECTION_BROWSER_TEST}) ... "
+            stdout = (
+                "Found 1 test(s).\nSystem check identified no issues (0 silenced).\n"
+                "RESEARCH_SELECTION_BROWSER=" + json.dumps(proof) + "\n"
+            )
+            for elapsed in ("12.559s", "9.399s"):
+                finish = f"ok\n\n{'-' * 70}\nRan 1 test in {elapsed}\n\nOK\n"
+                legacy = prefix + stdout + finish
+                with self.subTest(elapsed=elapsed), self.assertRaises(RuntimeError):
+                    verify(log=legacy)
+                cmd = [
+                    sys.executable, "-c",
+                    "import sys; "
+                    f"sys.stderr.write({prefix!r}); sys.stderr.flush(); "
+                    f"sys.stdout.write({stdout!r}); sys.stdout.flush(); "
+                    f"sys.stderr.write({finish!r}); sys.stderr.flush()",
+                ]
+                result, runner_bytes = run_stage(cmd, dict(os.environ), capture, protect_runner=True)
+                stage = {
+                    "name": "research_selection_browser", "exit_code": result.returncode,
+                    "log_sha256": hashlib.sha256(capture.read_bytes()).hexdigest(),
+                    "runner_log_bytes": runner_bytes,
+                }
+                self.assertEqual(verify_research_selection_stage(
+                    capture, stage, started=started, proof_path=path,
+                )["test_id"], RESEARCH_SELECTION_BROWSER_TEST)
+                for changes in (
+                    {"exit_code": 1}, {"exit_code": False}, {"runner_log_bytes": None},
+                    {"runner_log_bytes": 0}, {"runner_log_bytes": True},
+                    {"runner_log_bytes": len(capture.read_bytes()) + 1},
+                    {"log_sha256": "0" * 64}, {"name": "unrelated"},
+                ):
+                    with self.subTest(changes=changes), self.assertRaises(RuntimeError):
+                        verify_research_selection_stage(
+                            capture, {**stage, **changes}, started=started, proof_path=path,
+                        )
+                with self.assertRaises(RuntimeError):
+                    verify_research_selection_stage(
+                        capture, stage, started=started, proof_path=path.parent / "missing.json",
+                    )
+                # A result printed to stdout cannot substitute for the runner.
+                wrong = "test_other (unrelated.ExampleTests.test_other) ... " + finish
+                spoof = [
+                    sys.executable, "-c",
+                    f"import sys; sys.stdout.write({log!r}); sys.stderr.write({wrong!r})",
+                ]
+                result, runner_bytes = run_stage(spoof, dict(os.environ), capture, protect_runner=True)
+                fake_stage = {
+                    **stage, "exit_code": result.returncode, "runner_log_bytes": runner_bytes,
+                    "log_sha256": hashlib.sha256(capture.read_bytes()).hexdigest(),
+                }
+                with self.assertRaises(RuntimeError):
+                    verify_research_selection_stage(
+                        capture, fake_stage, started=started, proof_path=path,
+                    )
+                # A real child returning nonzero with an otherwise good result
+                # and complete proof remains ineligible for a successful receipt.
+                result, runner_bytes = run_stage(
+                    [*cmd[:-1], cmd[-1] + "; sys.exit(7)"],
+                    dict(os.environ), capture, protect_runner=True,
+                )
+                self.assertEqual(result.returncode, 7)
+                failed_stage = {
+                    **stage, "exit_code": result.returncode, "runner_log_bytes": runner_bytes,
+                    "log_sha256": hashlib.sha256(capture.read_bytes()).hexdigest(),
+                }
+                with self.assertRaises(RuntimeError):
+                    verify_research_selection_stage(
+                        capture, failed_stage, started=started, proof_path=path,
+                    )
+            with patch.dict(os.environ, {"FATWA_BROWSER_SANDBOX": "0"}):
+                with self.assertRaises(RuntimeError):
+                    verify()
+            for field, value in (
+                ("sandbox", 1), ("protected_browser", False), ("page_errors", False),
+                ("external_requests", 1), ("widths", [1280]),
+                ("form_scroll_width", {"320": 550, "1280": 1280}),
+                ("screenshots_sha256", {k: v for k, v in hashes.items() if k != "source-native-form-320.png"}),
+                *((claim, False) for claim in claims),
+            ):
+                with self.subTest(field=field):
+                    path.write_text(json.dumps({**proof, field: value}))
+                    with self.assertRaises(RuntimeError):
+                        verify()
+            path.write_text(json.dumps(proof))
+            with self.assertRaises(RuntimeError):
+                verify(started=time.time() + 10)
+            (path.parent / "range-exact-result-1280.png").write_bytes(b"changed")
+            with self.assertRaises(RuntimeError):
+                verify()
+
+    def test_runner_capture_keeps_stdout_between_split_writes_out_of_verification(self):
+        from infra.dev import functional_verify as verify
+
+        identity = verify.RESEARCH_SELECTION_BROWSER_TEST
+        method = identity.rsplit(".", 1)[1]
+        prefix = f"{method} ({identity}) ... "
+        # Exact observed ordering on hosted PG17/PG18 (job 163288371146 /
+        # 163288371001); the proof payload is intentionally synthetic here.
+        for elapsed in ("12.559s", "9.399s"):
+            with self.subTest(elapsed=elapsed), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "research_selection_browser.log"
+                stdout = "Found 1 test(s).\nSystem check identified no issues (0 silenced).\nRESEARCH_SELECTION_BROWSER=fixture\n"
+                finish = f"ok\n\n{'-' * 70}\nRan 1 test in {elapsed}\n\nOK\n"
+                code = (
+                    "import sys; "
+                    f"sys.stderr.write({prefix!r}); sys.stderr.flush(); "
+                    f"sys.stdout.write({stdout!r}); sys.stdout.flush(); "
+                    f"sys.stderr.write({finish!r}); sys.stderr.flush()"
+                )
+                result, runner_bytes = verify.run_stage(
+                    [sys.executable, "-c", code], dict(os.environ), path, protect_runner=True,
+                )
+                raw = path.read_bytes()
+                runner = (prefix + finish).encode()
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(raw[:runner_bytes].replace(b"\r\n", b"\n"), runner)
+                self.assertEqual(raw[runner_bytes:].replace(b"\r\n", b"\n"), stdout.encode())
+                self.assertEqual(raw.count(b"RESEARCH_SELECTION_BROWSER="), 1)

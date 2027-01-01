@@ -86,7 +86,7 @@ def populate():
         )
         opened = citations.read_source(**common, edition_id=edition, source_row_id=2)
         selected = research._source_resource(opened["source"], opened["source_sha256"])
-        for format in ("JSONL", "XLSX"):
+        for format in ("JSONL", "XLSX", "PARQUET"):
             job = services.prepare(
                 **common,
                 selected=[selected],
@@ -112,7 +112,7 @@ def populate():
             if format == "JSONL":
                 pins.update(job_pins)
             else:
-                pins["xlsx"] = job_pins
+                pins[format.lower()] = job_pins
         assert all(model.objects.exists() for model in (ExportJob, ExportEvent, ExportArtifact))
     return pins
 
@@ -122,7 +122,7 @@ def verify_restored(pins):
     with configuration:
         # Replays recheck current rights and exact bytes without appending a
         # new DOWNLOAD audit to the restored snapshot being compared by the drill.
-        for format, job_pins in (("JSONL", pins), ("XLSX", pins["xlsx"])):
+        for format, job_pins in (("JSONL", pins), ("XLSX", pins["xlsx"]), ("PARQUET", pins["parquet"])):
             result = services.download(
                 **common, job_id=job_pins["job_id"], request_key=job_pins["download_request"]
             )
@@ -144,11 +144,12 @@ def verify_restored(pins):
                 except cases.CaseConflict:
                     pass
         common["provider"].identities.pop("editor")
-        for job_pins in (pins, pins["xlsx"]):
+        for job_pins in (pins, pins["xlsx"], pins["parquet"]):
             try:
                 services.status(**common, job_id=job_pins["job_id"])
                 raise AssertionError("Restoration must not fabricate identity authority")
             except cases.CaseConflict:
                 pass
     return {"tables": TABLES, "artifact_sha256": pins["sha256"],
-            "xlsx_artifact_sha256": pins["xlsx"]["sha256"], "current_authority_required": True}
+            "xlsx_artifact_sha256": pins["xlsx"]["sha256"],
+            "parquet_artifact_sha256": pins["parquet"]["sha256"], "current_authority_required": True}

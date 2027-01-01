@@ -313,7 +313,7 @@ def prepare(
     if (
         type(selected) not in (list, tuple)
         or not 1 <= len(selected) <= MAX_ITEMS
-        or format not in {"JSON", "CSV", "JSONL", "XLSX"}
+        or format not in {"JSON", "CSV", "JSONL", "XLSX", "PARQUET"}
         or type(include_files) is not bool
     ):
         raise cases.CaseConflict("export_selection_invalid")

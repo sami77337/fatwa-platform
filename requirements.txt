@@ -13,3 +13,4 @@ pycparser==3.12
 Pillow==13.0.0
 pypdf==7.1.0
 mutagen==1.48.1
+pyarrow==25.0.1
