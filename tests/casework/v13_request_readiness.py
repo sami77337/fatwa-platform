@@ -1,33 +1,29 @@
 """V13's test-only request readiness, separate from the real throttle policy.
 
-Chromium's bundled PDF viewer may keep an opaque internal stream open even
-after every actual HTTP document and media response has completed. Never
-treat a pending application request as that opaque stream.
+The throttle window is about requests that can reach the application.
+Chrome's built-in PDF viewer can retain internal streams and asset reads even
+after HTTP document and media responses complete. Track those separately;
+all application HTTP/blob and unexpected-origin requests remain strict.
 """
 
-import re
 import time
 from urllib.parse import urlsplit
 
 
-_PDF_STREAM_PATH = re.compile(
-    r"/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-)
+# This is the existing protected V13 route allowlist, not an additional
+# network permission. These exact browser-owned origins can't hit Django's
+# throttle. Keep their read activity in diagnostics, but not the app budget.
+BUNDLED_PDF_ORIGINS = frozenset({
+    ("chrome-extension", "mhjfbmdgcfjbbpaeojofohoefgiehjai"),
+    ("chrome", "resources"),
+})
 
 
-def _opaque_pdf_stream(request):
+def _bundled_browser_read(request):
     url = urlsplit(request.url)
-    # Exact shape observed in the native Chromium PDF trace. All other
-    # requests (including actual document/media responses and regular viewer
-    # assets) continue to participate in readiness.
     return (
         request.method == "GET"
-        and request.resource_type == "other"
-        and url.scheme == "chrome-extension"
-        and url.netloc == "mhjfbmdgcfjbbpaeojofohoefgiehjai"
-        and _PDF_STREAM_PATH.fullmatch(url.path) is not None
-        and not url.query
-        and not url.fragment
+        and (url.scheme, url.netloc) in BUNDLED_PDF_ORIGINS
     )
 
 
@@ -51,12 +47,13 @@ class RequestReadiness:
         self.opaque_pending = {}
         self.completed = 0
         self.opaque_completed = 0
+        self.opaque_finished = []
         self.failed_requests = []
         self.opaque_failed = []
         self.unmatched_terminal = []
 
     def started(self, request):
-        pending = self.opaque_pending if _opaque_pdf_stream(request) else self.pending
+        pending = self.opaque_pending if _bundled_browser_read(request) else self.pending
         if request in pending:
             return  # The same request can be observed by event and route.
         pending[request] = _description(request)
@@ -64,7 +61,7 @@ class RequestReadiness:
             self.last_activity = self.clock()
 
     def _terminal(self, request, *, failed):
-        opaque = _opaque_pdf_stream(request)
+        opaque = _bundled_browser_read(request)
         pending = self.opaque_pending if opaque else self.pending
         item = pending.pop(request, None)
         if not opaque:
@@ -80,6 +77,7 @@ class RequestReadiness:
             (self.opaque_failed if opaque else self.failed_requests).append(item)
         elif opaque:
             self.opaque_completed += 1
+            self.opaque_finished.append(item)
         else:
             self.completed += 1
 
@@ -97,6 +95,7 @@ class RequestReadiness:
             "failed": list(self.failed_requests),
             "opaque_pending": list(self.opaque_pending.values()),
             "opaque_completed": self.opaque_completed,
+            "opaque_finished": list(self.opaque_finished),
             "opaque_failed": list(self.opaque_failed),
             "unmatched_terminal": list(self.unmatched_terminal),
         }
@@ -106,7 +105,8 @@ class RequestReadiness:
 
         The caller checks each page's load event first and supplies one
         monotonic deadline. A pending actual request cannot pass merely
-        because its response headers, DOM, or unrelated viewer loaded.
+        because its response headers, DOM, or unrelated viewer loaded. Internal
+        browser reads remain visible in the diagnostic-only opaque counters.
         """
         started = self.clock()
         while True:

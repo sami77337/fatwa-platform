@@ -7,7 +7,7 @@ from django.apps import apps
 from django.conf import settings
 from django.http import HttpResponse
 from django.shortcuts import render
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 
 from apps.data_privacy import integration as privacy
 from apps.data_privacy.services import PrivacyDenied
@@ -33,11 +33,23 @@ def _knowledge_url(publication_id=None):
         or getattr(settings, "FATWA_PUBLIC_KNOWLEDGE_ENABLED", False) is not True
     ):
         return ""
-    return (
-        reverse("public_knowledge:publication", args=[publication_id, "ar"])
-        if publication_id
-        else reverse("public_knowledge:index")
-    )
+    from apps.public_knowledge.authority import PublicKnowledgeAuthority
+
+    # A navigation link is not a new grant. Do not advertise an unconfigured
+    # composition; the destination still performs its independent read checks.
+    if not isinstance(
+        getattr(settings, "FATWA_PUBLIC_KNOWLEDGE_AUTHORITY", None),
+        PublicKnowledgeAuthority,
+    ):
+        return ""
+    try:
+        return (
+            reverse("public_knowledge:publication", args=[publication_id, "ar"])
+            if publication_id
+            else reverse("public_knowledge:index")
+        )
+    except NoReverseMatch:
+        return ""
 
 
 def _filters(request):

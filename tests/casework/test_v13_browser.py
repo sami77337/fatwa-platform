@@ -33,7 +33,7 @@ from tests.casework.test_v7_browser import BrowserPublicationAuthority
 from tests.casework.test_v9_browser import KnowledgePolicy
 from tests.casework.test_v11_browser import FEATURES as V11_FEATURES
 from tests.casework.test_v12_browser import V12Harness
-from tests.casework.v13_request_readiness import RequestReadiness
+from tests.casework.v13_request_readiness import BUNDLED_PDF_ORIGINS, RequestReadiness
 from tests.casework.v11_fixtures import (
     DRAFT,
     PRIVATE,
@@ -92,10 +92,7 @@ class V13Harness(V12Harness):
         def route(request):
             self.request_readiness.started(request.request)
             url = urlsplit(request.request.url)
-            if (url.scheme, url.netloc) in {
-                ("chrome-extension", "mhjfbmdgcfjbbpaeojofohoefgiehjai"),
-                ("chrome", "resources"),
-            }:
+            if (url.scheme, url.netloc) in BUNDLED_PDF_ORIGINS:
                 origin = url.scheme + "://" + url.netloc
                 self.bundled_pdf_requests.append(url.path)
                 self.bundled_pdf_origins[origin] = self.bundled_pdf_origins.get(origin, 0) + 1
@@ -118,9 +115,10 @@ class V13Harness(V12Harness):
 
     def respect_budget_window(self):
         # An actual in-flight read can still change the read-only throttle
-        # snapshot. Chromium's opaque bundled PDF stream is not such a read.
+        # snapshot. Chrome's already-allowlisted internal PDF viewer reads
+        # cannot change those counters; their lifecycle is still recorded.
         # Retain load readiness, the 30-second bound and a 500 ms quiet period
-        # over all observed actual requests, not global viewer networkidle.
+        # for all application and other non-exempt requests.
         deadline = time.monotonic() + 30
         pages = []
         readiness = self.request_readiness
@@ -161,7 +159,24 @@ class V13Harness(V12Harness):
         OUT.mkdir(parents=True, exist_ok=True)
         for width in (320, 1280):
             page.set_viewport_size({"width": width, "height": 900})
-            page.wait_for_load_state("networkidle")
+            # Use the same bounded readiness as the budget barrier: native
+            # PDF/audio HTTP requests must finish, but browser-owned viewer
+            # assets can't hold a screenshot hostage. Restored target also
+            # asserts exact media bytes, access denials and audio playback.
+            deadline = time.monotonic() + 30
+            try:
+                remaining = deadline - time.monotonic()
+                page.wait_for_load_state("load", timeout=max(1, int(remaining * 1000)))
+                self.request_readiness.wait_for_quiet(page.wait_for_timeout, deadline=deadline)
+            except Exception:
+                with (OUT / "capture-readiness.jsonl").open("a") as diagnostic:
+                    diagnostic.write(json.dumps({
+                        "state": "capture-readiness-failed",
+                        "label": label,
+                        "width": width,
+                        **self.request_readiness.snapshot(),
+                    }) + "\n")
+                raise
             self.assertEqual(page.locator("html").get_attribute("dir"), "rtl")
             self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width)
             page.screenshot(path=str(OUT / f"{label}-{width}.png"), full_page=True)

@@ -1,4 +1,4 @@
-"""Bounded V13 readiness must wait for actual requests, never opaque PDF streams."""
+"""Bounded V13 readiness waits for actual requests, not bundled browser reads."""
 
 from unittest import TestCase
 
@@ -76,16 +76,51 @@ class RequestReadinessTests(TestCase):
                 self.assertEqual(len(tracker.snapshot()["pending"]), 1)
                 self.assertEqual(tracker.snapshot()["opaque_pending"], [])
 
-    def test_only_exact_opaque_get_shape_is_exempt(self):
+    def test_bundled_viewer_font_script_and_stream_are_diagnostic_not_budget_reads(self):
+        for url, kind in (
+            ("chrome://resources/roboto/roboto-medium.woff2", "font"),
+            ("chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/main.js", "script"),
+            (PDF_STREAM, "other"),
+            (PDF_STREAM + "?internal=1", "other"),
+        ):
+            with self.subTest(url=url, kind=kind):
+                tracker = RequestReadiness(clock=self.clock)
+                tracker.started(Request(url, kind))
+                tracker.wait_for_quiet(self.clock.pump, deadline=self.clock() + 0.7)
+                proof = tracker.snapshot()
+                self.assertEqual(proof["pending"], [])
+                self.assertEqual(len(proof["opaque_pending"]), 1)
+                self.assertEqual(proof["completed"], 0)
+
+    def test_bundled_read_events_remain_diagnostic_and_do_not_release_app_requests(self):
+        font = Request("chrome://resources/roboto/roboto-medium.woff2", "font")
+        font2 = Request("chrome://resources/roboto/roboto-regular.woff2", "font",
+                        failure="net::ERR_ABORTED")
+        app = Request(ORIGIN + "/roboto/roboto-medium.woff2", "font")
+        self.tracker.started(font)
+        self.tracker.started(font2)
+        self.tracker.started(app)
+        self.tracker.finished(font)
+        self.tracker.failed(font2)
+        with self.assertRaises(TimeoutError):
+            self.wait(seconds=0.7)
+        proof = self.tracker.snapshot()
+        self.assertEqual(len(proof["pending"]), 1)
+        self.assertEqual(proof["opaque_completed"], 1)
+        self.assertEqual(proof["opaque_finished"][0]["path"], "/roboto/roboto-medium.woff2")
+        self.assertEqual(proof["opaque_failed"][0]["failure"], "net::ERR_ABORTED")
+        self.tracker.finished(app)
+        self.wait(seconds=0.7)
+        self.assertEqual(self.tracker.snapshot()["completed"], 1)
+
+    def test_only_allowlisted_browser_origin_reads_are_exempt(self):
         for url, kind, method in (
-            (PDF_STREAM + "?x=1", "other", "GET"),
-            (PDF_STREAM + "#x", "other", "GET"),
-            (PDF_STREAM, "document", "GET"),
             (PDF_STREAM, "other", "POST"),
-            (PDF_STREAM + "/more", "other", "GET"),
             (PDF_STREAM.replace("mhjfbmdgcfjbbpaeojofohoefgiehjai", "otherextension"), "other", "GET"),
-            ("chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/main.js", "script", "GET"),
-            ("chrome://resources/roboto/roboto-medium.woff2", "font", "GET"),
+            ("chrome://other-resources/roboto/roboto-medium.woff2", "font", "GET"),
+            ("chrome://resources.evil/roboto/roboto-medium.woff2", "font", "GET"),
+            (ORIGIN + "/roboto/roboto-medium.woff2", "font", "GET"),
+            ("https://resources/roboto/roboto-medium.woff2", "font", "GET"),
             ("blob:" + ORIGIN + "/" + PDF_STREAM.rsplit("/", 1)[1], "other", "GET"),
         ):
             with self.subTest(url=url, kind=kind, method=method):
