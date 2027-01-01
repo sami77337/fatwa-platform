@@ -22,7 +22,7 @@ from apps.upload_security.models import QuarantinedFile, ScanAttempt, UploadAdmi
 from apps.upload_security.test_support import configure_scanner
 from tests.casework.test_http import hidden
 from tools.written_fatwa_preview.test_bundle import fixture, package
-from tools.written_fatwa_preview.partitioner import partition_bundle
+from tools.written_fatwa_preview.prepare_partition import prepare
 from tools.written_fatwa_preview.native_preflight import Receipt
 from . import written_archive as archive
 
@@ -325,11 +325,13 @@ class NativeWrittenArchiveTests(NativeFixture,TransactionTestCase):
         files = {**self.files, "sources/W.txt": b"w" * 160000}
         self.m["fatwas"][0]["answer"][0]["text"] += "x" * 17000
         self.m["fatwas"][1]["answer"][0]["text"] += "y" * 17000
-        split = partition_bundle(package(self.m, files))
-        self.assertEqual(len(split.parts), 2)
-        header = archive_contract.canonical(split.lineage).encode("ascii")
-        raw = b"FATWA-PARTITION-1\n" + len(header).to_bytes(4, "big") + header + b"".join(split.parts)
-        return split, raw
+        parent = package(self.m, files)
+        prepared = prepare(parent=parent, expected_parent_sha256=sha256(parent).hexdigest())
+        self.assertEqual(len(prepared.partition.parts), 2)
+        self.assertTrue(prepared.report["parent_bytes_verified"])
+        self.assertFalse(prepared.report["scanner_clearance"])
+        self.assertIsNotNone(prepared.carrier)
+        return prepared.partition, prepared.carrier
 
     def partition_post(self, client, page, raw, **changes):
         fields = {
