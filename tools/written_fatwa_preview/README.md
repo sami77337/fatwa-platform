@@ -107,3 +107,72 @@ interrupted set must be reverified against the retained parent and exact parts.
 No transfer or storage call, scanner clearance, scientific/source-rights
 approval or publication occurs. The native service still independently checks
 all configured bounds and scans and keeps the parent producer-asserted.
+
+## Bind a scientific reference companion (offline only)
+
+Ask the source-preparation assistant for a **UTF-8 JSON** file in this exact
+schema. The optional Word companion is for human review; do not treat a Word
+copy or a claim of verification as a parsed fact or scholarly approval.
+
+```json
+{
+  "schema": "written-fatwa-scientific-companion.v1",
+  "fatwas": [
+    {
+      "fatwa_id": "000001",
+      "references": [
+        {
+          "id": "R000001-1",
+          "quote": "exact literal excerpt from the fatwa",
+          "source_name": "Source work and edition",
+          "source_locator": "volume 1, page 25",
+          "url": "https://example.org/page",
+          "source_excerpt": "Supplied excerpt from the reference work",
+          "verification_status": "verified"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Keep `fatwa_id` precisely as the original string, including leading zeros;
+  never re-number it. Use a unique reference `id` throughout the companion,
+  distinct from existing citation IDs. Multiple references in one fatwa are fine.
+- `quote` is only the literal excerpt of the original fatwa, not the quote taken
+  from the external source. Use null for a genuinely general reference; it stays
+  unanchored. Do not normalize spelling, spacing, diacritics or punctuation.
+- `source_name` is required; `source_locator`, `url` (HTTPS only) and
+  `source_excerpt` can be null when missing. `verification_status` is a bounded
+  supplied label retained inside the exact JSON; it **never** establishes approval.
+- Do not add fields claiming authority, approval, rights, publication or an
+  external source ID. Duplicate IDs, unknown fatwas, malformed data and
+  mismatched input digests reject the entire merge.
+
+Obtain both independent SHA-256 pins; keep both inputs unchanged and operate
+in a private directory:
+
+    python -m tools.written_fatwa_preview.scientific_companion \
+      --parent original.zip --parent-sha256 PARENT_SHA256 \
+      --companion scientific-references.json --companion-sha256 COMPANION_SHA256 \
+      --output-dir merged-review
+
+The new ZIP keeps all original question/answer/image/recording blocks and all
+other source member bytes. It adds the exact companion file as a separate
+`SCIENTIFIC_REFERENCES` source and uses the exact JSON Pointer into that file
+for each reference. Only a unique literal match in an existing text block
+becomes a Unicode-range citation. Repeated or absent excerpts remain in the
+original companion, with their IDs and reason in `review.json`; they create
+no span or citation. Existing citations remain unchanged; all new citations are
+`SUPPLIED_UNVERIFIED`, even if the producer said verified. The merged batch ID
+is a new deterministic identity, not an overwrite of the original.
+
+`merged.zip`, `review.json` and final `receipt.json` are completed and flushed
+before each final filename is linked atomically into a new private directory
+(no overwrite); the receipt is published last. Never use an interrupted set
+without a valid completion receipt. The receipt binds input/output hashes and review
+metadata. Exit 0 means structural merge only; exit 2 means rejection. The
+receipt gives the new SHA-256 for `prepare_partition`; its existing native
+carrier limits, independent scanner/grants and human review still apply. No
+external source is fetched, no historical authorship/canonical case is created,
+and no scientific/source-rights or publication decision is inferred.

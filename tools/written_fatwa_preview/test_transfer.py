@@ -341,3 +341,116 @@ class PreparePartitionTests(unittest.TestCase):
                 lineage=json.loads((destination / "lineage.json").read_bytes()))
             self.assertTrue(verified["parent_bytes_verified"])
             self.assertEqual(report, json.loads((destination / "receipt.json").read_bytes()))
+
+
+class ScientificCompanionTests(unittest.TestCase):
+    def setUp(self):
+        self.manifest, self.files = fixture()
+        self.manifest["fatwas"][0]["answer"][0]["text"] += "\nEXACT_\U0001f642_\u0301_VALUE REPEATED REPEATED"
+        self.parent = package(self.manifest, self.files)
+        self.parent_pin = hashlib.sha256(self.parent).hexdigest()
+
+    def ref(self, ident="C001", quote="EXACT_\U0001f642_\u0301_VALUE", **changes):
+        return {"id": ident, "quote": quote, "source_name": "Neutral source",
+                "source_locator": "volume 1, page 2", "url": "https://example.org/source",
+                "source_excerpt": "Neutral excerpt, not the question or answer",
+                "verification_status": "verified", **changes}
+
+    def companion(self, refs=None, fatwa_id="000001"):
+        return {"schema": "written-fatwa-scientific-companion.v1", "fatwas": [
+            {"fatwa_id": fatwa_id, "references": refs if refs is not None else [self.ref()]}
+        ]}
+
+    def merge(self, companion=None, **changes):
+        from .scientific_companion import merge
+        raw = json.dumps(companion if companion is not None else self.companion(),
+                         ensure_ascii=False, indent=2).encode()
+        return merge(**{"parent": self.parent, "expected_parent_sha256": self.parent_pin,
+                        "companion": raw, "expected_companion_sha256": hashlib.sha256(raw).hexdigest(),
+                        **changes})
+
+    def test_literal_unicode_anchor_general_and_unresolved_preserve_all_originals(self):
+        from .prepare_partition import prepare
+        from .native_transport import decode_transport
+        supplied = self.companion([self.ref(), self.ref("C002", None, source_locator=None),
+                                    self.ref("C003", "REPEATED"), self.ref("C004", "NOT PRESENT")])
+        raw = json.dumps(supplied, ensure_ascii=False, indent=2).encode()
+        result = self.merge(supplied)
+        preview = read_bundle(result.raw)
+        original = read_bundle(self.parent)
+        self.assertEqual(preview["assets"], original["assets"])
+        self.assertEqual(preview["sources"][:-1], original["sources"])
+        companion_source = preview["sources"][-1]
+        self.assertEqual(companion_source["kind"], "SCIENTIFIC_REFERENCES")
+        self.assertEqual(companion_source["sha256"], hashlib.sha256(raw).hexdigest())
+        for before, after in zip(original["records"], preview["records"], strict=True):
+            for key in ("id", "title", "category", "source", "question", "answer", "recording"):
+                self.assertEqual(before[key], after[key])
+        with zipfile.ZipFile(io.BytesIO(result.raw)) as archive:
+            self.assertEqual(archive.read(companion_source["path"]), raw)
+            for name, value in self.files.items(): self.assertEqual(archive.read(name), value)
+        self.assertEqual(preview["records"][0]["citations"][0], original["records"][0]["citations"][0])
+        literal, general = preview["records"][0]["citations"][1:]
+        text = preview["records"][0]["answer"][0]["text"]
+        self.assertEqual(literal["block_id"], "a1")
+        self.assertEqual(text[literal["start"]:literal["end"]], supplied["fatwas"][0]["references"][0]["quote"])
+        self.assertEqual(literal["source"], {"source_id": companion_source["id"], "locator": "/fatwas/0/references/0"})
+        self.assertEqual(general["source"]["locator"], "/fatwas/0/references/1")
+        self.assertTrue(all(general[k] is None for k in ("block_id", "start", "end", "quote")))
+        self.assertEqual({literal["status"], general["status"]}, {"SUPPLIED_UNVERIFIED"})
+        self.assertEqual([(row["reference_id"], row["reason"]) for row in result.review],
+                         [("C003", "AMBIGUOUS_LITERAL_QUOTE"), ("C004", "LITERAL_QUOTE_NOT_FOUND")])
+        self.assertEqual(result.receipt["merged_anchored_count"], 1)
+        self.assertEqual(result.receipt["merged_general_count"], 1)
+        self.assertEqual(result.receipt["unresolved_count"], 2)
+        for claim in ("scientific_approval", "source_rights_verified", "publication_authorized"):
+            self.assertFalse(result.receipt[claim])
+        from .partitioner import verify_partition_transfer
+        admitted = prepare(parent=result.raw, expected_parent_sha256=result.receipt["merged_sha256"])
+        self.assertIsNotNone(admitted.carrier)
+        decoded = decode_transport(admitted.carrier)
+        transfer = verify_partition_transfer(parent=result.raw, expected_parent_sha256=result.receipt["merged_sha256"],
+                                              parts=decoded.parts, lineage=decoded.lineage)
+        self.assertTrue(transfer["parent_bytes_verified"])
+        with zipfile.ZipFile(io.BytesIO(decoded.parts[0])) as archive:
+            self.assertEqual(archive.read(companion_source["path"]), raw)
+
+    def test_duplicate_unknown_wrong_types_and_pins_reject_whole_merge(self):
+        cases = [self.companion(fatwa_id="1"), self.companion(fatwa_id=1),
+                 self.companion([self.ref(), self.ref()]), self.companion([self.ref("R1")]),
+                 self.companion([self.ref(url="http://example.org")]),
+                 self.companion([self.ref(source_id="W")]),
+                 self.companion([self.ref(quote="")])]
+        duplicate = self.companion(); duplicate["fatwas"].append(duplicate["fatwas"][0]); cases.append(duplicate)
+        for index, candidate in enumerate(cases):
+            with self.subTest(index=index), self.assertRaises(ArchiveError): self.merge(candidate)
+        for changes in ({"expected_parent_sha256":"0"*64}, {"expected_companion_sha256":"0"*64}):
+            with self.assertRaises(ArchiveError): self.merge(**changes)
+        raw = b'{"schema":"written-fatwa-scientific-companion.v1","schema":"bad","fatwas":[]}'
+        from .scientific_companion import merge
+        with self.assertRaises(ArchiveError): merge(parent=self.parent, expected_parent_sha256=self.parent_pin, companion=raw, expected_companion_sha256=hashlib.sha256(raw).hexdigest())
+
+    def test_cli_output_exclusive_and_metadata_only_receipt(self):
+        raw = json.dumps(self.companion([self.ref(), self.ref("C003", "NOT PRESENT")]), ensure_ascii=False).encode()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); parent = root / "parent.zip"; companion = root / "references.json"; out = root / "merged"
+            parent.write_bytes(self.parent); companion.write_bytes(raw)
+            command = [sys.executable, "-m", "tools.written_fatwa_preview.scientific_companion",
+                       "--parent", str(parent), "--parent-sha256", self.parent_pin,
+                       "--companion", str(companion), "--output-dir", str(out), "--companion-sha256"]
+            rejected = subprocess.run(command+["0"*64],capture_output=True,text=True)
+            self.assertEqual(rejected.returncode, 2); self.assertFalse(out.exists())
+            pin = hashlib.sha256(raw).hexdigest()
+            success = subprocess.run(command+[pin],capture_output=True,text=True)
+            self.assertEqual(success.returncode, 0, success.stderr)
+            receipt = json.loads(success.stdout)
+            self.assertEqual(receipt, json.loads((out/"receipt.json").read_bytes()))
+            self.assertEqual(receipt["merged_sha256"], hashlib.sha256((out/"merged.zip").read_bytes()).hexdigest())
+            self.assertNotIn("Neutral excerpt", success.stdout); self.assertNotIn("NOT PRESENT", success.stdout)
+            self.assertNotIn(str(root), success.stdout)
+            self.assertEqual(json.loads((out/"review.json").read_bytes())[0]["reference_id"], "C003")
+            self.assertEqual(receipt["review_sha256"], hashlib.sha256((out/"review.json").read_bytes()).hexdigest())
+            before = {p.name:p.read_bytes() for p in out.iterdir()}
+            repeated = subprocess.run(command+[pin],capture_output=True,text=True)
+            self.assertEqual(repeated.returncode, 2)
+            self.assertEqual(before,{p.name:p.read_bytes() for p in out.iterdir()})

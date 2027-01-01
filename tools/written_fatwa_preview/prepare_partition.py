@@ -51,7 +51,7 @@ def prepare(*, parent, expected_parent_sha256):
     return PreparedPartition(partition, carrier, report)
 
 
-def write_prepared(destination, prepared):
+def _write_private_files(destination, files):
     """Exclusive private directory; write the completion receipt last.
 
     Validate/prepare all bytes before invoking this function. Existing paths
@@ -81,17 +81,24 @@ def write_prepared(destination, prepared):
             temporary.unlink(missing_ok=True)
 
     try:
-        for ordinal, raw in enumerate(prepared.partition.parts, 1):
-            write(f"part-{ordinal:04d}.zip", raw)
-        write("lineage.json", contract.canonical(prepared.partition.lineage).encode("ascii"))
-        if prepared.carrier is not None:
-            write("set.fatwa-parts", prepared.carrier)
-        write("receipt.json", json.dumps(prepared.report, indent=2).encode("ascii"))
+        for name, raw in files:
+            write(name, raw)
     except OSError:
         for path in reversed(created):
             path.unlink(missing_ok=True)
         destination.rmdir()
         raise
+
+
+
+def write_prepared(destination, prepared):
+    files = [(f"part-{ordinal:04d}.zip", raw)
+             for ordinal, raw in enumerate(prepared.partition.parts, 1)]
+    files.append(("lineage.json", contract.canonical(prepared.partition.lineage).encode("ascii")))
+    if prepared.carrier is not None:
+        files.append(("set.fatwa-parts", prepared.carrier))
+    files.append(("receipt.json", json.dumps(prepared.report, indent=2).encode("ascii")))
+    _write_private_files(destination, files)
 
 
 def main(argv=None):

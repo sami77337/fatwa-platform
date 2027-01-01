@@ -42,6 +42,7 @@ LABELS = [
     "apps.requester_portal.workflow_tests",
     "apps.browser_audio.test_boundaries",
     "apps.scholarly_links.tests",
+    "apps.scholarly_links.test_lesson_research",
     "apps.public_knowledge.tests",
     "apps.public_knowledge.test_scholarly",
     "apps.public_knowledge.test_late_catalog",

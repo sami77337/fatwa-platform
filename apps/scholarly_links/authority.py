@@ -32,7 +32,7 @@ class ScholarlyAuthority(ABC):
         """Literal True for this exact identity, endpoint pair and immutable resource.
 
         MANAGE_LESSONS, READ_LESSON, READ_MEDIA, READ_LINK, PROPOSE, APPROVE,
-        REJECT and WITHDRAW are independent actions. Kinds are LESSON or one
+        REJECT, WITHDRAW and optional SEARCH_LESSON are independent actions. Kinds are LESSON or one
         of RELATED, REFERRED_BY_SHEIKH, DUPLICATE_OF, SUPERSEDES.
         This policy never replaces current MUFTI scope on either endpoint.
         It provides no anonymous, publication, download or export permission.
