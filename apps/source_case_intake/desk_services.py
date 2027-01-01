@@ -21,6 +21,7 @@ from .models import (
     SourceReceipt,
     SourceReviewNote,
 )
+from .privacy_binding import SourceBindingAdmission
 
 PAGE_SIZE = 25
 STATUS_LABELS = {
@@ -411,21 +412,28 @@ def record_note(
 
 
 @mutation_service
-def resume(*, receipt_id, subject_id, provider, synthetic_fixtures_only=False):
+def resume(*, receipt_id, subject_id, provider, expected_source_sha256=None,
+           expected_notes_version=None, synthetic_fixtures_only=False):
     """Resume the existing deterministic pipeline after a failed apply, never override review."""
     _actor(subject_id, provider, synthetic_fixtures_only)
     before = intake._reviewer(provider, subject_id)
     with synthetic_queue_atomic():
         row = intake._receipt(receipt_id)
         intake._lock(row.source, row.account)
+        if expected_source_sha256 is not None and row.sha256 != expected_source_sha256:
+            raise IntakeError("source_receipt_changed")
+        if expected_notes_version is not None and row.review_notes.count() != expected_notes_version:
+            raise IntakeError("source_notes_changed")
         if (
             EvidenceBinding.objects.filter(receipt=row).exists()
             or ReviewTicket.objects.filter(receipt=row).exists()
         ):
             raise IntakeError("pending_receipt_required")
+        admission = SourceBindingAdmission(row, actor=before, provider=provider)
         result = intake.process(receipt_id=row.pk, synthetic_fixtures_only=True)
         after = intake._reviewer(provider, subject_id)
         if before.auth_epoch != after.auth_epoch:
             raise IntakeError("review_identity_changed")
-        result.pop("token")
+        result = admission.complete(result)
+        result.pop("token", None)
         return result

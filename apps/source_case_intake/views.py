@@ -19,6 +19,8 @@ from apps.casework import services as cases
 from apps.casework_web.access import RequestDirectory, current_staff
 from apps.casework_web.guard import private
 from apps.casework_web.views import InvalidForm, _form, _integer, _provider
+from apps.data_privacy import integration as privacy
+from apps.delivery_queue.services import synthetic_queue_atomic
 from apps.editorial_workbench.reviewer_access import browser_proof
 from apps.intake_workflow.guards import SyntheticWriteDenied
 from apps.mufti_review.identity import IdentityUnavailable
@@ -116,7 +118,7 @@ def _proof(request, common, selected):
     )
 
 
-def _verify(request, common, fields):
+def _verify(request, common, fields, *, binding_transition=False):
     try:
         saved = signing.loads(fields["proof"], salt=SALT, max_age=900)
         value = saved["value"]
@@ -128,6 +130,11 @@ def _verify(request, common, fields):
             or not compare_digest(saved["browser"], expected)
         ):
             raise ValueError
+        if binding_transition:
+            # The owned transition service revalidates the exact unbound
+            # receipt and its old READ under lock. A general detail projection
+            # would retain a stale source pin across this deliberate binding.
+            return value, None
         selected = desk_data.detail(receipt_id=fields["receipt_id"], **common)
         if selected["receipt"]["sha256"] != value["sha256"]:
             raise ValueError
@@ -287,7 +294,9 @@ def desk(request):
             return _page(
                 request, history=desk_data.timeline(case_id=selected_case["case_id"], **common)
             )
-        saved, selected = _verify(request, common, fields)
+        saved, selected = _verify(
+            request, common, fields, binding_transition=action in {"source_resolve", "source_resume"}
+        )
         if fields["confirm"] != "yes":
             raise InvalidForm("human_confirmation_required")
         if action == "source_note":
@@ -320,44 +329,53 @@ def desk(request):
                 result["receipt_id"],
                 "حُفظ الحدث الاصطناعي المحلي؛ لم يحدث اتصال بمزود.",
             )
-        if action == "source_resume":
-            desk_data.resume(**common, receipt_id=fields["receipt_id"])
-            return _listing(
-                request,
-                common,
-                notice="استؤنفت معالجة الحدث المحفوظ. يبقى الربط الملتبس للمراجعة البشرية.",
-            )
-        if action == "source_resolve":
-            if not selected["can_resolve"]:
-                raise IntakeError("correlation_review_required")
-            params = {}
-            if fields["decision"] == "FOLLOWUP":
-                versions = saved["targets"].get(fields["case_id"])
-                if versions is None:
-                    raise InvalidForm("case_not_offered")
-                params = dict(
-                    case_id=fields["case_id"],
-                    token=fields["token"],
-                    expected_revision=versions[0],
-                    expected_evidence_version=versions[1],
-                )
-            elif fields["decision"] != "NEW_CASE" or fields["case_id"] or fields["token"]:
-                raise InvalidForm("invalid_split_fields")
-            result = services.resolve_review(
-                **common,
-                receipt_id=fields["receipt_id"],
-                action=fields["decision"],
-                note=fields["note"],
-                expected_notes_version=saved["notes_version"],
-                **params,
-            )
-            # A new case grants no staff scope. Never expose its requester capability.
-            return _listing(
-                request,
-                common,
-                resolved=result["public_ref"],
-                notice="حُفظ قرار الربط البشري. فتح القضية يتطلب نطاقها المستقل؛ لم يُرسل شيء.",
-            )
+        if action in {"source_resume", "source_resolve"}:
+            # This local synthetic mutation owns its ACK rendering: a privacy
+            # or identity callback changing during composition must roll back
+            # before commit. The outer response/session guards are retained.
+            with synthetic_queue_atomic(), privacy.projection(atomic=False) as guard:
+                if action == "source_resume":
+                    desk_data.resume(
+                        **common, receipt_id=fields["receipt_id"],
+                        expected_source_sha256=saved["sha256"], expected_notes_version=saved["notes_version"]
+                    )
+                    response = _listing(
+                        request,
+                        common,
+                        notice="استؤنفت معالجة الحدث المحفوظ. يبقى الربط الملتبس للمراجعة البشرية.",
+                    )
+                else:
+                    params = {}
+                    if fields["decision"] == "FOLLOWUP":
+                        versions = saved["targets"].get(fields["case_id"])
+                        if versions is None:
+                            raise InvalidForm("case_not_offered")
+                        params = dict(
+                            case_id=fields["case_id"],
+                            token=fields["token"],
+                            expected_revision=versions[0],
+                            expected_evidence_version=versions[1],
+                        )
+                    elif fields["decision"] != "NEW_CASE" or fields["case_id"] or fields["token"]:
+                        raise InvalidForm("invalid_split_fields")
+                    result = services.resolve_review(
+                        **common,
+                        receipt_id=fields["receipt_id"],
+                        action=fields["decision"],
+                        note=fields["note"],
+                        expected_notes_version=saved["notes_version"],
+                        expected_source_sha256=saved["sha256"],
+                        **params,
+                    )
+                    # A new case grants no staff scope. Never expose its requester capability.
+                    response = _listing(
+                        request,
+                        common,
+                        resolved=result["public_ref"],
+                        notice="حُفظ قرار الربط البشري. فتح القضية يتطلب نطاقها المستقل؛ لم يُرسل شيء.",
+                    )
+                guard.callbacks()
+                return response
         if not selected["receipt"]["case_id"] or saved["case_versions"] is None:
             raise IntakeError("declared_bound_attachment_required")
         upload = request.FILES["attachment"]

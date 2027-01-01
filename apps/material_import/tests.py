@@ -721,6 +721,40 @@ class ImportNativeTests(ImportFixture, TransactionTestCase):
         self.assertIn("no-store", page["Cache-Control"])
         self.assertEqual(LibraryDecision.objects.count(), 0)
 
+    def test_native_file_conflict_compares_current_and_proposed_metadata(self):
+        old_raw = b"private-synthetic-old-reference-content"
+        new_raw = b"private-synthetic-incoming-reference-content"
+        identity = "file-conflict"
+        values = payload()
+        self.write(namespace="synthetic-import", external_id=identity, payload=values,
+                   file_bytes=old_raw, filename="old-reference.txt", media_type="text/plain")
+        bundle = archive([source_row(identity, file_member="files/incoming.txt")],
+                         [("files/incoming.txt", "incoming-reference.txt", "text/plain", new_raw)])
+        batch = self.plan(self.configure(services.stage(
+            **self.common, raw=bundle, filename="bundle.zip", namespace="synthetic-import",
+            provenance=values["provenance"], rights_basis=values["rights_basis"], request_key=uuid.uuid4(),
+        )))
+        row = batch["plan"]["report"]["rows"][0]
+        self.assertEqual(row["reason"], "human_conflict")
+        self.assertEqual(row["changed_fields"], ["file"])
+        client = self.login()
+        page = post(client, {"case_ref": self.receipt["public_ref"], "batch_id": batch["id"], "action": "mi_batch"})
+        self.assertContains(page, 'data-import-file="current"')
+        self.assertContains(page, 'data-import-file="proposed"')
+        for filename, raw in (("old-reference.txt", old_raw), ("incoming-reference.txt", new_raw)):
+            self.assertContains(page, filename)
+            self.assertContains(page, sha256(raw).hexdigest())
+            self.assertNotContains(page, raw.decode())
+        self.assertEqual(LibraryVersion.objects.count(), 1)
+        self.assertEqual(LibraryDecision.objects.count(), 0)
+        self.write(namespace="synthetic-import", external_id=identity, payload=values,
+                   file_bytes=b"replacement", filename="replacement.txt", media_type="text/plain", expected_version=1)
+        stale = post(client, {"case_ref": self.receipt["public_ref"], "batch_id": batch["id"], "action": "mi_batch"})
+        self.assertNotContains(stale, 'data-import-file="current"')
+        self.assertNotContains(stale, 'data-import-file="proposed"')
+        self.assertNotContains(stale, sha256(old_raw).hexdigest())
+        self.assertNotContains(stale, sha256(new_raw).hexdigest())
+
     def test_native_prepared_diff_stays_historical_after_update_and_skip(self):
         old_title = "عنوان تحديث قديم اصطناعي"
         new_title = "عنوان تحديث جديد اصطناعي"

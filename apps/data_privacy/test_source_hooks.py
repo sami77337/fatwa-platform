@@ -1,6 +1,8 @@
 """Existing source originals, public fatwas and citation metadata retain privacy."""
 
 import json
+import os
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.test import Client, TransactionTestCase, override_settings
@@ -12,9 +14,10 @@ from apps.experimental_publication.models import PublicationEdition
 from apps.library_preview import services as preview
 from apps.library_preview.tests import ENABLED as PREVIEW_FEATURES
 from apps.library_preview.tests import PreviewFixture
-from apps.source_case_intake import desk_services
+from apps.record_suppression.test_support import SuppressionFixture
+from apps.source_case_intake import desk_services, simulators
 from apps.source_case_intake import http_tests as intake_http
-from apps.source_case_intake import services as intake, simulators
+from apps.source_case_intake import services as intake
 from apps.source_rights import services as rights
 from apps.source_rights.tests import Authority as RightsAuthority
 from tests.casework.test_http import Directory, post
@@ -159,7 +162,7 @@ class PublicSourcePrivacyTests(ExactGrants, PreviewFixture, TransactionTestCase)
 
 
 @override_settings(**intake_http.DESK_SETTINGS)
-class SourceIntakePrivacyTests(PrivacyFixture, TransactionTestCase):
+class SourceIntakePrivacyTests(PrivacyFixture, SuppressionFixture, TransactionTestCase):
     # Reuse the exact native source fixture without inheriting its unrelated tests.
     def setUp(self):
         intake_http.SourceDeskHTTPTests.setUp(self)
@@ -182,6 +185,478 @@ class SourceIntakePrivacyTests(PrivacyFixture, TransactionTestCase):
         if not services.history(target):
             self.classify(target)
         return [self.allow(target, "CONFIDENTIAL", action) for action in actions]
+
+    def transition_state(self, receipt_id):
+        from apps.casework.models import Case, CaseEvent, CaseEvidence, CaseSource
+        from apps.delivery_queue.models import RequesterTrackingToken
+        from apps.source_case_intake.models import EvidenceBinding, ReviewTicket, SourceReceipt
+
+        from .models import ClassificationRevision
+
+        row = SourceReceipt.objects.get(pk=receipt_id)
+        models = (Case, CaseEvidence, CaseEvent, CaseSource, RequesterTrackingToken,
+                  EvidenceBinding, ReviewTicket, ClassificationRevision)
+        target = locate("SOURCE_RECEIPT", receipt_id)
+        return {
+            "counts": [model.objects.count() for model in models],
+            "raw": bytes(row.raw),
+            "sha256": row.sha256,
+            "target": target,
+            "history": [entry.digest for entry in services.history(target)],
+        }
+
+    def test_direct_split_classify_only_cannot_create_case_or_binding(self):
+        receipt_id = self.held["receipt_id"]
+        target = locate("SOURCE_RECEIPT", receipt_id)
+        self.classify(target)
+        self.assertIsNone(target.case_id)
+        before = self.transition_state(receipt_id)
+        with self.assertRaises(services.PrivacyDenied):
+            intake.resolve_review(
+                **self.common, receipt_id=receipt_id, action="NEW_CASE",
+                note="قرار فصل اصطناعي",
+            )
+        self.assertEqual(self.transition_state(receipt_id), before)
+
+    def test_direct_pending_resume_classify_only_cannot_create_case_or_binding(self):
+        pending = intake.capture(
+            raw=simulators.telegram(8, sender=333),
+            context=simulators.context("telegram"),
+            synthetic_fixtures_only=True,
+        )
+        target = locate("SOURCE_RECEIPT", pending.pk)
+        self.classify(target)
+        self.assertEqual(intake._result(pending)["status"], "PENDING")
+        before = self.transition_state(pending.pk)
+        with self.assertRaises(services.PrivacyDenied):
+            desk_services.resume(**self.common, receipt_id=pending.pk)
+        self.assertEqual(self.transition_state(pending.pk), before)
+        self.assertEqual(intake._result(pending)["status"], "PENDING")
+
+    def test_direct_split_prebind_read_revocation_rolls_back_owned_mutation(self):
+        receipt_id = self.held["receipt_id"]
+        old_target = locate("SOURCE_RECEIPT", receipt_id)
+        self.classify(old_target)
+        read = self.allow(old_target, "CONFIDENTIAL", "READ")
+        before = self.transition_state(receipt_id)
+        original = intake._new_case
+        created = []
+
+        def revoke_during_write(*args, **kwargs):
+            result = original(*args, **kwargs)
+            created.append(result["case_id"])
+            self.authority.grants.pop(read)
+            return result
+
+        with patch.object(intake, "_new_case", side_effect=revoke_during_write):
+            with self.assertRaises(services.PrivacyDenied):
+                intake.resolve_review(
+                    **self.common, receipt_id=receipt_id, action="NEW_CASE",
+                    note="قرار فصل اصطناعي",
+                )
+        self.assertEqual(len(created), 1)
+        self.assertEqual(self.transition_state(receipt_id), before)
+
+    def test_direct_split_valid_prebind_read_never_reclassifies_bound_source(self):
+        receipt_id = self.held["receipt_id"]
+        old_target = locate("SOURCE_RECEIPT", receipt_id)
+        self.classify(old_target)
+        self.allow(old_target, "CONFIDENTIAL", "READ")
+        old_history = [entry.digest for entry in services.history(old_target)]
+        result = intake.resolve_review(
+            **self.common, receipt_id=receipt_id, action="NEW_CASE",
+            note="قرار فصل اصطناعي",
+        )
+        self.assertEqual(result["status"], "CREATED")
+        new_target = locate("SOURCE_RECEIPT", receipt_id)
+        self.assertIsNotNone(new_target.case_id)
+        self.assertNotEqual(old_target.source_digest, new_target.source_digest)
+        self.assertEqual([entry.digest for entry in services.history(new_target)], old_history)
+        self.assertNotIn(new_target.case_ref, self.directory.current.case_keys)
+        with self.assertRaisesMessage(
+            services.PrivacyDenied, "privacy_classification_source_changed"
+        ):
+            services.current(new_target)
+        with self.assertRaises(services.PrivacyDenied):
+            services.require("SOURCE_RECEIPT", receipt_id, principal=self.principal())
+
+
+    def test_native_privacy_response_binding_returns_only_opaque_ack(self):
+        from copy import copy
+
+        from django.conf import settings
+
+        from apps.source_case_intake.models import EvidenceBinding
+
+        receipt_id = self.held["receipt_id"]
+        self.admit("SOURCE_RECEIPT", receipt_id, "READ", "SEARCH")
+        old = locate("SOURCE_RECEIPT", receipt_id)
+        before_history = [entry.digest for entry in services.history(old)]
+        middleware = ["apps.data_privacy.integration.PrivacyResponses", *settings.MIDDLEWARE]
+        with override_settings(MIDDLEWARE=middleware):
+            # A fresh handler loads the actual response middleware rather than
+            # reusing the fixture client's already initialized legacy handler.
+            client = Client(enforce_csrf_checks=True, REMOTE_ADDR="127.0.0.1",
+                            HTTP_HOST="127.0.0.1")
+            client.cookies = copy(self.client.cookies)
+            self.client = client
+            self.page = client.get(intake_http.PATH)
+            page = intake_http.SourceDeskHTTPTests.open(self, self.held)
+            self.assertEqual(page.status_code, 200)
+            fields = intake_http.SourceDeskHTTPTests.decision(
+                self, page, decision="NEW_CASE", case_id="", token=""
+            )
+            result = post(client, intake_http.PATH, fields, page)
+        self.assertEqual(result.status_code, 200, result.content)
+        binding = EvidenceBinding.objects.get(receipt_id=receipt_id)
+        self.assertContains(result, binding.case.public_ref)
+        self.assertNotContains(result, "rt_")
+        self.assertNotContains(result, str(binding.case_id))
+        self.assertNotContains(result, self.held["sha256"])
+        self.assertNotIn(binding.case.public_ref, self.directory.current.case_keys)
+        new = locate("SOURCE_RECEIPT", receipt_id)
+        self.assertEqual([entry.digest for entry in services.history(new)], before_history)
+        with self.assertRaisesMessage(
+            services.PrivacyDenied, "privacy_classification_source_changed"
+        ):
+            services.current(new)
+
+    def test_native_stale_split_form_lost_read_creates_no_binding(self):
+        receipt_id = self.held["receipt_id"]
+        read, _ = self.admit("SOURCE_RECEIPT", receipt_id, "READ", "SEARCH")
+        page = intake_http.SourceDeskHTTPTests.open(self, self.held)
+        self.assertEqual(page.status_code, 200)
+        fields = intake_http.SourceDeskHTTPTests.decision(
+            self, page, decision="NEW_CASE", case_id="", token=""
+        )
+        before = self.transition_state(receipt_id)
+        self.authority.grants.pop(read)
+        response = post(self.client, intake_http.PATH, fields, page)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.transition_state(receipt_id), before)
+
+
+    def test_direct_followup_consumes_independent_old_source_and_target_reads(self):
+        from apps.source_case_intake.models import EvidenceBinding
+
+        receipt_id = self.held["receipt_id"]
+        case = cases.Case.objects.get(pk=self.root["case_id"])
+        source_pin = locate("SOURCE_RECEIPT", self.root["receipt_id"])
+        case_pin = locate("CASE", case.pk)
+        self.admit("SOURCE_RECEIPT", self.root["receipt_id"], "READ")
+        self.admit("SOURCE_RECEIPT", receipt_id, "READ")
+        self.classify(case_pin)
+        # A valid requester token cannot substitute for the staff target READ.
+        requester = services.requester_principal(case, cases._digest(self.root["token"]))
+        for pin in (case_pin, source_pin):
+            self.allow(pin, "CONFIDENTIAL", "READ", principal=requester)
+        before = self.transition_state(receipt_id)
+        params = dict(
+            **self.common, receipt_id=receipt_id, action="FOLLOWUP",
+            note="قرار ربط اصطناعي", case_id=str(case.pk), token=self.root["token"],
+            expected_revision=case.revision, expected_evidence_version=case.evidence_version,
+        )
+        with self.assertRaises(services.PrivacyDenied):
+            intake.resolve_review(**params)
+        self.assertEqual(self.transition_state(receipt_id), before)
+        self.allow(case_pin, "CONFIDENTIAL", "READ")
+        result = intake.resolve_review(**params)
+        self.assertEqual(result["status"], "FOLLOWUP")
+        self.assertEqual(result["public_ref"], self.root["public_ref"])
+        self.assertIsNone(result["token"])
+        binding = EvidenceBinding.objects.get(receipt_id=receipt_id)
+        self.assertEqual(binding.case_id, case.pk)
+        self.assertEqual(binding.evidence.version, 2)
+        case.refresh_from_db()
+        self.assertEqual(case.evidence_version, 2)
+        new = locate("SOURCE_RECEIPT", receipt_id)
+        self.assertEqual([entry.digest for entry in services.history(new)], before["history"])
+        with self.assertRaisesMessage(
+            services.PrivacyDenied, "privacy_classification_source_changed"
+        ):
+            services.current(new)
+
+    def test_native_privacy_response_pending_resume_bind_returns_opaque_ack(self):
+        from copy import copy
+
+        from django.conf import settings
+
+        from apps.source_case_intake.models import EvidenceBinding
+        from tests.casework.test_http import hidden
+
+        pending = intake.capture(
+            raw=simulators.telegram(8, sender=333),
+            context=simulators.context("telegram"),
+            synthetic_fixtures_only=True,
+        )
+        self.admit("SOURCE_RECEIPT", pending.pk, "READ", "SEARCH")
+        old = locate("SOURCE_RECEIPT", pending.pk)
+        history = [entry.digest for entry in services.history(old)]
+        middleware = ["apps.data_privacy.integration.PrivacyResponses", *settings.MIDDLEWARE]
+        with override_settings(MIDDLEWARE=middleware):
+            client = Client(enforce_csrf_checks=True, REMOTE_ADDR="127.0.0.1",
+                            HTTP_HOST="127.0.0.1")
+            client.cookies = copy(self.client.cookies)
+            page = post(client, intake_http.PATH, {
+                "action": "source_open", "receipt_id": str(pending.pk),
+            }, self.page)
+            self.assertEqual(page.status_code, 200)
+            result = post(client, intake_http.PATH, {
+                "action": "source_resume", "receipt_id": str(pending.pk),
+                "proof": hidden(page, "proof"), "confirm": "yes",
+            }, page)
+        self.assertEqual(result.status_code, 200, result.content)
+        binding = EvidenceBinding.objects.get(receipt=pending)
+        self.assertContains(result, "استؤنفت معالجة الحدث المحفوظ")
+        self.assertNotContains(result, str(binding.case_id))
+        self.assertNotContains(result, binding.case.public_ref)
+        self.assertNotContains(result, pending.sha256)
+        self.assertNotContains(result, "rt_")
+        new = locate("SOURCE_RECEIPT", pending.pk)
+        self.assertNotIn(new.case_ref, self.directory.current.case_keys)
+        self.assertEqual([entry.digest for entry in services.history(new)], history)
+        with self.assertRaisesMessage(
+            services.PrivacyDenied, "privacy_classification_source_changed"
+        ):
+            services.current(new)
+
+    def test_native_render_late_revocation_rolls_back_source_binding(self):
+        from copy import copy
+
+        from django.conf import settings
+
+        from apps.source_case_intake import views
+
+        receipt_id = self.held["receipt_id"]
+        read, _ = self.admit("SOURCE_RECEIPT", receipt_id, "READ", "SEARCH")
+        before = self.transition_state(receipt_id)
+        original = views._page
+        revoked = []
+
+        def revoke_on_ack(*args, **kwargs):
+            rendered = original(*args, **kwargs)
+            if kwargs.get("resolved"):
+                revoked.append(True)
+                self.authority.grants.pop(read)
+            return rendered
+
+        middleware = ["apps.data_privacy.integration.PrivacyResponses", *settings.MIDDLEWARE]
+        with override_settings(MIDDLEWARE=middleware):
+            client = Client(enforce_csrf_checks=True, REMOTE_ADDR="127.0.0.1",
+                            HTTP_HOST="127.0.0.1")
+            client.cookies = copy(self.client.cookies)
+            self.client = client
+            self.page = client.get(intake_http.PATH)
+            page = intake_http.SourceDeskHTTPTests.open(self, self.held)
+            fields = intake_http.SourceDeskHTTPTests.decision(
+                self, page, decision="NEW_CASE", case_id="", token=""
+            )
+            with patch.object(views, "_page", side_effect=revoke_on_ack):
+                result = post(client, intake_http.PATH, fields, page)
+        self.assertTrue(revoked)
+        self.assertEqual(result.status_code, 404)
+        self.assertNotContains(result, b"rt_", status_code=404)
+        self.assertEqual(self.transition_state(receipt_id), before)
+
+    def test_direct_split_suppression_snapshot_change_rolls_back_owned_mutation(self):
+        from apps.record_suppression import store as suppression
+        from apps.record_suppression.catalog import SuppressionDenied
+
+        receipt_id = self.held["receipt_id"]
+        self.admit("SOURCE_RECEIPT", receipt_id, "READ")
+        before = self.transition_state(receipt_id)
+        original = intake._new_case
+        changed = []
+
+        class JournalPin:
+            # Unit-injected snapshot failure at the actual native mutation
+            # boundary; this does not simulate or certify a POSIX journal.
+            heads = {}
+
+            def final_pins(self):
+                if changed:
+                    raise SuppressionDenied("suppression_decision_changed")
+
+        def change_during_write(*args, **kwargs):
+            result = original(*args, **kwargs)
+            changed.append(True)
+            return result
+
+        with patch.object(suppression, "snapshot", return_value=JournalPin()):
+            with patch.object(intake, "_new_case", side_effect=change_during_write):
+                with self.assertRaisesMessage(
+                    SuppressionDenied, "suppression_decision_changed"
+                ):
+                    intake.resolve_review(
+                        **self.common, receipt_id=receipt_id, action="NEW_CASE",
+                        note="قرار فصل اصطناعي",
+                    )
+        self.assertTrue(changed)
+        self.assertEqual(self.transition_state(receipt_id), before)
+
+
+    @skipUnless(os.name == "posix", "real suppression journal requires POSIX flock/fsync")
+    def test_configured_suppression_journal_prior_history_blocks_binding(self):
+        from apps.record_suppression import store as suppression
+        from apps.record_suppression.catalog import SuppressionDenied
+        from apps.source_case_intake.models import EvidenceBinding
+
+        held = self.held["receipt_id"]
+        pending = intake.capture(
+            raw=simulators.telegram(8, sender=333),
+            context=simulators.context("telegram"),
+            synthetic_fixtures_only=True,
+        )
+        self.admit("SOURCE_RECEIPT", held, "READ")
+        self.admit("SOURCE_RECEIPT", pending.pk, "READ")
+        self.enable_suppression(
+            [("SOURCE_RECEIPT", held)], subjects=(self.directory.current.subject_id,)
+        )
+        self.assertEqual(suppression.snapshot().events, [])
+        kwargs = dict(kind="SOURCE_RECEIPT", identifier=held,
+                      subject=self.directory.current.subject_id)
+        self.change(**kwargs)
+        self.assertEqual(suppression.snapshot().heads[("SOURCE_RECEIPT", held)]["state"],
+                         "SOFT_DELETED")
+        before = self.transition_state(held)
+        with self.assertRaises(SuppressionDenied):
+            intake.resolve_review(**self.common, receipt_id=held, action="NEW_CASE",
+                                  note="synthetic decision")
+        self.assertEqual(self.transition_state(held), before)
+        self.change("RESTORE", **kwargs)
+        saved = suppression.snapshot()
+        self.assertEqual(saved.heads[("SOURCE_RECEIPT", held)]["state"], "RESTORED")
+        self.assertEqual(len(saved.events), 2)
+        with self.assertRaisesMessage(SuppressionDenied, "suppression_source_binding_requires_review"):
+            intake.resolve_review(**self.common, receipt_id=held, action="NEW_CASE",
+                                  note="synthetic decision")
+        self.assertEqual(self.transition_state(held), before)
+        # An unrelated, unsuppressed source remains eligible under this real
+        # nonempty journal, without moving any decision or inheriting a grant.
+        self.assertEqual(desk_services.resume(**self.common, receipt_id=pending.pk)["status"], "CREATED")
+        self.assertTrue(EvidenceBinding.objects.filter(receipt=pending).exists())
+        self.assertEqual(suppression.snapshot().watermark, saved.watermark)
+        self.assertEqual(suppression.snapshot().events, saved.events)
+
+    @skipUnless(os.name == "posix", "real suppression journal requires POSIX flock/fsync")
+    def test_configured_suppression_journal_changed_during_binding_rolls_back(self):
+        from apps.record_suppression import store as suppression
+        from apps.record_suppression.catalog import SuppressionDenied
+
+        held = self.held["receipt_id"]
+        pending = intake.capture(
+            raw=simulators.telegram(8, sender=333),
+            context=simulators.context("telegram"),
+            synthetic_fixtures_only=True,
+        )
+        pending_id = str(pending.pk)
+        self.admit("SOURCE_RECEIPT", held, "READ")
+        self.enable_suppression(
+            [("SOURCE_RECEIPT", pending_id)], subjects=(self.directory.current.subject_id,)
+        )
+        before = self.transition_state(held)
+        original = intake._new_case
+        changed = []
+
+        def suppress_other_source(*args, **kwargs):
+            result = original(*args, **kwargs)
+            decision = self.change(kind="SOURCE_RECEIPT", identifier=pending_id,
+                                   subject=self.directory.current.subject_id)
+            changed.append(decision["state"])
+            return result
+
+        with patch.object(intake, "_new_case", side_effect=suppress_other_source):
+            with self.assertRaisesMessage(SuppressionDenied, "suppression_decision_changed"):
+                intake.resolve_review(**self.common, receipt_id=held, action="NEW_CASE",
+                                      note="synthetic decision")
+        self.assertEqual(changed, ["SOFT_DELETED"])
+        self.assertEqual(self.transition_state(held), before)
+        # The journal is intentionally external, so its appended decision
+        # survives the SQL rollback. A fresh request fails closed instead of
+        # adopting an old prefix; explicit reconciliation is required.
+        with self.assertRaisesMessage(SuppressionDenied, "suppression_reconciliation_required"):
+            suppression.snapshot()
+        floor = suppression.snapshot(allow_pending=True)
+        self.assertEqual(len(floor.events), 1)
+        self.assertEqual(floor.saved, [])
+        self.assertEqual(floor.heads[("SOURCE_RECEIPT", pending_id)]["state"], "SOFT_DELETED")
+
+    def test_native_staff_session_use_revoked_during_binding_ack_render(self):
+        from django.conf import settings
+
+        from apps.source_case_intake import views
+        from apps.staff_sessions.authority import ReauthenticationRule, SessionAuthority
+        from apps.staff_sessions.models import Session
+
+        directory = self.directory
+
+        class CurrentAuthority(SessionAuthority):
+            denied = False
+
+            def projection_epoch(self):
+                return repr(("synthetic-source-session-v1", self.denied))
+
+            def permits(self, **values):
+                resource = values["resource"]
+                return (
+                    values["subject_id"] == directory.current.subject_id
+                    and values["provider_id"] == directory.provider_id
+                    and values["action"] in {"ISSUE", "USE"}
+                    and not self.denied
+                    and resource["subject_id"] == directory.current.subject_id
+                    and resource["surface"] == "CASEWORK"
+                )
+
+            def reauthentication(self, **values):
+                return ReauthenticationRule(True, 90)
+
+        session = CurrentAuthority()
+        receipt_id = self.held["receipt_id"]
+        self.admit("SOURCE_RECEIPT", receipt_id, "READ", "SEARCH")
+        before = self.transition_state(receipt_id)
+        original = views._page
+        revoked = []
+
+        def revoke_after_render(*args, **kwargs):
+            rendered = original(*args, **kwargs)
+            if kwargs.get("resolved"):
+                revoked.append(True)
+                session.denied = True
+            return rendered
+
+        middleware = [
+            "apps.staff_sessions.middleware.SessionContext",
+            "apps.data_privacy.integration.PrivacyResponses",
+            *settings.MIDDLEWARE,
+        ]
+        with override_settings(
+            MIDDLEWARE=middleware,
+            FATWA_STAFF_SESSIONS_ENABLED=True,
+            FATWA_STAFF_SESSION_RUNTIME_EPOCH="synthetic-source-binding-session-v1",
+            FATWA_STAFF_SESSION_AUTHORITY=session,
+        ):
+            client = Client(enforce_csrf_checks=True, REMOTE_ADDR="127.0.0.1",
+                            HTTP_HOST="127.0.0.1")
+            login_page = client.get(intake_http.PATH + "login/")
+            response = post(client, intake_http.PATH + "login/",
+                            {"credential": directory.credential}, login_page)
+            self.assertEqual(response.status_code, 303, response.content)
+            self.assertEqual(Session.objects.count(), 1)
+            self.client = client
+            self.page = client.get(intake_http.PATH)
+            self.assertEqual(self.page.status_code, 200, self.page.content)
+            page = intake_http.SourceDeskHTTPTests.open(self, self.held)
+            self.assertEqual(page.status_code, 200, page.content)
+            fields = intake_http.SourceDeskHTTPTests.decision(
+                self, page, decision="NEW_CASE", case_id="", token=""
+            )
+            with patch.object(views, "_page", side_effect=revoke_after_render):
+                response = post(client, intake_http.PATH, fields, page)
+        self.assertTrue(revoked)
+        self.assertIn(response.status_code, (403, 404))
+        self.assertNotContains(response, "rt_", status_code=response.status_code)
+        self.assertNotContains(response, self.held["sha256"], status_code=response.status_code)
+        self.assertEqual(self.transition_state(receipt_id), before)
 
     def test_native_source_attachment_staff_read_revocation_rolls_back_mutation(self):
         from apps.case_attachments.models import CaseAttachment
