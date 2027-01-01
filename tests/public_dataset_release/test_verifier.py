@@ -311,3 +311,194 @@ class VerificationTests(unittest.TestCase):
             self.rights["synthetic-item-1"], source_sha256=Equal())
         with self.assertRaises(v.ReleaseError):
             self.verify()
+
+    def next_version(self):
+        prior = self.verify()
+        prior_raw, prior_files = self.raw, self.files.copy()
+        self.manifest["version"] = 2
+        self.manifest["previous_manifest_sha256"] = prior.manifest_sha256
+        self.manifest["release_date"] = "2026-12-28"
+        self.refresh()
+        return prior, prior_raw, prior_files
+
+    def inspect(self, *, prior=None, prior_raw=None, prior_files=None, head=None,
+                release=None, item=None, epoch=lambda: 1, clock=lambda: 100,
+                enabled=True, synthetic=True):
+        return v.inspect_transition(
+            self.raw, self.files, previous_current=head or (lambda: prior),
+            previous_raw=prior_raw, previous_files=prior_files,
+            release_current=release or (lambda: self.release),
+            item_current=item or self.rights.get, projection_epoch=epoch,
+            now=clock, enabled=enabled, synthetic=synthetic,
+        )
+
+    def test_transition_initial_is_read_only_and_explicitly_default_off(self):
+        with self.assertRaisesRegex(v.ReleaseError, "dataset_verifier_disabled"):
+            self.inspect(enabled=False, head=lambda: self.fail("head called despite disabled gate"))
+        with self.assertRaises(v.ReleaseError):
+            self.inspect(synthetic=1)
+        result = self.inspect()
+        self.assertEqual(result.verification, self.verify())
+        self.assertEqual((result.sources_added, result.sources_removed, result.sources_retained), (2, 0, 0))
+        self.assertEqual((result.files_added, result.files_removed, result.files_changed,
+                          result.files_unchanged), (2, 0, 0, 0))
+        self.assertIsNone(result.previous_manifest_sha256)
+        self.assertFalse(result.published)
+        self.assertFalse(result.previous_release_authenticated)
+
+    def test_transition_correction_delta_does_not_disclose_old_source_ids_or_bytes(self):
+        prior, prior_raw, prior_files = self.next_version()
+        item = self.manifest["items"][1]
+        item["source_version"] += 1
+        item["source_sha256"] = "9" * 64
+        self.files["items/0002.txt"] = b"synthetic corrected file"
+        self.manifest["files"][1].update(
+            size=len(self.files["items/0002.txt"]), sha256=sha(self.files["items/0002.txt"]),
+        )
+        self.manifest["fields"].append("synthetic-field-2")
+        self.manifest["license_terms_sha256"] = "4" * 64
+        self.refresh()
+        result = self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files)
+        self.assertEqual(result.verification, self.verify(previous=prior))
+        self.assertEqual(result.previous_manifest_sha256, prior.manifest_sha256)
+        self.assertEqual((result.sources_added,result.sources_removed,result.sources_retained), (1,1,1))
+        self.assertEqual((result.files_added,result.files_removed,result.files_changed,result.files_unchanged), (0,0,1,1))
+        self.assertEqual((result.items_added,result.items_removed,result.items_changed,result.items_unchanged), (0,0,1,1))
+        self.assertEqual((result.fields_added,result.fields_removed), (1,0))
+        self.assertIs(result.license_changed, True)
+        self.assertFalse(result.published)
+        self.assertFalse(result.previous_release_authenticated)
+        for source in MANIFEST["items"]:
+            self.assertNotIn(source["source_id"], repr(result))
+            self.assertNotIn(source["source_sha256"], repr(result))
+        self.assertNotIn("synthetic corrected file", repr(result))
+
+    def test_transition_same_immutable_source_version_conflicting_digest_rejected(self):
+        prior, prior_raw, prior_files = self.next_version()
+        self.manifest["items"][0]["source_sha256"] = "9" * 64
+        self.refresh()
+        # The existing verifier was never supplied historical manifest content.
+        self.assertEqual(self.verify(previous=prior).version, 2)
+        with self.assertRaisesRegex(v.ReleaseError, "source_version_digest_conflict"):
+            self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files)
+
+    def test_transition_exact_predecessor_manifest_receipt_and_bytes_required(self):
+        prior, prior_raw, prior_files = self.next_version()
+        for changed in (
+            {"prior_raw": prior_raw + b"\n"}, {"prior_files": None},
+            {"prior_files": {**prior_files, "items/0001.json": b"changed"}},
+            {"prior": replace(prior, total_bytes=prior.total_bytes + 1)},
+            {"prior": replace(prior, item_count=True)},
+        ):
+            with self.subTest(changed=changed), self.assertRaises(v.ReleaseError):
+                self.inspect(**{**dict(prior=prior, prior_raw=prior_raw, prior_files=prior_files), **changed})
+        with self.assertRaises(v.ReleaseError):
+            self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files, head=lambda: None)
+
+    def test_transition_late_current_head_and_rights_revocation_denies_all_deltas(self):
+        prior, prior_raw, prior_files = self.next_version()
+        reads = iter((prior, None))
+        with self.assertRaises(v.ReleaseError):
+            self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files, head=lambda: next(reads))
+        calls = {}
+        def revoke(identifier):
+            calls[identifier] = calls.get(identifier, 0) + 1
+            return self.rights[identifier] if calls[identifier] == 1 else None
+        with self.assertRaises(v.ReleaseError):
+            self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files, item=revoke)
+
+    def test_transition_final_snapshot_checks_old_mapping_after_all_callbacks(self):
+        prior, prior_raw, prior_files = self.next_version()
+        reads = []
+        def head():
+            reads.append(True)
+            if len(reads) == 2:
+                prior_files["items/0001.json"] = b"changed while final head checked"
+            return prior
+        with self.assertRaisesRegex(v.ReleaseError, "predecessor_file_snapshot_changed"):
+            self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files, head=head)
+
+    def test_transition_cross_final_head_callback_revokes_earlier_source_pin(self):
+        prior, prior_raw, prior_files = self.next_version()
+        epoch, reads = [1], []
+        def head():
+            reads.append(True)
+            if len(reads) == 2:
+                first = self.rights["synthetic-item-1"]
+                self.rights["synthetic-item-1"] = replace(first, public_version_current=False)
+                epoch[0] += 1
+            return prior
+        with self.assertRaisesRegex(v.ReleaseError, "authority_changed"):
+            self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files,
+                         head=head, epoch=lambda: epoch[0])
+        self.assertEqual(len(reads), 2)
+
+    def test_transition_final_head_callback_cannot_extend_finite_expiry(self):
+        prior, prior_raw, prior_files = self.next_version()
+        ticks, reads = [100], []
+        first = self.rights["synthetic-item-1"]
+        self.rights["synthetic-item-1"] = replace(first, expires_at=101)
+        def head():
+            reads.append(True)
+            if len(reads) == 2:
+                ticks[0] = 101
+            return prior
+        with self.assertRaisesRegex(v.ReleaseError, "redistribution_review_required"):
+            self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files,
+                         head=head, clock=lambda: ticks[0])
+
+    def test_transition_withdrawn_source_is_not_included_without_a_new_grant(self):
+        prior, prior_raw, prior_files = self.next_version()
+        second = self.rights["synthetic-item-2"]
+        self.rights["synthetic-item-2"] = replace(second, public_version_current=False)
+        with self.assertRaisesRegex(v.ReleaseError, "redistribution_review_required"):
+            self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files)
+        # Removing the item and its exact file creates a different version-two
+        # candidate. The fixture supplies a NEW exact review and grants; no old
+        # approval, rights or source bytes are copied from the predecessor.
+        self.manifest["items"].pop()
+        self.manifest["files"].pop()
+        self.files.pop("items/0002.txt")
+        self.refresh()
+        result = self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files)
+        self.assertEqual((result.sources_removed,result.items_removed,result.files_removed), (1,1,1))
+        self.assertEqual(result.verification.total_bytes, len(self.files["items/0001.json"]))
+        self.assertNotIn(second.source_id, repr(result))
+        self.assertNotIn(second.source_sha256, repr(result))
+        self.assertFalse(result.published)
+
+    def test_transition_final_epoch_callback_cannot_change_predecessor_payload(self):
+        prior, prior_raw, prior_files = self.next_version()
+        reads = []
+        def epoch():
+            reads.append(True)
+            if len(reads) == 3:
+                prior_files["items/0001.json"] = b"changed after final head"
+            return 1
+        with self.assertRaisesRegex(v.ReleaseError, "predecessor_file_snapshot_changed"):
+            self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files, epoch=epoch)
+        self.assertEqual(len(reads), 3)
+
+    def test_transition_mutated_prior_receipt_does_not_retarget_retained_snapshot(self):
+        prior, prior_raw, prior_files = self.next_version()
+        reads = []
+        def head():
+            reads.append(True)
+            if len(reads) == 2:
+                object.__setattr__(prior, "total_bytes", prior.total_bytes + 1)
+            return prior
+        with self.assertRaisesRegex(v.ReleaseError, "predecessor_changed"):
+            self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files, head=head)
+        self.assertEqual(len(reads), 2)
+
+    def test_transition_malformed_clock_cannot_mutate_final_byte_mapping(self):
+        prior, prior_raw, prior_files = self.next_version()
+        samples = []
+        def clock():
+            samples.append(True)
+            if len(samples) == 2:
+                prior_files["items/0001.json"] = b"mutated by clock"
+            return 100
+        with self.assertRaisesRegex(v.ReleaseError, "predecessor_file_snapshot_changed"):
+            self.inspect(prior=prior, prior_raw=prior_raw, prior_files=prior_files, clock=clock)
+        self.assertEqual(len(samples), 2)
