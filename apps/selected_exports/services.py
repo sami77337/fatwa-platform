@@ -200,15 +200,46 @@ def _public(job, event):
 
 @mutation_context
 @contextmanager
-def job_boundary(*, job_id, action="VIEW", source_policy=False, **common):
-    with policy.boundary(**common, action=action) as (case, actor):
+def job_boundary(*, job_id, action="VIEW", source_policy=False, retain_response=False, **common):
+    with policy.boundary(**common, action=action, retain_response=retain_response) as (case, actor):
         job = _get(case, actor, common["provider"], job_id)
         if source_policy:
             kinds = {row["resource"]["kind"] for row in job.selection}
-            with policy.boundary(**common, action=action, kinds=kinds):
+            with policy.boundary(**common, action=action, kinds=kinds, retain_response=retain_response):
                 yield case, actor, job
         else:
             yield case, actor, job
+
+
+def _job_result_check(case, actor, provider, job, event, *, artifact=None):
+    """Exact immutable job/result pin, no new policy callback or audit event."""
+    expected_scope = job.selection_sha256
+    expected_expiry = job.expires_at
+    expected_event = event.sha256
+    artifact_pin = None if artifact is None else (
+        artifact.pk, artifact.attempt, artifact.sha256, artifact.size,
+    )
+
+    def final_pins():
+        fresh = _get(case, actor, provider, job.pk)
+        if (
+            fresh.selection_sha256 != expected_scope
+            or fresh.expires_at != expected_expiry
+            or fresh.expires_at <= timezone.now()
+            or _history(fresh)[-1].sha256 != expected_event
+        ):
+            raise cases.CaseConflict("export_result_response_unavailable")
+        if artifact_pin is not None and not fresh.artifacts.filter(
+            pk=artifact_pin[0], attempt=artifact_pin[1], sha256=artifact_pin[2],
+            size=artifact_pin[3],
+        ).exists():
+            raise cases.CaseConflict("export_result_response_unavailable")
+
+    # Both the immediate domain result and the complete HTTP response must
+    # match the admitted job state. A new DOWNLOAD event is pinned only after
+    # it is recorded; a replay retains the current event without appending.
+    final_pins()
+    return final_pins
 
 
 def _read_selection(case, actor, provider, selection, include_files, *, allow_missing=False):
@@ -412,7 +443,7 @@ def status(*, job_id, **common):
 
 
 @mutation_service
-def preview(*, job_id, **common):
+def preview(*, job_id, response_pins=None, **common):
     with job_boundary(job_id=job_id, action="PREPARE", source_policy=True, **common) as (
         case,
         actor,
@@ -443,6 +474,8 @@ def preview(*, job_id, **common):
         _read_selection(
             case, actor, common["provider"], job.selection, job.include_files, allow_missing=True
         )
+        if response_pins is not None:
+            response_pins.append(_job_result_check(case, actor, common["provider"], job, event))
         return result
 
 
@@ -626,7 +659,7 @@ def run_job(*, job_id, request_key, **common):
 
 
 @mutation_service
-def download(*, job_id, request_key, **common):
+def download(*, job_id, request_key, response_pins=None, **common):
     with job_boundary(job_id=job_id, action="DOWNLOAD", source_policy=True, **common) as (
         case,
         actor,
@@ -656,7 +689,7 @@ def download(*, job_id, request_key, **common):
         if replay and replay.action != "DOWNLOAD":
             raise cases.CaseConflict("export_idempotency_conflict")
         if not replay:
-            _record(
+            event = _record(
                 job,
                 actor,
                 common["provider"],
@@ -664,6 +697,10 @@ def download(*, job_id, request_key, **common):
                 state=event.state,
                 request_key=key,
                 previous=event,
+            )
+        if response_pins is not None:
+            response_pins.append(
+                _job_result_check(case, actor, common["provider"], job, event, artifact=artifact)
             )
         return {
             "raw": raw,

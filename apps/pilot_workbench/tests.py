@@ -216,6 +216,89 @@ class PilotTests(TransactionTestCase):
         self.assertEqual(self.fixture._attempts, {})
         self.assertEqual(self.fixture._return_authority._issued, {})
 
+    def test_native_authorize_withholds_render_after_commit_without_replaying_permission(self):
+        snapshot = self.ready()
+        page = self.open(self.login())
+        original = views.render
+        rendered = []
+        issued = []
+
+        def revoke(*args, **kwargs):
+            response = original(*args, **kwargs)
+            if kwargs.get("status") == 200:
+                self.assertIn(snapshot["plan_sha256"].encode(), response.content)
+                self.assertEqual(DeliveryIntent.objects.count(), 3)
+                issued.append(dict(self.fixture._return_authority._issued))
+                rendered.append(True)
+                self.operator.actions.remove("OPEN")
+            return response
+
+        with patch.object(views, "render", side_effect=revoke):
+            response = self.mutation(page, "pilot_authorize")
+        self.assertEqual(rendered, [True])
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(snapshot["plan_sha256"].encode(), response.content)
+        self.assertNotIn(self.receipt["public_ref"].encode(), response.content)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertIn("تم تسجيل الإجراء التجريبي", response.content.decode())
+        self.assertEqual(CaseDecision.objects.count(), 1)
+        self.assertEqual(CompositeDelivery.objects.count(), 1)
+        self.assertEqual(DeliveryIntent.objects.count(), 3)
+        self.assertEqual(DeliveryAttempt.objects.count(), 0)
+        self.assertTrue(issued[0] == self.fixture._return_authority._issued)
+        self.assertEqual(len(issued[0]), 1)
+        self.assertEqual(self.fixture._attempts, {})
+        self.operator.actions.add("OPEN")
+        replay = self.mutation(page, "pilot_authorize")
+        self.assertEqual(replay.status_code, 409)
+        self.assertEqual(CompositeDelivery.objects.count(), 1)
+        self.assertEqual(DeliveryIntent.objects.count(), 3)
+        self.assertTrue(issued[0] == self.fixture._return_authority._issued)
+
+    def test_native_report_withholds_render_after_commit_without_replaying_attempt(self):
+        self.ready()
+        self.apply("pilot_authorize")
+        snapshot = services.read_workbench(**self.common)
+        page = self.open(self.login())
+        part = snapshot["parts"][0]
+        original = views.render
+        rendered = []
+        committed = []
+
+        def revoke(*args, **kwargs):
+            response = original(*args, **kwargs)
+            if kwargs.get("status") == 200:
+                self.assertIn(snapshot["plan_sha256"].encode(), response.content)
+                self.assertEqual(DeliveryAttempt.objects.count(), 1)
+                committed.append(dict(self.fixture._attempts))
+                rendered.append(True)
+                self.directory.grant()
+            return response
+
+        with patch.object(views, "render", side_effect=revoke):
+            response = self.mutation(page, "pilot_report", part_id=part["id"],
+                                     expected_state=part["state"], outcome="ACCEPTED")
+        self.assertEqual(rendered, [True])
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(snapshot["plan_sha256"].encode(), response.content)
+        self.assertNotIn(self.receipt["public_ref"].encode(), response.content)
+        self.assertNotIn(part["id"].encode(), response.content)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertIn("تم تسجيل الإجراء التجريبي", response.content.decode())
+        self.assertEqual(DeliveryAttempt.objects.count(), 1)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 1)
+        self.assertEqual(DeliveryIntent.objects.filter(state="SENT_UNCONFIRMED").count(), 1)
+        self.assertEqual(DeliveryIntent.objects.count(), 3)
+        self.assertEqual(len(committed[0]), 1)
+        self.assertTrue(committed[0] == self.fixture._attempts)
+        self.directory.grant(self.receipt["public_ref"])
+        replay = self.mutation(page, "pilot_report", part_id=part["id"],
+                               expected_state=part["state"], outcome="ACCEPTED")
+        self.assertEqual(replay.status_code, 409)
+        self.assertEqual(DeliveryAttempt.objects.count(), 1)
+        self.assertEqual(ProviderSignatureEvidence.objects.count(), 1)
+        self.assertTrue(committed[0] == self.fixture._attempts)
+
     def test_shorter_browser_deadline_preserves_native_pilot_read_without_granting_approval(self):
         home = self.login()
         actor = access.current_staff(home.wsgi_request, self.directory)

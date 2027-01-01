@@ -147,6 +147,18 @@ class BundleTests(unittest.TestCase):
         self.assertIn("UNANCHORED_CITATION",p["issues"])
         self.assertIn("MISSING_CITATION_URL",p["issues"])
         self.assertIn("MISSING_CITATION_LOCATOR",p["issues"])
+    def test_supplied_citation_link_is_https_only_and_no_credentials(self):
+        citation = self.m["fatwas"][0]["citations"][0]
+        for url in ("javascript:alert(1)", "data:text/html,x", "//example.org/path",
+                    "http://example.org", "https://user@example.org/path",
+                    "https://example.org:444/path", "https://example.org\\evil.org",
+                    "https://example.org/has space", "https://example.org/has\tcontrol"):
+            with self.subTest(url=url):
+                citation["url"] = url
+                self.reject()
+        citation["url"] = 'https://example.org/path?probe="x"&page=1'
+        self.assertEqual(self.parse()["records"][0]["citations"][0]["url"], citation["url"])
+
     def test_incomplete_anchor_fails(self):
         self.m["fatwas"][0]["citations"][0]["block_id"]=None;self.reject()
     def test_short_youtube_timestamp(self):

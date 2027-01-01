@@ -61,6 +61,17 @@ def _binding(request, common, case_ref):
     )
 
 
+def _retain_result_pins(checks):
+    # Register the exact result last, after the enclosing policy boundaries
+    # have completed their permission callbacks and registered their pins.
+    from apps.staff_sessions.integration import retain_final_guard
+
+    for check in checks:
+        check()
+        retain_final_guard(check, failure=cases.CaseConflict,
+                           code="export_result_response_unavailable")
+
+
 def _page(
     request,
     common,
@@ -74,17 +85,19 @@ def _page(
     retain_inventory=False,
 ):
     kinds = resources.MEDIA if kind == "MEDIA" else {kind}
+    result_pins = []
     with ExitStack() as stack:
         stack.enter_context(policy.boundary(**common, kinds=kinds, retain_response=retain_inventory))
         if job_id and preview:
             stack.enter_context(
-                services.job_boundary(job_id=job_id, action="PREPARE", source_policy=True, **common)
+                services.job_boundary(job_id=job_id, action="PREPARE", source_policy=True,
+                                      retain_response=retain_inventory, **common)
             )
         context = services.inventory(**common, kind=kind, query=query, edition_id=edition_id)
         context.update(services.jobs(**common), message=message)
         if job_id:
             context["selected_job"] = (
-                services.preview(job_id=job_id, **common)
+                services.preview(job_id=job_id, response_pins=result_pins if retain_inventory else None, **common)
                 if preview
                 else services.status(job_id=job_id, **common)
             )
@@ -111,7 +124,8 @@ def _page(
         services.inventory(**common, kind=kind, query=query, edition_id=edition_id)
         if job_id and preview:
             services.preview(job_id=job_id, **common)
-        return response
+    _retain_result_pins(result_pins)
+    return response
 
 
 @csrf_protect
@@ -206,11 +220,13 @@ def workspace(request):
                 common,
                 job_id=job["id"],
                 preview=True,
+                retain_inventory=True,
                 message="حُفظ نطاق المعاينة. راجع المواد والملفات ثم أكد وضع المهمة في قائمة التجهيز.",
             )
         if action in {"exports_job", "exports_preview"}:
             return _page(
-                request, common, job_id=fields["job_id"], preview=action == "exports_preview"
+                request, common, job_id=fields["job_id"], preview=action == "exports_preview",
+                retain_inventory=action == "exports_preview",
             )
         if action in {"exports_queue", "exports_cancel"}:
             services.command(
@@ -225,17 +241,21 @@ def workspace(request):
             services.run_job(**common, job_id=fields["job_id"], request_key=fields["request_key"])
             return _page(request, common, job_id=fields["job_id"])
         if action == "exports_download":
+            result_pins = []
             with services.job_boundary(
-                **common, job_id=fields["job_id"], action="DOWNLOAD", source_policy=True
+                **common, job_id=fields["job_id"], action="DOWNLOAD", source_policy=True,
+                retain_response=True
             ):
                 result = services.download(
-                    **common, job_id=fields["job_id"], request_key=fields["request_key"]
+                    **common, job_id=fields["job_id"], request_key=fields["request_key"],
+                    response_pins=result_pins,
                 )
                 response = private(HttpResponse(result["raw"], content_type="application/zip"))
                 response["Content-Disposition"] = f'attachment; filename="{result["filename"]}"'
                 response["X-Export-SHA256"] = result["sha256"]
                 response["X-Export-Result"] = "partial" if result["partial"] else "complete"
-                return response
+            _retain_result_pins(result_pins)
+            return response
         return _page(request, common, retain_inventory=True)
     except cases.CaseConflict:
         return denied("export_action_not_accepted", 409)
