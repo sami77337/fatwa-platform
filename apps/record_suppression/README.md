@@ -194,6 +194,19 @@ schedule is introduced; the existing SOFT_DELETE/RESTORE/RECONCILE actions are
 unchanged. An authenticated current audit of the case is not authority to purge or
 anonymize. The feature does not count owner 389/390 as implemented or accepted.
 
+For independently admitted RECORDING_TRANSCRIPT and ANSWER_PART targets,
+a separate positive-only aggregate counts distinct exact same-case audio parts
+referenced by those native transcript revisions, and the number of those
+revisions. It follows the actual immutable RecordingTranscript.part foreign key
+and stored exact source pins (part, manifest, answer identity and size); it never
+infers an edge from equal text or bytes, or queries an unadmitted parent. Every
+endpoint has its own READ_AUDIT mandate. It reads no text, media bytes, review
+actions or reviewer data: the aggregate does not establish scientific review,
+current release, storage safety, or a complete retention dependency graph.
+Both admitted positive and absent relationship pins are rechecked after native
+rendering and outer session checks. Hidden/unregistered/cross-case rows, library
+or scholarly study dependencies, and retention policy remain outside this slice.
+
 ### Deliberately unresolved: points 389 and 390
 
 Anonymization (389) requires a decided identity-data scope, authorized process,

@@ -184,3 +184,72 @@ def storage_pointer(target):
     ):
         raise SuppressionDenied("suppression_storage_pointer_invalid")
     return row
+
+
+def recording_dependency(target, admitted_parts):
+    """Exact FK edge only when both finite same-case targets were admitted.
+
+    Query metadata, never transcript text, review decisions or recording bytes.
+    A denied or unlisted parent cannot contribute even one reported reference.
+    The caller retains this pin (including absence) through response rendering.
+    """
+    if target.kind != "RECORDING_TRANSCRIPT" or any(
+        part.kind != "ANSWER_PART" or part.case_id != target.case_id for part in admitted_parts
+    ):
+        raise SuppressionDenied("suppression_recording_dependency_scope_invalid")
+    parts = {part.identifier: part for part in admitted_parts}
+    if not parts:
+        return None
+    model = apps.get_model(TARGETS[target.kind][0])
+    row = (
+        model.objects.filter(
+            pk=target.identifier,
+            case_id=target.case_id,
+            part_id__in=parts,
+            part__manifest__answer__case_id=target.case_id,
+            part__kind="AUDIO",
+        )
+        .values_list(
+            "part_id",
+            "digest",
+            "part__sha256",
+            "part__manifest__sha256",
+            "part__manifest__answer_id",
+            "part__size",
+            "source_pins__part_id",
+            "source_pins__part_sha256",
+            "source_pins__manifest_sha256",
+            "source_pins__answer_id",
+            "source_pins__size",
+        )
+        .first()
+    )
+    if row is None:
+        return None
+    (
+        part_id,
+        version_digest,
+        part_sha256,
+        manifest_sha256,
+        answer_id,
+        size,
+        pinned_part,
+        pinned_sha,
+        pinned_manifest,
+        pinned_answer,
+        pinned_size,
+    ) = row
+    parent = parts[str(part_id)]
+    if (
+        target.source_digest
+        != digest([target.kind, target.identifier, sha(version_digest), target.case_id])
+        or parent.source_digest
+        != digest([parent.kind, parent.identifier, sha(part_sha256), parent.case_id])
+        or (str(part_id), part_sha256, sha(manifest_sha256), str(answer_id), size)
+        != (pinned_part, pinned_sha, pinned_manifest, pinned_answer, pinned_size)
+        or type(size) is not int
+        or type(pinned_size) is not int
+        or size < 1
+    ):
+        raise SuppressionDenied("suppression_recording_dependency_changed")
+    return row
