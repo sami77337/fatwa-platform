@@ -176,3 +176,55 @@ receipt gives the new SHA-256 for `prepare_partition`; its existing native
 carrier limits, independent scanner/grants and human review still apply. No
 external source is fetched, no historical authorship/canonical case is created,
 and no scientific/source-rights or publication decision is inferred.
+
+## Bind the independent YouTube timestamp index (offline only)
+
+The source-preparation assistant should supply an exact **UTF-8 JSON** file
+with the existing fatwa IDs as strings and explicit timestamps in integer
+seconds. The video ID and the `t` in the HTTPS YouTube link must agree:
+
+```json
+{
+  "schema": "written-fatwa-youtube-index.v1",
+  "recordings": [
+    {"fatwa_id":"000001", "video_id":"abcdefghijk", "start_seconds":12,
+     "end_seconds":27, "url":"https://www.youtube.com/watch?v=abcdefghijk&t=12s"}
+  ]
+}
+```
+
+`end_seconds` may be null only when the true end is not supplied; that row
+is held for review, not guessed. Never derive an end from the next fatwa in a
+list. Preserve leading zeros in IDs; duplicate IDs, malformed schema or unsafe
+URLs reject the whole index. Unknown/missing fatwa IDs, missing original
+recording, conflicting start/video, ambiguous URL timing, invalid/missing range
+or an existing index pin are recorded for review without changing the original
+recording. No recording is introduced merely because the index proposes it.
+
+Obtain independent SHA-256 pins for the existing normalized parent (including
+any prior scientific companion) and exact index file:
+
+    python -m tools.written_fatwa_preview.youtube_index \
+      --parent original.zip --parent-sha256 PARENT_SHA256 \
+      --index youtube-index.json --index-sha256 INDEX_SHA256 \
+      --output-dir indexed-review
+
+The new private directory contains `merged.zip`, `matches.json`, `review.json`
+and the last-published `receipt.json`. Never overwrite: each final file is
+flushed before atomic exclusive publication. Keep the previous parent and
+exact index separately. Every matched row keeps the original recording URL
+and changes only its locator to the exact JSON Pointer into the new independent
+`YOUTUBE_INDEX` bytes; the prior recording source locator remains in the private
+match metadata and unchanged original parent. All original question, answer,
+image, citation, scientific-companion and other source member bytes remain
+unchanged. The new package is a distinct deterministic batch.
+
+The normalized v1 recording only stores URL/start and one source locator. The
+exact supplied end time is retained in the independent index and private match
+receipt, **not** a verified native segment or automatically transferred end-time
+binding. All recordings remain `SUPPLIED_UNVERIFIED`. Exit 0 means structural
+merge/review, not successful reconciliation of every row; exit 2 means reject.
+The receipt lists matched/unresolved counts and exact hashes; use the new
+merged ZIP pin with `prepare_partition` for its bounded independent carrier.
+No video is fetched, no source-use grant or scientific approval is inferred,
+and no historical Case, answer, publication or external delivery is created.

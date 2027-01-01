@@ -86,6 +86,37 @@ class Verification:
         return False
 
 
+@dataclass(frozen=True)
+class TransitionInspection:
+    """Bounded metadata counts; no previous source ID, file path or payload."""
+
+    verification: Verification
+    previous_manifest_sha256: str | None
+    sources_added: int
+    sources_removed: int
+    sources_retained: int
+    items_added: int
+    items_removed: int
+    items_changed: int
+    items_unchanged: int
+    files_added: int
+    files_removed: int
+    files_changed: int
+    files_unchanged: int
+    fields_added: int
+    fields_removed: int
+    license_changed: bool
+
+    @property
+    def published(self) -> bool:
+        return False
+
+    @property
+    def previous_release_authenticated(self) -> bool:
+        # A caller-supplied historical receipt is not durable release evidence.
+        return False
+
+
 def _require(condition, code):
     if not condition:
         raise ReleaseError(code)
@@ -276,20 +307,39 @@ def verify(raw: bytes, files: dict[str, bytes], *, release_current, item_current
     `now` must read the authoritative clock on each call, not a precomputed
     timestamp. Finite grant expiry is checked again at receipt construction.
     """
+    return _verify(raw, files, release_current=release_current, item_current=item_current,
+                   projection_epoch=projection_epoch, previous=previous, now=now,
+                   enabled=enabled, synthetic=synthetic)
+
+
+def _snapshot_files(files):
+    _require(type(files) is dict and 1 <= len(files) <= _MAX_FILES
+             and all(_path(path) and type(data) is bytes for path, data in files.items()),
+             "invalid_file_container")
+    return files.copy()
+
+
+def _same_files(files, snapshot):
+    return (type(files) is dict and len(files) == len(snapshot)
+            and all(_path(path) and type(data) is bytes for path, data in files.items())
+            and files == snapshot)
+
+
+def _verify(raw, files, *, release_current, item_current, projection_epoch, previous,
+            now, enabled, synthetic, inspection=None):
     _require(enabled is True and synthetic is True, "dataset_verifier_disabled")
     started_at = _clock(now)
     manifest = _parse(raw)
     _previous(manifest, previous)
     identity = _sha(raw)
-    _require(type(files) is dict and 1 <= len(files) <= _MAX_FILES
-             and all(_path(path) and type(data) is bytes for path, data in files.items()),
-             "invalid_file_container")
-    snapshot = files.copy()
+    snapshot = _snapshot_files(files)
     pins, size = _files(manifest["files"], snapshot)
     items = _items(manifest["items"], pins)
 
     epoch = _read(projection_epoch)
     _require(_version(epoch), "invalid_projection_epoch")
+    if inspection is not None:
+        _require(inspection.epoch == epoch, "authority_changed")
     approval = _read(release_current)
     _release(approval, manifest, identity, started_at)
     verified = {}
@@ -309,11 +359,15 @@ def verify(raw: bytes, files: dict[str, bytes], *, release_current, item_current
         grant = _read(item_current, identifier)
         _item(grant, item, manifest, identity, items[identifier], started_at)
         _require(grant == verified[identifier], "redistribution_review_changed")
+    if inspection is not None:
+        # Finish the historical head callback before the shared final epoch.
+        inspection.recheck_head()
     final_epoch = _read(projection_epoch)
     _require(_version(final_epoch) and final_epoch == epoch, "authority_changed")
-    _require(len(files) == len(snapshot)
-             and all(_path(path) and type(data) is bytes for path, data in files.items())
-             and files == snapshot, "file_snapshot_changed")
+    if inspection is not None:
+        # Only pure bounded byte comparisons remain after all authority callbacks.
+        inspection.check_bytes()
+    _require(_same_files(files, snapshot), "file_snapshot_changed")
     # Finite deadlines expire without a durable policy write. Sample the live
     # clock after policy callbacks and byte checks, independently of the epoch.
     final_time = _clock(now)
@@ -321,5 +375,128 @@ def verify(raw: bytes, files: dict[str, bytes], *, release_current, item_current
     _require(final_time < approval.expires_at, "release_review_required")
     _require(all(final_time < grant.expires_at for grant in verified.values()),
              "redistribution_review_required")
+    if inspection is not None:
+        # The clock seam must be pure; still compare byte containers once
+        # more, without any additional callbacks or source reads.
+        inspection.check_bytes()
     return Verification(identity, manifest["dataset_id"], manifest["version"],
                         manifest["release_date"], len(items), len(pins), size)
+
+
+def _inspect_bytes(raw, files):
+    manifest = _parse(raw)
+    snapshot = _snapshot_files(files)
+    pins, size = _files(manifest["files"], snapshot)
+    items = _items(manifest["items"], pins)
+    receipt = Verification(_sha(raw), manifest["dataset_id"], manifest["version"],
+                           manifest["release_date"], len(items), len(pins), size)
+    return manifest, pins, snapshot, receipt
+
+
+def _same_receipt(actual, expected):
+    if expected is None:
+        return actual is None
+    return (
+        type(actual) is Verification
+        and type(actual.manifest_sha256) is str
+        and type(actual.dataset_id) is str
+        and type(actual.release_date) is str
+        and all(type(value) is int for value in (
+            actual.version, actual.item_count, actual.file_count, actual.total_bytes,
+        ))
+        and actual == expected
+    )
+
+
+@dataclass(frozen=True)
+class _InspectionScope:
+    epoch: int
+    previous_current: object
+    previous: Verification | None
+    previous_files: dict | None
+    previous_snapshot: dict | None
+    files: dict
+    snapshot: dict
+
+    def recheck_head(self):
+        current = _read(self.previous_current)
+        _require(_same_receipt(current, self.previous), "predecessor_changed")
+
+    def check_bytes(self):
+        _require(_same_files(self.files, self.snapshot), "file_snapshot_changed")
+        if self.previous_snapshot is not None:
+            _require(_same_files(self.previous_files, self.previous_snapshot),
+                     "predecessor_file_snapshot_changed")
+
+
+def _delta(before, after):
+    shared = set(before) & set(after)
+    changed = sum(before[key] != after[key] for key in shared)
+    return len(set(after) - set(before)), len(set(before) - set(after)), changed, len(shared) - changed
+
+
+def _source_versions(manifest):
+    return {(item["source_id"], item["source_version"]): item["source_sha256"]
+            for item in manifest["items"]}
+
+
+def inspect_transition(raw: bytes, files: dict[str, bytes], *, previous_current,
+                       previous_raw: bytes | None = None,
+                       previous_files: dict[str, bytes] | None = None,
+                       release_current, item_current, projection_epoch, now,
+                       enabled: bool = False, synthetic: bool = False) -> TransitionInspection:
+    """Inspect exact supplied predecessor and candidate bytes, not a release.
+
+    previous_current is a server-owned callback supplying the independently
+    pinned current historical receipt (or None for a genuinely initial version).
+    The common atomic projection epoch must additionally cover that head.
+    This cannot authenticate a historical release or durable head, determine
+    actual redistribution rights, or recall externally distributed copies.
+    No original files, source identities, paths, or rights records are returned.
+    """
+    _require(enabled is True and synthetic is True, "dataset_verifier_disabled")
+    _require(callable(now), "invalid_verification_clock")
+    manifest, pins, snapshot, expected = _inspect_bytes(raw, files)
+    epoch = _read(projection_epoch)
+    _require(_version(epoch), "invalid_projection_epoch")
+    previous = _read(previous_current)
+    _previous(manifest, previous)
+    old_snapshot = None
+    if previous is None:
+        _require(previous_raw is None and previous_files is None, "unexpected_predecessor_bytes")
+        old = {"items": [], "fields": []}
+        old_pins = {}
+    else:
+        old, old_pins, old_snapshot, prior_receipt = _inspect_bytes(previous_raw, previous_files)
+        _require(_same_receipt(previous, prior_receipt), "predecessor_identity_mismatch")
+        # Retain our own exact reconstruction rather than an authority-owned
+        # object whose implementation might overwrite its fields later.
+        previous = prior_receipt
+        _require(
+            (old["version"] == 1 and old["previous_manifest_sha256"] is None)
+            or (old["version"] > 1 and _digest(old["previous_manifest_sha256"])),
+            "invalid_predecessor",
+        )
+    old_sources, sources = _source_versions(old), _source_versions(manifest)
+    source_shared = set(old_sources) & set(sources)
+    _require(all(old_sources[key] == sources[key] for key in source_shared),
+             "source_version_digest_conflict")
+    item_delta = _delta({item["item_id"]: item for item in old["items"]},
+                        {item["item_id"]: item for item in manifest["items"]})
+    file_delta = _delta(old_pins, pins)
+    field_added = len(set(manifest["fields"]) - set(old["fields"]))
+    field_removed = len(set(old["fields"]) - set(manifest["fields"]))
+    license_changed = previous is not None and any(
+        manifest[key] != old[key] for key in ("license_id", "license_terms_sha256")
+    )
+    scope = _InspectionScope(epoch, previous_current, previous, previous_files,
+                             old_snapshot, files, snapshot)
+    receipt = _verify(raw, files, release_current=release_current, item_current=item_current,
+                      projection_epoch=projection_epoch, previous=previous, now=now,
+                      enabled=enabled, synthetic=synthetic, inspection=scope)
+    _require(_same_receipt(receipt, expected), "file_snapshot_changed")
+    return TransitionInspection(
+        receipt, previous.manifest_sha256 if previous else None,
+        len(set(sources) - set(old_sources)), len(set(old_sources) - set(sources)), len(source_shared),
+        *item_delta, *file_delta, field_added, field_removed, license_changed,
+    )

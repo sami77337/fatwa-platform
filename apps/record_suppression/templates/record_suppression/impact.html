@@ -6,6 +6,10 @@
 {% if result.shared_external %}
 <p data-shared-objects="{{ result.shared_external.objects }}" data-shared-references="{{ result.shared_external.references }}">ملفات مشتركة في مخزن الملفات الخاص بين المرفقات وأجزاء الأجوبة المصرّح بتدقيقها في هذه القضية فقط: {{ result.shared_external.objects }} ملف، تتصل بها {{ result.shared_external.references }} مراجع تخزين. لا يشمل هذا العدد بقية المراجع أو القضايا الأخرى.</p>
 {% endif %}
+{% if result.recording_dependencies %}
+<p data-recording-parts="{{ result.recording_dependencies.parts }}" data-recording-transcripts="{{ result.recording_dependencies.transcripts }}">ارتباطات مباشرة داخل القضية بين موارد مصرح بتدقيقها: {{ result.recording_dependencies.parts }} جزء تسجيل تعتمد عليه {{ result.recording_dependencies.transcripts }} نسخة تفريغ مرتبطة به في قاعدة البيانات. لا يعرض هذا حالة المراجعة العلمية ولا يحصر التفريغات الأخرى أو التبعيات غير المتاحة.</p>
+{% endif %}
+
 <h3>ما يلزم قبل دراسة قرار نهائي</h3>
 <ul>
 <li>تحديد البيانات المقصودة والحق في معالجتها ومراجعة الإحالات والملفات الفيزيائية المشتركة مع قضايا أخرى.</li>

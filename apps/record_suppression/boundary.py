@@ -49,6 +49,7 @@ class Guard:
         self.saved = store.snapshot(allow_pending=allow_pending)
         self.calls, self.sources = [], {}
         self.storage_pointers = {}
+        self.recording_dependencies = {}
         self.allow_pending = allow_pending
         self.choices = None
 
@@ -118,6 +119,13 @@ class Guard:
         self.storage_pointers[target] = pointer
         return pointer
 
+    def pin_recording_dependency(self, target, admitted_parts):
+        # Call only after independent READ_AUDIT checks for every endpoint.
+        parts = tuple(admitted_parts)
+        pin = catalog.recording_dependency(target, parts)
+        self.recording_dependencies[target] = (parts, pin)
+        return pin
+
     def resource(self, target):
         head = self.saved.heads.get((target.kind, target.identifier))
         return {
@@ -159,6 +167,9 @@ class Guard:
         for target, pointer in self.storage_pointers.items():
             if catalog.storage_pointer(target) != pointer:
                 raise SuppressionDenied("suppression_storage_pointer_changed")
+        for target, (parts, pin) in self.recording_dependencies.items():
+            if catalog.recording_dependency(target, parts) != pin:
+                raise SuppressionDenied("suppression_recording_dependency_changed")
         if self.deadline <= timezone.now():
             raise SuppressionDenied("suppression_management_expired")
 

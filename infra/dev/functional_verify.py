@@ -250,6 +250,7 @@ LABELS = [
     "apps.staff_mfa.test_recovery",
     "apps.staff_mfa.tests",
     "apps.record_suppression.test_http",
+    "apps.record_suppression.test_recording_impact",
     "apps.record_suppression.test_readers",
     "apps.record_suppression.test_recovery",
     "apps.record_suppression.test_sessions",

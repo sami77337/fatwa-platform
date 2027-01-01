@@ -103,3 +103,46 @@ python -m unittest -v tests.public_dataset_release.test_verifier
 ```
 Tests exercise only synthetic objects and byte mappings, not Django, PostgreSQL,
 native UI, publication, external source rights, or encrypted recovery.
+
+## Read-only transition inspection (synthetic-only; default-off)
+
+`inspect_transition(...)` adds bounded correction-candidate diagnostics
+without changing the existing verifier API. It requires explicit synthetic
+admission and the same independent current release-review and per-item
+redistribution grants as `verify`. There is no redistribution grant inferred
+from private export or public READ. The extra server-owned
+`previous_current()` callback supplies an independently pinned current
+historical `Verification`, or None for an initial version; its changes
+must be covered by the same atomic projection epoch. For version two or
+later, caller-supplied previous manifest bytes and its complete bounded file
+mapping must match every field/count/identity of that receipt. These bytes
+are not retrieved, published or returned by inspection.
+
+A shared exact source ID and immutable version must have the same source
+digest in the immediate predecessor and candidate. The inspection reports
+only aggregate additions/removals/retention for source versions, additions/
+removals/changes for item identities and file paths, field-count changes,
+whether the license pin changed, and the ordinary candidate verification
+receipt. It returns no source IDs, file paths, source digests, text, file
+contents, grants, ZIP or public link. A file path unchanged in byte identity
+may still have a different item owner; the separate item delta reflects
+that difference. A removed item is an omission from the proposed next
+scope, not a verified withdrawal decision or recall promise.
+
+The predecessor callback is repeated after every candidate authority
+callback and before the final shared epoch. Both caller-supplied byte
+mappings are compared against their exact snapshots after that epoch,
+before the final authoritative clock and once more after it, without any
+additional callbacks (the clock must still be side-effect-free). A stale head, changed byte mapping,
+review/rights withdrawal, or expired grant discards the whole inspection.
+The historical source-digest check covers only the immediately previous
+manifest; a persistent all-history immutable source registry is still
+required to detect a source removed in an earlier release and later
+reintroduced with a contradictory pin. No history is stored here.
+
+The `previous_release_authenticated` and `published` properties always
+return false. A supplied synthetic receipt is NOT proof of a durable
+historical release or current production predecessor. An actual approved
+payload schema, independent source-specific redistribution license and
+review, persistent head/correction/withdrawal history and native/restore
+evidence remain HOLD. This adds no owner-row acceptance credit.

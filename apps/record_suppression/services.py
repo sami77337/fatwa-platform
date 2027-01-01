@@ -94,6 +94,7 @@ def impact_preview(*, identifier, **base):
         case = guard.target("CASE", identifier)
         guard.require("READ_AUDIT", guard.resource(case))
         counts, external = {}, {}
+        parts, transcripts = [], []
         for kind, resource_id in sorted(guard.resources()):
             if kind == "CASE":
                 continue
@@ -107,6 +108,10 @@ def impact_preview(*, identifier, **base):
                 # result (including any count of withheld resources).
                 continue
             counts[kind] = counts.get(kind, 0) + 1
+            if kind == "ANSWER_PART":
+                parts.append(target)
+            elif kind == "RECORDING_TRANSCRIPT":
+                transcripts.append(target)
             if kind in catalog.STORAGE_POINTER_KINDS:
                 pointer = guard.pin_storage_pointer(target)
                 backend, key, _, size = pointer
@@ -117,10 +122,20 @@ def impact_preview(*, identifier, **base):
                     if old_size != size:
                         raise SuppressionDenied("suppression_storage_pointer_conflict")
                     external[key] = (size, number + 1)
+        # The graph is bounded by the exact same-case admitted targets above,
+        # not by scanning recording rows or inferring authority from a case.
+        edges = [guard.pin_recording_dependency(target, parts) for target in transcripts]
+        linked = [edge for edge in edges if edge is not None]
         shared = [number for _, number in external.values() if number > 1]
         yield {
             "shared_external": {"objects": len(shared), "references": sum(shared)}
             if shared
+            else None,
+            "recording_dependencies": {
+                "parts": len({edge[0] for edge in linked}),
+                "transcripts": len(linked),
+            }
+            if linked
             else None,
             "complete": False,
             "visible": [{"kind": kind, "count": count} for kind, count in sorted(counts.items())],
